@@ -1,23 +1,63 @@
-use std::path::PathBuf;
+mod record;
+mod session;
+mod stats;
 
-use clap::Parser;
-use edge_shared::constants::{DEFAULT_TICK_HZ, TICK_RATES_HZ};
+use std::{
+    error::Error,
+    path::PathBuf,
+    process::ExitCode,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use clap::{Parser, ValueEnum, value_parser};
+use edge_shared::constants::{DEFAULT_TICK_HZ, MAX_PLAYERS, TICK_RATES_HZ};
+use tokio::{
+    sync::{mpsc, watch},
+    task::{self, JoinSet},
+};
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Timer {
+    Interval,
+    Timeout,
+}
 
 #[derive(Parser)]
 #[command(about = "edge-strike の計測ボット")]
 struct Args {
     #[arg(long, default_value = "ws://127.0.0.1:8787")]
     url: String,
-    #[arg(long, default_value_t = 2)]
+    #[arg(long, default_value_t = 2, value_parser = value_parser!(u32).range(1..=MAX_PLAYERS as i64))]
     players: u32,
     #[arg(long, default_value_t = DEFAULT_TICK_HZ, value_parser = parse_tick_hz)]
     tick_hz: u32,
-    #[arg(long, default_value_t = 60)]
+    #[arg(long, default_value_t = 60, value_parser = value_parser!(u32).range(1..=240))]
     input_hz: u32,
     #[arg(long, default_value_t = 30)]
     duration_secs: u64,
     #[arg(long, default_value = "out/bot.csv")]
     out: PathBuf,
+    #[arg(long, default_value = "bench")]
+    room: String,
+    #[arg(long, value_enum, default_value = "interval")]
+    timer: Timer,
+    #[arg(long, default_value_t = 0, value_parser = value_parser!(u32).range(0..=4096))]
+    rays: u32,
+    #[arg(long, default_value_t = 0, value_parser = value_parser!(u32).range(0..=64))]
+    rewind: u32,
+    #[arg(long)]
+    hint: Option<String>,
+    #[arg(long, default_value_t = 2, value_parser = value_parser!(u32).range(0..=20))]
+    ping_hz: u32,
+    #[arg(long, default_value_t = 10)]
+    fire_every: u32,
+    #[arg(long, default_value_t = 200)]
+    stall_ms: u64,
+    #[arg(long, default_value_t = 1)]
+    warmup_secs: u64,
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
 }
 
 fn parse_tick_hz(value: &str) -> Result<u32, String> {
@@ -34,14 +74,74 @@ fn parse_tick_hz(value: &str) -> Result<u32, String> {
     }
 }
 
-fn main() {
+fn main() -> ExitCode {
+    let epoch = Instant::now();
     let args = Args::parse();
-    println!("url={}", args.url);
-    println!("players={}", args.players);
-    println!("tick-hz={}", args.tick_hz);
-    println!("input-hz={}", args.input_hz);
-    println!("duration-secs={}", args.duration_secs);
-    println!("out={}", args.out.display());
+    let result = tokio::runtime::Runtime::new()
+        .map_err(Box::<dyn Error>::from)
+        .and_then(|runtime| runtime.block_on(run(args, epoch)));
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("計測に失敗しました ({error})");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(args: Args, epoch: Instant) -> Result<bool, Box<dyn Error>> {
+    #[allow(deprecated, reason = "指定された ring の暗号プロバイダーを使うため")]
+    let tls = rustls::crypto::ring::default_provider();
+    tls.install_default()
+        .map_err(|_| "TLS の暗号プロバイダーを設定できませんでした")?;
+
+    let duration = Duration::from_secs(args.duration_secs);
+    epoch.checked_add(duration).ok_or("計測時間が長すぎます")?;
+
+    let (records_tx, records_rx) = mpsc::unbounded_channel();
+    let (csv_ready_tx, csv_ready_rx) = tokio::sync::oneshot::channel();
+    let path = args.out.clone();
+    let writer = task::spawn_blocking(move || record::write_csv(&path, records_rx, csv_ready_tx));
+    if csv_ready_rx.await.is_err() {
+        writer.await??;
+        return Err("CSV を開けませんでした".into());
+    }
+
+    let args = Arc::new(args);
+    let url: Arc<str> = session::connection_url(&args).into();
+    let (ready_tx, mut ready_rx) = mpsc::channel(1);
+    let (start_tx, start_rx) = watch::channel(None);
+    let mut bots = JoinSet::new();
+    for bot in 0..args.players {
+        bots.spawn(session::run(
+            bot,
+            epoch,
+            Arc::clone(&args),
+            Arc::clone(&url),
+            records_tx.clone(),
+            ready_tx.clone(),
+            start_rx.clone(),
+        ));
+    }
+    drop(records_tx);
+    drop(ready_tx);
+
+    // 準備に失敗したボットも送信側を手放すため、残りのボットは計測を開始できる。
+    ready_rx.recv().await;
+    let start = Instant::now();
+    let deadline = start.checked_add(duration).ok_or("計測時間が長すぎます")?;
+    start_tx.send_replace(Some(session::Window { start, deadline }));
+
+    let mut traffic = session::Traffic::default();
+    while let Some(result) = bots.join_next().await {
+        traffic += result?;
+    }
+    let samples = writer.await??;
+    let summary = stats::Summary::new(samples, start.duration_since(epoch), &args);
+    let succeeded = summary.succeeded();
+    summary.print(&args, &traffic);
+    Ok(succeeded)
 }
 
 #[cfg(test)]
@@ -62,5 +162,33 @@ mod tests {
         for value in ["45", "invalid"] {
             assert!(Args::try_parse_from(["edge-bot", "--tick-hz", value]).is_err());
         }
+    }
+
+    #[test]
+    fn arguments_enforce_ranges_and_timer_values() {
+        for (option, values) in [
+            ("--players", ["0", "17"]),
+            ("--input-hz", ["0", "241"]),
+            ("--rays", ["-1", "4097"]),
+            ("--rewind", ["-1", "65"]),
+            ("--ping-hz", ["-1", "21"]),
+            ("--timer", ["invalid", "Interval"]),
+        ] {
+            for value in values {
+                assert!(Args::try_parse_from(["edge-bot", option, value]).is_err());
+            }
+        }
+        assert!(
+            Args::try_parse_from([
+                "edge-bot",
+                "--players",
+                "16",
+                "--ping-hz",
+                "0",
+                "--timer",
+                "timeout"
+            ])
+            .is_ok()
+        );
     }
 }
