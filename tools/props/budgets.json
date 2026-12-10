@@ -1,0 +1,13 @@
+{
+  "props": {
+    "max_triangles": [4000, 1500, 300],
+    "max_materials": 3,
+    "lod1_max_ratio": 0.6,
+    "lod1_ratio_exempt_below": 100
+  },
+  "weapons": {
+    "max_triangles": [12000, 1500],
+    "max_materials": 4,
+    "lod1_max_ratio": 0.4
+  }
+}
