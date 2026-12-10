@@ -25,7 +25,8 @@ const PONG_TAG: u8 = 0x83;
 const JUMP_BUTTON: u8 = 1 << 0;
 const SPRINT_BUTTON: u8 = 1 << 1;
 const FIRE_BUTTON: u8 = 1 << 2;
-const INPUT_BUTTONS: u8 = JUMP_BUTTON | SPRINT_BUTTON | FIRE_BUTTON;
+const CROUCH_BUTTON: u8 = 1 << 3;
+const INPUT_BUTTONS: u8 = JUMP_BUTTON | SPRINT_BUTTON | FIRE_BUTTON | CROUCH_BUTTON;
 
 const ACK_INPUT_SEQ_OFFSET: usize = 13;
 const ACK_CLIENT_TIME_US_OFFSET: usize = ACK_INPUT_SEQ_OFFSET + size_of::<u32>();
@@ -138,7 +139,8 @@ impl ClientMessage {
                 }
                 let buttons = (u8::from(input.jump) * JUMP_BUTTON)
                     | (u8::from(input.sprint) * SPRINT_BUTTON)
-                    | (u8::from(frame.fire) * FIRE_BUTTON);
+                    | (u8::from(frame.fire) * FIRE_BUTTON)
+                    | (u8::from(input.crouch) * CROUCH_BUTTON);
                 out.push(buttons);
             }
             Self::Ping {
@@ -185,6 +187,7 @@ impl ClientMessage {
                         pitch,
                         jump: buttons & JUMP_BUTTON != 0,
                         sprint: buttons & SPRINT_BUTTON != 0,
+                        crouch: buttons & CROUCH_BUTTON != 0,
                     },
                     fire: buttons & FIRE_BUTTON != 0,
                 }))
@@ -401,6 +404,7 @@ mod tests {
                 right: -0.5,
                 jump: true,
                 sprint: false,
+                crouch: true,
                 yaw: 1.0,
                 pitch: -0.25,
             },
@@ -524,20 +528,32 @@ mod tests {
             bytes,
             [
                 0x02, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 0, 0x80, 0x3e, 0, 0, 0, 0xbf, 0, 0,
-                0x80, 0x3f, 0, 0, 0x80, 0xbe, 0b101,
+                0x80, 0x3f, 0, 0, 0x80, 0xbe, 0b1101,
             ]
         );
-        bytes[29] = 0b010;
-        let ClientMessage::Input(frame) = ClientMessage::decode(&bytes).unwrap() else {
-            panic!("Input を期待しました");
-        };
-        assert_eq!(
-            (frame.input.jump, frame.input.sprint, frame.fire),
-            (false, true, false)
-        );
-        bytes.clear();
-        ClientMessage::Input(frame).encode(&mut bytes);
-        assert_eq!(bytes[29], 0b010);
+        for (buttons, expected) in [
+            (0b0001, (true, false, false, false)),
+            (0b0010, (false, true, false, false)),
+            (0b0100, (false, false, true, false)),
+            (0b1000, (false, false, false, true)),
+        ] {
+            bytes[29] = buttons;
+            let ClientMessage::Input(frame) = ClientMessage::decode(&bytes).unwrap() else {
+                panic!("Input を期待しました");
+            };
+            assert_eq!(
+                (
+                    frame.input.jump,
+                    frame.input.sprint,
+                    frame.fire,
+                    frame.input.crouch,
+                ),
+                expected
+            );
+            let mut encoded = Vec::new();
+            ClientMessage::Input(frame).encode(&mut encoded);
+            assert_eq!(encoded, bytes);
+        }
     }
 
     #[test]
