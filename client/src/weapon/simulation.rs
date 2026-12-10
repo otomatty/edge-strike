@@ -1,7 +1,6 @@
 //! 固定刻みの武器判定をプレイヤーと練習用の的につなぐ。
 
 use bevy::prelude::*;
-use edge_shared::movement::eye_height;
 
 use super::{WeaponEvent, WeaponInput, WeaponSpec, WeaponState, yaw_recoil};
 use crate::{
@@ -9,7 +8,7 @@ use crate::{
     hit::{self, HitKind, HitQuery, HitResult, TargetVolume},
     input::{LookAngles, PlayerIntent},
     map::MapCollision,
-    player::{MoveTuningRes, Player, SimState, ViewKick, advance_player},
+    player::{Player, SimState, ViewKick, advance_player},
     target::{Target, TargetHit, advance_targets},
 };
 
@@ -61,7 +60,7 @@ fn advance_weapon(
         Res<LookAngles>,
         ResMut<ViewKick>,
     ),
-    (collision, tuning): (Res<MapCollision>, Res<MoveTuningRes>),
+    collision: Res<MapCollision>,
     mut targets: Query<&mut Target>,
     mut volumes: Local<Vec<TargetVolume>>,
     (mut shots, mut hits): (MessageWriter<ShotFired>, MessageWriter<TargetHit>),
@@ -69,6 +68,7 @@ fn advance_weapon(
     let spec = weapon.spec;
     let input = WeaponInput {
         trigger_held: intent.fire_held,
+        trigger_pressed: intent.fire_pressed,
         reload_pressed: intent.reload_pressed,
     };
     for event in weapon.state.tick(&spec, input, time.delta_secs()) {
@@ -78,7 +78,8 @@ fn advance_weapon(
 
         volumes.clear();
         volumes.extend(targets.iter().filter_map(Target::volume));
-        let origin = player.current.position + Vec3::Y * eye_height(&player.current, &tuning.0);
+        // カメラと同じ固定刻みの目の高さを使い、射撃では現在の状態から判定する。
+        let origin = player.current.position + Vec3::Y * player.current.eye_height;
         let direction = kick.rotation(&look) * Vec3::NEG_Z;
         let hit = hit::hitscan(&HitQuery {
             origin,

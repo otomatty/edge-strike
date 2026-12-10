@@ -3,7 +3,7 @@
 use std::mem;
 
 use bevy::prelude::*;
-use edge_shared::movement::{MoveInput, MoveTuning, PlayerState, eye_height, step};
+use edge_shared::movement::{MoveInput, MoveTuning, PlayerState, step, target_eye_height};
 
 use crate::{
     ClientSet, SimSet,
@@ -47,9 +47,6 @@ pub struct SimState {
     pub current: PlayerState,
 }
 
-#[derive(Component, Debug)]
-pub struct EyeHeightSmoothing(pub f32);
-
 #[derive(Component)]
 pub struct PlayerCamera;
 
@@ -77,6 +74,7 @@ fn spawn_player(
     let state = PlayerState {
         position: spawn.position,
         on_ground: spawn.position.y == collision.0.floor_y,
+        eye_height: target_eye_height(false, &tuning.0),
         ..default()
     };
     look.yaw = spawn.yaw;
@@ -86,7 +84,6 @@ fn spawn_player(
             previous: state,
             current: state,
         },
-        EyeHeightSmoothing(eye_height(&state, &tuning.0)),
         Transform::from_translation(state.position),
     ));
 }
@@ -121,20 +118,14 @@ pub(crate) fn advance_player(
 }
 
 fn present_player(
-    player: Single<(&SimState, &mut Transform, &mut EyeHeightSmoothing), With<Player>>,
+    player: Single<(&SimState, &mut Transform), With<Player>>,
     fixed: Res<Time<Fixed>>,
-    time: Res<Time>,
-    tuning: Res<MoveTuningRes>,
 ) {
-    let (state, mut transform, mut eye) = player.into_inner();
+    let (state, mut transform) = player.into_inner();
     transform.translation = state
         .previous
         .position
         .lerp(state.current.position, fixed.overstep_fraction());
-    // 毎秒の変化率を基準にして、描画周期が違っても同じように目線を動かす。
-    const EYE_RESPONSE: f32 = 18.0;
-    let target = eye_height(&state.current, &tuning.0);
-    eye.0 += (target - eye.0) * (1.0 - (-EYE_RESPONSE * time.delta_secs()).exp());
 }
 
 pub struct PlayerCameraPlugin;
@@ -163,11 +154,14 @@ pub(crate) fn spawn_camera(mut commands: Commands, settings: Res<Settings>) {
 
 fn present_camera(
     mut camera: Single<&mut Transform, (With<PlayerCamera>, Without<Player>)>,
-    player: Single<(&Transform, &EyeHeightSmoothing), With<Player>>,
+    player: Single<(&Transform, &SimState), With<Player>>,
+    fixed: Res<Time<Fixed>>,
     look: Res<LookAngles>,
     kick: Res<ViewKick>,
 ) {
-    let (feet, eye) = player.into_inner();
-    camera.translation = feet.translation + Vec3::Y * eye.0;
+    let (feet, state) = player.into_inner();
+    let eye = state.previous.eye_height
+        + (state.current.eye_height - state.previous.eye_height) * fixed.overstep_fraction();
+    camera.translation = feet.translation + Vec3::Y * eye;
     camera.rotation = kick.rotation(&look);
 }

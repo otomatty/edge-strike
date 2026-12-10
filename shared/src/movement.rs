@@ -51,6 +51,8 @@ pub struct MoveTuning {
     pub standing_eye_height: f32,
     /// しゃがんでいるときの足元から目までの高さ（m）。
     pub crouching_eye_height: f32,
+    /// 姿勢を切り替えたときの目の高さの変化速度（m/s）。
+    pub eye_height_speed: f32,
 }
 
 impl MoveTuning {
@@ -69,6 +71,7 @@ impl MoveTuning {
         crouching_height: 1.2,
         standing_eye_height: 1.62,
         crouching_eye_height: 1.05,
+        eye_height_speed: 6.0,
     };
 
     fn bounds(&self, crouching: bool) -> Aabb {
@@ -130,7 +133,7 @@ pub struct CollisionWorld {
     pub boxes: Vec<Aabb>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerState {
     /// 足元の中心（m）。
     pub position: Vec3,
@@ -138,6 +141,20 @@ pub struct PlayerState {
     pub velocity: Vec3,
     pub on_ground: bool,
     pub crouching: bool,
+    /// 現在の足元から目までの高さ（m）。
+    pub eye_height: f32,
+}
+
+impl Default for PlayerState {
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            velocity: Vec3::ZERO,
+            on_ground: false,
+            crouching: false,
+            eye_height: MoveTuning::DEFAULT.standing_eye_height,
+        }
+    }
 }
 
 /// 現在の姿勢での当たり判定をワールド座標で返す。
@@ -146,9 +163,14 @@ pub fn player_aabb(state: &PlayerState, tuning: &MoveTuning) -> Aabb {
     Aabb::from_min_max(state.position + body.min, state.position + body.max)
 }
 
-/// 現在の姿勢での足元から目までの高さ（m）を返す。
-pub fn eye_height(state: &PlayerState, tuning: &MoveTuning) -> f32 {
-    if state.crouching {
+/// 固定刻みで更新した現在の目の高さ（m）を返す。
+pub fn eye_height(state: &PlayerState, _tuning: &MoveTuning) -> f32 {
+    state.eye_height
+}
+
+/// 姿勢に応じた目の高さの目標値（m）を返す。
+pub fn target_eye_height(crouching: bool, tuning: &MoveTuning) -> f32 {
+    if crouching {
         nonnegative_or(
             tuning.crouching_eye_height,
             MoveTuning::DEFAULT.crouching_eye_height,
@@ -239,6 +261,27 @@ pub fn step(
         velocity: finite_vec(velocity),
         on_ground: blocked && !upwards,
         crouching,
+        eye_height: advance_eye_height(state.eye_height, crouching, dt, tuning),
+    }
+}
+
+fn advance_eye_height(current: f32, crouching: bool, dt: f32, tuning: &MoveTuning) -> f32 {
+    let standing = target_eye_height(false, tuning);
+    let crouched = target_eye_height(true, tuning);
+    let target = if crouching { crouched } else { standing };
+    if !(standing.min(crouched)..=standing.max(crouched)).contains(&current) {
+        return target;
+    }
+
+    let speed = nonnegative_or(
+        tuning.eye_height_speed,
+        MoveTuning::DEFAULT.eye_height_speed,
+    );
+    let change = speed * dt;
+    if current < target {
+        (current + change).min(target)
+    } else {
+        (current - change).max(target)
     }
 }
 
@@ -698,7 +741,9 @@ mod tests {
             crouch: true,
             ..MoveInput::default()
         };
-        let low = tick(grounded(), crouch, &world);
+        // 目の高さが下がりきってから梁の下に入り、立てない状態を調べる。
+        let settled = run(grounded(), crouch, &CollisionWorld::default(), 6);
+        let low = tick(settled, crouch, &world);
         let blocked = tick(low, MoveInput::default(), &world);
         assert!(blocked.crouching);
         assert_eq!(blocked.position, low.position);
@@ -723,6 +768,55 @@ mod tests {
             player_aabb(&low, &TUNING).min,
             player_aabb(&tall, &TUNING).min
         );
+    }
+
+    #[test]
+    fn eye_height_moves_at_a_fixed_speed_and_stops_at_each_target() {
+        let world = CollisionWorld::default();
+        let mut state = grounded();
+        assert_eq!(state.eye_height, TUNING.standing_eye_height);
+        for (crouch, direction) in [(true, -1.0), (false, 1.0)] {
+            let input = MoveInput {
+                crouch,
+                ..MoveInput::default()
+            };
+            for _ in 0..5 {
+                let previous = state.eye_height;
+                state = tick(state, input, &world);
+                assert!(state.eye_height > TUNING.crouching_eye_height);
+                assert!(state.eye_height < TUNING.standing_eye_height);
+                assert_near(
+                    state.eye_height - previous,
+                    direction * TUNING.eye_height_speed * DT,
+                    1e-6,
+                );
+            }
+            let target = target_eye_height(crouch, &TUNING);
+            state = tick(state, input, &world);
+            assert_eq!(state.eye_height, target);
+            assert_eq!(tick(state, input, &world).eye_height, target);
+        }
+    }
+
+    #[test]
+    fn invalid_eye_height_is_replaced_with_the_posture_target() {
+        let world = CollisionWorld::default();
+        for crouch in [false, true] {
+            let input = MoveInput {
+                crouch,
+                ..MoveInput::default()
+            };
+            for eye_height in [f32::NAN, f32::INFINITY, 0.0, 2.0] {
+                let state = PlayerState {
+                    eye_height,
+                    ..grounded()
+                };
+                assert_eq!(
+                    tick(state, input, &world).eye_height,
+                    target_eye_height(crouch, &TUNING)
+                );
+            }
+        }
     }
 
     #[test]
@@ -784,6 +878,7 @@ mod tests {
             );
             assert_eq!(first.on_ground, second.on_ground);
             assert_eq!(first.crouching, second.crouching);
+            assert_eq!(first.eye_height.to_bits(), second.eye_height.to_bits());
         }
     }
 

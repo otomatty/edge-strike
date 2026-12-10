@@ -94,7 +94,7 @@ PreUpdate    入力を集める → PlayerIntent、LookAngles
                     ↓
 FixedUpdate  60 Hz で移動、的、武器・命中判定を進める → SimState、TargetHit
                     ↓
-PostUpdate   移動を補間し、カメラ、的と HUD を表示する
+PostUpdate   足元の位置と目の高さを補間し、カメラ、的と HUD を表示する
 ```
 
 `HeadlessClientPlugins` は入力とシミュレーションを組み立てます。`ClientPlugins` はこれに描画とウィンドウ向けの処理を足します。通信の追加時は固定刻みごとに `PlayerIntent` を送り、サーバーの結果で `SimState` を補正し、クライアントの `hit::hitscan` を `edge_shared::hit` に置き換える想定です。
@@ -104,6 +104,7 @@ PostUpdate   移動を補間し、カメラ、的と HUD を表示する
 | 項目 | 場所 |
 | --- | --- |
 | 移動・ジャンプ・プレイヤーの箱 | [shared/src/movement.rs](../shared/src/movement.rs) の `MoveTuning::DEFAULT` |
+| 立ち・しゃがみの目の高さと変化速度 | `MoveTuning::DEFAULT` の `standing_eye_height`、`crouching_eye_height`、`eye_height_speed`（既定 6.0 m/s） |
 | 連射・弾数・反動・リロード | [weapon.rs](src/weapon.rs) の `WeaponSpec::KESTREL` |
 | 的の体力・復活と明滅時間 | [target.rs](src/target.rs) の `TARGET_HEALTH`、`RESPAWN_SECONDS`、`FLASH_SECONDS` |
 | プリセット・影・視点・ウィンドウ | [settings.rs](src/settings.rs) の `GraphicsSettings::from_preset`、`apply_shadows`、`ControlSettings::default`、`GraphicsSettings::window` |
@@ -123,7 +124,7 @@ PostUpdate   移動を補間し、カメラ、的と HUD を表示する
 - [ ] 影を `off`・`low`・`high` で比較し、`--view-distance 10` で遠い小物が消える。`settings.rs` の `apply_shadows` と `map.rs` の `cull_props`。
 - [ ] `--resolution-scale 0.5` と `1.0` で 3D の精細さが変わり、リサイズしても HUD が読みやすい。`settings.rs` の `scene_image_size`。
 - [ ] `--fps-limit 30` と `0`、`--vsync true` と `false` を切り替えて測る。低スペック機でもリリースビルドで各プリセットの FPS を測る。`settings.rs` の `frame_wait`、`window`、`from_preset`。
-- [ ] 60 Hz を超える画面で、移動の補間がなめらかに見える。`player.rs` の `SIM_HZ` と `present_player`。
+- [ ] 60 Hz を超える画面で、移動としゃがみ切り替え時の目の高さがなめらかに見える。`player.rs` の `SIM_HZ`、`present_player`、`present_camera` と `MoveTuning::DEFAULT` の `eye_height_speed`。
 - [ ] `--fullscreen` で枠なし全画面になり、表示と HUD が画面を追従する。`settings.rs` の `GraphicsSettings::window`。
 
 ## 既知の制限

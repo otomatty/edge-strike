@@ -62,6 +62,8 @@ pub struct WeaponState {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WeaponInput {
     pub trigger_held: bool,
+    /// 前の刻みから今回までに引き金を引いたか。刻みの前に離した押下も含む。
+    pub trigger_pressed: bool,
     pub reload_pressed: bool,
 }
 
@@ -90,7 +92,10 @@ impl WeaponState {
         if !dt.is_finite() || dt <= 0.0 {
             return events;
         }
-        let trigger_pressed = input.trigger_held && !self.trigger_was_held;
+        let trigger_pressed =
+            input.trigger_pressed || (input.trigger_held && !self.trigger_was_held);
+        let trigger_active = input.trigger_held || trigger_pressed;
+        // 刻みの前に離れた短い押下を、次の刻みまで保持した扱いにしない。
         self.trigger_was_held = input.trigger_held;
 
         // 連射の間隔を超えた分は次弾へ繰り越す。発射の境界では f32 の丸め誤差を許容する。
@@ -115,7 +120,7 @@ impl WeaponState {
         }
 
         let can_reload = self.magazine < spec.magazine_size && self.reserve > 0;
-        if can_reload && (input.reload_pressed || (input.trigger_held && self.magazine == 0)) {
+        if can_reload && (input.reload_pressed || (trigger_active && self.magazine == 0)) {
             self.reload_remaining = Some(spec.reload_seconds);
             events.push(WeaponEvent::ReloadStarted);
         } else if self.magazine == 0 && self.reserve == 0 && trigger_pressed {
@@ -154,10 +159,12 @@ mod tests {
     const DT: f32 = 1.0 / 60.0;
     const FIRE: WeaponInput = WeaponInput {
         trigger_held: true,
+        trigger_pressed: false,
         reload_pressed: false,
     };
     const RELOAD: WeaponInput = WeaponInput {
         trigger_held: false,
+        trigger_pressed: false,
         reload_pressed: true,
     };
 
@@ -260,12 +267,34 @@ mod tests {
     }
 
     #[test]
+    fn buffered_press_fires_even_after_a_tick_with_the_trigger_held() {
+        let spec = WeaponSpec {
+            automatic: false,
+            ..SPEC
+        };
+        let mut state = WeaponState::new(&spec);
+        for _ in 0..5 {
+            state.tick(&spec, FIRE, DT);
+        }
+        let tap = WeaponInput {
+            trigger_pressed: true,
+            ..WeaponInput::default()
+        };
+        assert_eq!(
+            state.tick(&spec, tap, DT),
+            [WeaponEvent::Fired { shot_index: 2 }]
+        );
+        assert!(!state.trigger_was_held);
+    }
+
+    #[test]
     fn identical_inputs_replay_identically() {
         let mut first = WeaponState::new(&SPEC);
         let mut second = WeaponState::new(&SPEC);
         for tick in 0..500 {
             let input = WeaponInput {
                 trigger_held: tick % 57 < 32,
+                trigger_pressed: false,
                 reload_pressed: tick == 80,
             };
             let events = first.tick(&SPEC, input, DT);

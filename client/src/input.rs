@@ -30,6 +30,7 @@ pub struct PlayerIntent {
     pub crouch: bool,
     pub jump_pressed: bool,
     pub fire_held: bool,
+    pub fire_pressed: bool,
     pub reload_pressed: bool,
 }
 
@@ -41,7 +42,7 @@ impl Plugin for ClientInputPlugin {
             .init_resource::<LookAngles>()
             .init_resource::<PlayerIntent>()
             .add_systems(PreUpdate, collect_input.in_set(ClientSet::CollectInput))
-            .add_systems(FixedPostUpdate, clear_reload_press);
+            .add_systems(FixedPostUpdate, clear_weapon_presses);
     }
 }
 
@@ -60,7 +61,8 @@ fn collect_input(
         return;
     }
     let was_grabbed = grab.0;
-    if mouse.just_pressed(MouseButton::Left) {
+    let left_pressed = mouse.just_pressed(MouseButton::Left);
+    if left_pressed {
         *suppress_fire = !was_grabbed;
         if !was_grabbed {
             grab.0 = true;
@@ -84,6 +86,8 @@ fn collect_input(
         *suppress_fire = false;
     }
     intent.fire_held = left_held && !*suppress_fire;
+    // 一刻みの間に複数回クリックしても、押下は一回分として渡す。
+    intent.fire_pressed |= was_grabbed && left_pressed;
 
     // 捕捉前にたまったマウス移動で視点が跳ねるのを防ぐ。
     if was_grabbed {
@@ -106,9 +110,10 @@ fn apply_mouse_look(look: &mut LookAngles, controls: &ControlSettings, delta: Ve
         .clamp(-controls.pitch_limit, controls.pitch_limit);
 }
 
-fn clear_reload_press(mut intent: ResMut<PlayerIntent>) {
+fn clear_weapon_presses(mut intent: ResMut<PlayerIntent>) {
     // 固定刻みの処理全体で押下を参照できるようにしてから消費する。
-    if intent.reload_pressed {
+    if intent.fire_pressed || intent.reload_pressed {
+        intent.fire_pressed = false;
         intent.reload_pressed = false;
     }
 }

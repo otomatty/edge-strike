@@ -14,7 +14,9 @@ use edge_client::{
     hit::HitKind,
     input::{CursorGrab, LookAngles, PlayerIntent},
     map::{MapCollision, SpawnPoint},
-    player::{MoveTuningRes, Player, SimState, SimTick, ViewKick},
+    player::{
+        MoveTuningRes, Player, PlayerCamera, PlayerCameraPlugin, SimState, SimTick, ViewKick,
+    },
     settings::Settings,
     target::{Target, TargetHit},
     weapon::{ShotFired, Weapon},
@@ -26,6 +28,13 @@ fn headless(captured: bool) -> App {
 }
 
 fn headless_with_spawn(captured: bool, position: Option<Vec3>) -> App {
+    let mut app = configured_headless(captured, position);
+    // Bevy の時計を初期化し、プレイヤーを生成する。
+    app.update();
+    app
+}
+
+fn configured_headless(captured: bool, position: Option<Vec3>) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, InputPlugin, HeadlessClientPlugins));
     if let Some(position) = position {
@@ -33,8 +42,6 @@ fn headless_with_spawn(captured: bool, position: Option<Vec3>) -> App {
     }
     app.world_mut().resource_mut::<CursorGrab>().0 = captured;
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
-    // Bevy の時計を初期化し、プレイヤーを生成する。
-    app.update();
     app
 }
 
@@ -336,6 +343,67 @@ fn holding_capture_click_never_fires_until_repressed() {
 }
 
 #[test]
+fn short_click_between_ticks_fires_once() {
+    let mut app = headless(true);
+    let frame = Duration::from_nanos(4_166_667);
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, frame, 1);
+    click(&mut app, ButtonState::Released);
+    frames(&mut app, frame, 1);
+
+    assert_eq!(app.world().resource::<SimTick>().0, 0);
+    let intent = app.world().resource::<PlayerIntent>();
+    assert!(intent.fire_pressed && !intent.fire_held);
+    frames(&mut app, frame, 2);
+    assert_eq!(app.world().resource::<SimTick>().0, 1);
+    assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 1);
+    assert!(!app.world().resource::<PlayerIntent>().fire_pressed);
+
+    frames(&mut app, frame, 60);
+    let weapon = app.world().resource::<Weapon>();
+    assert_eq!(weapon.state.shots_fired, 1);
+    assert_eq!(weapon.state.magazine, weapon.spec.magazine_size - 1);
+}
+
+#[test]
+fn short_capture_click_between_ticks_does_not_fire() {
+    let mut app = headless(false);
+    let frame = Duration::from_nanos(4_166_667);
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, frame, 1);
+    assert!(app.world().resource::<CursorGrab>().0);
+    assert!(!app.world().resource::<PlayerIntent>().fire_pressed);
+    click(&mut app, ButtonState::Released);
+    frames(&mut app, frame, 1);
+    assert_eq!(app.world().resource::<SimTick>().0, 0);
+
+    frames(&mut app, frame, 8);
+    let weapon = app.world().resource::<Weapon>();
+    assert_eq!(weapon.state.shots_fired, 0);
+    assert_eq!(weapon.state.magazine, weapon.spec.magazine_size);
+}
+
+#[test]
+fn escape_discards_fire_press_before_the_next_tick() {
+    let mut app = headless(true);
+    let frame = Duration::from_nanos(4_166_667);
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, frame, 1);
+    assert!(app.world().resource::<PlayerIntent>().fire_pressed);
+    click(&mut app, ButtonState::Released);
+    key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+    frames(&mut app, frame, 1);
+    assert_eq!(app.world().resource::<SimTick>().0, 0);
+    assert_eq!(
+        *app.world().resource::<PlayerIntent>(),
+        PlayerIntent::default()
+    );
+
+    frames(&mut app, frame, 8);
+    assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 0);
+}
+
+#[test]
 fn target_takes_damage_and_returns_after_three_seconds() {
     let mut app = headless(true);
     let dt = timestep(&app);
@@ -445,21 +513,36 @@ fn reload_key_refills_the_magazine() {
 
 #[test]
 fn shot_uses_current_eye_and_view_kick_recovers() {
-    let mut app = headless(true);
+    let mut app = configured_headless(true, None);
+    app.add_plugins(PlayerCameraPlugin);
+    app.update();
     let dt = timestep(&app);
     key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
     key(&mut app, KeyCode::ControlLeft, ButtonState::Pressed);
     click(&mut app, ButtonState::Pressed);
-    frames(&mut app, dt, 1);
+    // 一刻みを進め、次の刻みまでの中間でカメラの補間も調べる。
+    frames(&mut app, dt + dt / 2, 1);
 
     let (previous, current, _) = player(&mut app);
     assert_ne!(previous.position, current.position);
     assert!(current.crouching);
+    let world = app.world_mut();
+    let mut cameras = world.query_filtered::<&Transform, With<PlayerCamera>>();
+    let camera_position = cameras.single(world).unwrap().translation;
+    let previous_eye = previous.position + Vec3::Y * previous.eye_height;
+    let current_eye = current.position + Vec3::Y * current.eye_height;
+    assert!(current_eye.y < camera_position.y && camera_position.y < previous_eye.y);
+    assert!(camera_position.distance(previous_eye.lerp(current_eye, 0.5)) < 1e-6);
+
     let world = app.world();
     let messages = world.resource::<Messages<ShotFired>>();
     let shot = *messages.get_cursor().read(messages).next().unwrap();
     let eye = eye_height(&current, &world.resource::<MoveTuningRes>().0);
     assert_eq!(shot.origin, current.position + Vec3::Y * eye);
+    assert_eq!(shot.origin, current_eye);
+    let tuning = &world.resource::<MoveTuningRes>().0;
+    assert!(shot.origin.y > current.position.y + tuning.crouching_eye_height);
+    assert!(shot.origin.y < current.position.y + tuning.standing_eye_height);
     assert_eq!(shot.direction, Vec3::NEG_Z);
     let pitch = world.resource::<ViewKick>().pitch;
     assert!(pitch > 0.0);
