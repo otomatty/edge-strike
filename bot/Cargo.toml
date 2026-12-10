@@ -1,0 +1,10 @@
+[package]
+name = "edge-bot"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap.workspace = true
+edge-shared.workspace = true

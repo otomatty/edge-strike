@@ -1,0 +1,32 @@
+# edge-strike
+
+Rust + Bevy のクライアントと Cloudflare Durable Objects の試合サーバーで構成するオンライン FPS (仮称)。[構想 (issue #1)](https://github.com/otomatty/edge-strike/issues/1)
+
+## フォルダと持ち主
+
+| 場所 | 中身 | 持ち主 |
+|---|---|---|
+| `shared/src/protocol.rs` | 通信のメッセージ型(バイナリ形式) | レーン A |
+| `shared/src/hit.rs` | 当たり判定 | レーン A |
+| `shared/src/movement.rs` | 移動の計算(クライアント予測とサーバーで共用) | レーン C |
+| `shared/src/constants.rs`、`shared/src/lib.rs`、`shared/Cargo.toml` | 定数、モジュール宣言、依存 | 土台(変えるときは単独の PR) |
+| `server-do/` | 試合サーバー(Durable Object) | レーン A |
+| `bot/` | 計測ボット | レーン A |
+| `docs/measurement.md` | 計測手順 | レーン A |
+| `client/` | Bevy クライアント | レーン C |
+| `tools/props/`、`tools/weapons/`、`assets/props/`、`assets/weapons/` | 小物・武器のコード生成と GLB | レーン B |
+| `tools/gemini/`、`assets/concept/`、`assets/textures/`、`assets/audio/` | Gemini での素材生成 | レーン D |
+| ルートの `Cargo.toml`、`Cargo.lock`、`CLAUDE.md`、`README.md`、`.gitignore` | 共通の設定 | 土台(変えるときは最小限にし、PR の説明に書く) |
+
+## ビルドとテスト
+
+```bash
+cargo build  # shared と bot
+cargo test   # shared と bot
+cargo fmt --all --check
+cargo clippy --workspace --exclude edge-server-do --all-targets -- -D warnings
+cargo check -p edge-server-do --target wasm32-unknown-unknown
+cargo check -p edge-client
+```
+
+ビルドの前提(Rust のバージョン、Linux のシステムライブラリ)と作業ルールは [CLAUDE.md](CLAUDE.md) にある。
