@@ -34,21 +34,62 @@ enum HudNotice {
 }
 
 fn spawn_hud(mut commands: Commands, weapon: Res<Weapon>) {
-    commands.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            width: px(6),
-            height: px(6),
-            left: px(0),
-            right: px(0),
-            top: px(0),
-            bottom: px(0),
-            margin: UiRect::all(auto()),
-            ..default()
-        },
-        BackgroundColor(RETICLE_COLOR),
-        Reticle,
-    ));
+    const THICKNESS: f32 = 2.0;
+    const ARM_LENGTH: f32 = 8.0;
+    const CENTER_GAP: f32 = 5.0;
+    const CENTER: f32 = CENTER_GAP + ARM_LENGTH;
+    const AXIS: f32 = CENTER - THICKNESS / 2.0;
+    const POSITIVE_ARM_START: f32 = CENTER + CENTER_GAP;
+
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                top: px(0),
+                width: percent(100),
+                height: percent(100),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|overlay| {
+            overlay
+                .spawn((
+                    Node {
+                        width: px(CENTER * 2.0),
+                        height: px(CENTER * 2.0),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_children(|crosshair| {
+                    // 中心の点と、中心座標から 5 px 離れた上下左右の線を置く。
+                    for (left, top, width, height) in [
+                        (AXIS, AXIS, THICKNESS, THICKNESS),
+                        (AXIS, 0.0, THICKNESS, ARM_LENGTH),
+                        (AXIS, POSITIVE_ARM_START, THICKNESS, ARM_LENGTH),
+                        (0.0, AXIS, ARM_LENGTH, THICKNESS),
+                        (POSITIVE_ARM_START, AXIS, ARM_LENGTH, THICKNESS),
+                    ] {
+                        crosshair.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: px(left),
+                                top: px(top),
+                                width: px(width),
+                                height: px(height),
+                                ..default()
+                            },
+                            BackgroundColor(RETICLE_COLOR),
+                            Pickable::IGNORE,
+                            Reticle,
+                        ));
+                    }
+                });
+        });
     commands.spawn((
         Text::new("CLICK TO PLAY / ESC TO RELEASE"),
         TextFont::from_font_size(16.0),
@@ -121,7 +162,7 @@ fn present_weapon(
 
 fn present_reticle(
     time: Res<Time>,
-    mut reticle: Single<&mut BackgroundColor, With<Reticle>>,
+    mut reticle: Query<&mut BackgroundColor, With<Reticle>>,
     mut hits: MessageReader<TargetHit>,
     mut hit_remaining: Local<f32>,
 ) {
@@ -135,5 +176,7 @@ fn present_reticle(
     } else {
         RETICLE_COLOR
     };
-    reticle.set_if_neq(BackgroundColor(color));
+    for mut part in &mut reticle {
+        part.set_if_neq(BackgroundColor(color));
+    }
 }
