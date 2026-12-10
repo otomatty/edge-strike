@@ -1,0 +1,49 @@
+{
+  "id": "weapon_01_carbine_sheet",
+  "title": "武器 1: 中距離カービン(側面・正面・背面の設定画)",
+  "model": "gemini-nano-banana-3",
+  "response_model": "gemini-nano-banana-3",
+  "prompt": "Orthographic concept design sheet of one original fictional near-future carbine for a video game, showing exactly three views of the same weapon arranged left to right at the same scale with even spacing: left side view, front view (looking into the muzzle), rear view (looking from the stock). The design must not resemble any real-world firearm family; invent the layout from scratch. Design: a one-piece angular unibody shell in which the grip, the trigger area and the stock form a single continuous frame with a large trapezoid thumbhole cut-out; the stock ends in a flat slanted plate. A thick slab-sided upper housing in matte sand color sits on a dark graphite lower frame, split by a sharp diagonal seam. The short barrel is hidden inside a hexagonal shroud with long narrow vent slits and a flat-faced muzzle block. A straight, wide, translucent smoke-grey cassette magazine is inserted at a forward-leaning angle ahead of the trigger. A low wedge-shaped optic housing is integrated into the top of the shell instead of a separate sight on a rail. A distinctive row of three diagonal cooling fins sits on the side of the upper housing, and a single teal accent line runs along the diagonal seam. Clean readable silhouette, plausible mechanical detail, no ornament. Flat neutral light grey background, even studio lighting, no perspective distortion, no hands, no people, sharp detailed rendering suitable as a 3D modeling reference.\n\nOriginal design only. Do not imitate any existing video game, film, or brand. No text, no letters, no numbers, no logos, no watermarks, no UI elements, no real-world insignia or flags.",
+  "request": {
+    "model": "gemini-nano-banana-3",
+    "response_format": {
+      "type": "image",
+      "mime_type": "image/png",
+      "aspect_ratio": "16:9",
+      "image_size": "2K"
+    }
+  },
+  "generated_at": "2026-12-10T08:54:34.923599+00:00",
+  "interaction_id": "v1_ChdxMmdhYTU2MktvRFVqTWNQcWVQMHNBRRIXcTJnYWE1NjJLb0RVak1jUHFlUDBzQUU",
+  "usage": {
+    "total_tokens": 5431,
+    "total_input_tokens": 339,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 339
+      }
+    ],
+    "total_cached_tokens": 0,
+    "total_output_tokens": 1680,
+    "output_tokens_by_modality": [
+      {
+        "modality": "image",
+        "tokens": 1680
+      }
+    ],
+    "total_tool_use_tokens": 0,
+    "total_thought_tokens": 3412,
+    "initial_input_tokens": 339
+  },
+  "attempts": 1,
+  "estimated_cost_usd": 0.06,
+  "output": {
+    "path": "assets/concept/weapons/weapon_01_carbine_sheet.webp",
+    "bytes": 72034,
+    "sha256": "cf0834b09f73469b0eb6149df25efe94661f2b6433f2a10b3410def87f83b028"
+  },
+  "width": 2048,
+  "height": 1152,
+  "mime_type": "image/png"
+}

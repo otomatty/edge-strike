@@ -1,0 +1,49 @@
+{
+  "id": "kv_a_tidal_port",
+  "title": "世界観 A案: 潮汐港湾都市(満ち引きで半分沈む近未来の港)",
+  "model": "gemini-nano-banana-3",
+  "response_model": "gemini-nano-banana-3",
+  "prompt": "Cinematic key visual concept art for an original near-future tactical shooter. Setting: a vast automated container megaport built on a tidal flat, where the sea level rises and falls by many meters every day. It is low tide at dawn: lower decks, barnacle-covered pylons and stranded cargo barges are exposed, wet concrete reflects the sky, sea mist drifts between towering gantry cranes and stacked containers connected by catwalks. Two small squads of lightly armored operators with compact rifles face each other at a distance across a drained loading basin, seen from behind one squad, small in the frame so the environment dominates. Palette: teal and sea-green shadows, rust orange and faded signal yellow accents, pale gold sunrise. Wide-angle, strong depth, volumetric light, painterly realism, highly detailed industrial design.\n\nOriginal design only. Do not imitate any existing video game, film, or brand. No text, no letters, no numbers, no logos, no watermarks, no UI elements, no real-world insignia or flags.",
+  "request": {
+    "model": "gemini-nano-banana-3",
+    "response_format": {
+      "type": "image",
+      "mime_type": "image/png",
+      "aspect_ratio": "16:9",
+      "image_size": "2K"
+    }
+  },
+  "generated_at": "2026-12-10T08:49:43.893735+00:00",
+  "interaction_id": "v1_ChdnV2NhYV9yNEk4RzdzT0lQbm9QaThBZxIXZ1djYWFfcjRJOEc3c09JUG5vUGk4QWc",
+  "usage": {
+    "total_tokens": 4738,
+    "total_input_tokens": 211,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 211
+      }
+    ],
+    "total_cached_tokens": 0,
+    "total_output_tokens": 1680,
+    "output_tokens_by_modality": [
+      {
+        "modality": "image",
+        "tokens": 1680
+      }
+    ],
+    "total_tool_use_tokens": 0,
+    "total_thought_tokens": 2847,
+    "initial_input_tokens": 211
+  },
+  "attempts": 1,
+  "estimated_cost_usd": 0.06,
+  "output": {
+    "path": "assets/concept/key_visual/kv_a_tidal_port.webp",
+    "bytes": 518850,
+    "sha256": "b7c9ff30b64650741872f89669c18505403f9a552cf50b67c5251a1ad8076346"
+  },
+  "width": 2048,
+  "height": 1152,
+  "mime_type": "image/png"
+}

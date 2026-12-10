@@ -1,0 +1,70 @@
+{
+  "id": "ann_defeat",
+  "title": "敗北",
+  "model": "gemini-3.8-flash-tts",
+  "response_model": "gemini-3.8-flash-tts",
+  "prompt": {
+    "text": "作戦失敗。全隊、撤収せよ。",
+    "style": "calm, grave military operations announcer over a clean public-address system; clear, measured Japanese",
+    "voice": "Kore"
+  },
+  "request": {
+    "model": "gemini-3.8-flash-tts",
+    "response_format": {
+      "type": "audio"
+    },
+    "generation_config": {
+      "speech_config": [
+        {
+          "voice": "Kore"
+        }
+      ]
+    }
+  },
+  "generated_at": "2026-12-10T08:49:00.398918+00:00",
+  "interaction_id": "v1_ChdlV2NhYTUtekVlRHotOFlQcXByazBRRRIXZVdjYWE1LXpFZUR6LThZUHFwcmswUUU",
+  "usage": {
+    "total_tokens": 98,
+    "total_input_tokens": 13,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 13
+      }
+    ],
+    "total_cached_tokens": 0,
+    "total_output_tokens": 85,
+    "output_tokens_by_modality": [
+      {
+        "modality": "audio",
+        "tokens": 85
+      }
+    ],
+    "total_tool_use_tokens": 0,
+    "total_thought_tokens": 0,
+    "initial_input_tokens": 13
+  },
+  "attempts": 1,
+  "estimated_cost_usd": 0.005,
+  "output": {
+    "path": "assets/audio/voice/ann_defeat.ogg",
+    "bytes": 29864,
+    "sha256": "fb188fb4ba7f7dde57946fb02017611bb5f0d6645048482f5f8a8c6fa15b9130"
+  },
+  "duration_seconds": 3.37,
+  "sample_rate": 24000,
+  "channels": 1,
+  "max_volume_dbfs": -1.7,
+  "silent_suspected": false,
+  "source_wav": {
+    "duration_seconds": 3.37,
+    "sample_rate": 24000,
+    "channels": 1,
+    "peak_amplitude": 27092,
+    "rms": 4139.514197254075,
+    "max_volume_dbfs": -1.652177360507886
+  },
+  "text": "作戦失敗。全隊、撤収せよ。",
+  "style": "calm, grave military operations announcer over a clean public-address system; clear, measured Japanese",
+  "voice": "Kore"
+}

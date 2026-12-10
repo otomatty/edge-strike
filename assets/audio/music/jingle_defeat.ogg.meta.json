@@ -1,0 +1,40 @@
+{
+  "id": "jingle_defeat",
+  "title": "敗北ジングル(冒頭 8 秒を切り出す)",
+  "model": "lyria-3-clip-preview",
+  "response_model": "lyria-3-clip-preview",
+  "prompt": "A short somber defeat sting for a near-future tactical shooter game. It must start immediately on the first beat with no intro: a descending four-note phrase on low strings and a dark synth in D minor at 70 BPM, one heavy muffled drum hit, a final low unresolved chord that lands within the first six seconds and then fades away.\n\nInstrumental only, no vocals, no spoken words. Original composition; do not imitate any existing song, soundtrack, or artist.",
+  "request": {
+    "model": "lyria-3-clip-preview"
+  },
+  "generated_at": "2026-12-10T08:49:38.567809+00:00",
+  "interaction_id": "v1_ChdtR2NhYTlLQkRLU2NqckVQMDlHajZBbxIXbUdjYWE5S0JES1NjanJFUDA5R2o2QW8",
+  "usage": {
+    "total_tokens": 383,
+    "total_input_tokens": 100,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 100
+      }
+    ],
+    "total_cached_tokens": 0,
+    "total_output_tokens": 283,
+    "total_tool_use_tokens": 0,
+    "total_thought_tokens": 0,
+    "initial_input_tokens": 100
+  },
+  "attempts": 1,
+  "estimated_cost_usd": 0.04,
+  "output": {
+    "path": "assets/audio/music/jingle_defeat.ogg",
+    "bytes": 129552,
+    "sha256": "ce4dfa131cfb4d553ca7af5c14a50b194bf71478fa9efcedbf720d8c97f1ffe9"
+  },
+  "duration_seconds": 8.0,
+  "sample_rate": 44100,
+  "channels": 2,
+  "max_volume_dbfs": 0.0,
+  "silent_suspected": false,
+  "model_text": "<instrumental>"
+}

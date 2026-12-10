@@ -1,0 +1,40 @@
+{
+  "id": "match_theme_a",
+  "title": "試合中の曲 A(約 2 分、世界観 A)",
+  "model": "lyria-3.5",
+  "response_model": "lyria-3.5",
+  "prompt": "A two-minute in-match background track for a near-future tactical shooter game set in a vast tidal container port at dawn. Driving but not distracting, 124 BPM, D minor. Tight dry electronic drums; a gritty sequenced analog synth bass; metallic percussion that sounds like wrenches and chains striking a steel ship hull; short low brass swells like a distant foghorn; a watery, slightly detuned pad; and a simple four-note minor motif on a muted electric piano that appears sparingly. Keep the melody sparse and the mid-range uncluttered so that gunfire and footsteps remain audible. [Intro] 8 bars of bass and hull percussion only. [Main] full groove. [Breakdown] drums drop out, foghorn swells and pad, tension. [Main] the groove returns with an added counter-line. [Outro] a short tail that can loop back to the intro.\n\nInstrumental only, no vocals, no spoken words. Original composition; do not imitate any existing song, soundtrack, or artist.",
+  "request": {
+    "model": "lyria-3.5"
+  },
+  "generated_at": "2026-12-10T09:17:37.370315+00:00",
+  "interaction_id": "v1_ChdGVzRhYS12VVBNSzlqTWNQbGNpZDhRURIXRlc0YWEtdlVQTUs5ak1jUGxjaWQ4UVE",
+  "usage": {
+    "total_tokens": 1537,
+    "total_input_tokens": 212,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 212
+      }
+    ],
+    "total_cached_tokens": 0,
+    "total_output_tokens": 1325,
+    "total_tool_use_tokens": 0,
+    "total_thought_tokens": 0,
+    "initial_input_tokens": 212
+  },
+  "attempts": 1,
+  "estimated_cost_usd": 0.08,
+  "output": {
+    "path": "assets/audio/music/match_theme_a.mp3",
+    "bytes": 2873506,
+    "sha256": "c471fcf46a2a185f20c37a3c20e720b1968eb9541e57825ede2e997443c1c4f0"
+  },
+  "duration_seconds": 119.405667,
+  "sample_rate": 44100,
+  "channels": 2,
+  "max_volume_dbfs": 0.0,
+  "silent_suspected": false,
+  "model_text": "[[A0]]\n[[B1]]\n[[C2]]\n[[B3]]\n[[D4]]"
+}

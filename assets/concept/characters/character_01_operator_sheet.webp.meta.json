@@ -1,0 +1,49 @@
+{
+  "id": "character_01_operator_sheet",
+  "title": "キャラクター 1: 軽装オペレーター(正面・側面・背面の設定画)",
+  "model": "gemini-nano-banana-3",
+  "response_model": "gemini-nano-banana-3",
+  "prompt": "Character turnaround concept design sheet of one original fictional near-future tactical operator for a video game, showing exactly three full-body views of the same character arranged left to right at the same scale: front view, left side view, back view. Neutral standing A-pose, arms slightly away from the body, empty hands, no weapon. Design: athletic adult, fully covered. A smooth rounded helmet with a single wide horizontal amber visor band and a small antenna stub on the right side; a short asymmetric weatherproof shoulder cape over the left shoulder; a segmented light chest rig with three vertical pouches; slim dark grey fatigues; reinforced knee pads; ankle boots with thick soles; a compact rectangular backpack with a rolled mat on top. Colors: dark slate grey, muted olive, and a single teal accent stripe on the right arm and helmet. Flat neutral light grey background, even studio lighting, orthographic feel, sharp detailed rendering suitable as a 3D modeling reference.\n\nOriginal design only. Do not imitate any existing video game, film, or brand. No text, no letters, no numbers, no logos, no watermarks, no UI elements, no real-world insignia or flags.",
+  "request": {
+    "model": "gemini-nano-banana-3",
+    "response_format": {
+      "type": "image",
+      "mime_type": "image/png",
+      "aspect_ratio": "16:9",
+      "image_size": "2K"
+    }
+  },
+  "generated_at": "2026-12-10T08:51:36.323299+00:00",
+  "interaction_id": "v1_ChdfMmNhYTRlVklMU2tfUFVQOHB6MG1RcxIXXzJjYWE0ZVZJTFNrX1BVUDhwejBtUXM",
+  "usage": {
+    "total_tokens": 4506,
+    "total_input_tokens": 241,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 241
+      }
+    ],
+    "total_cached_tokens": 0,
+    "total_output_tokens": 1680,
+    "output_tokens_by_modality": [
+      {
+        "modality": "image",
+        "tokens": 1680
+      }
+    ],
+    "total_tool_use_tokens": 0,
+    "total_thought_tokens": 2585,
+    "initial_input_tokens": 241
+  },
+  "attempts": 1,
+  "estimated_cost_usd": 0.06,
+  "output": {
+    "path": "assets/concept/characters/character_01_operator_sheet.webp",
+    "bytes": 155752,
+    "sha256": "3df60c513e63cd34e578390ba089a872a8a700a281fa590c8419caa095c2aa7f"
+  },
+  "width": 2048,
+  "height": 1152,
+  "mime_type": "image/png"
+}

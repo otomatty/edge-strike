@@ -1,0 +1,70 @@
+{
+  "id": "ann_ten_seconds",
+  "title": "残り 10 秒",
+  "model": "gemini-3.8-flash-tts",
+  "response_model": "gemini-3.8-flash-tts",
+  "prompt": {
+    "text": "終了まで、あと十秒。",
+    "style": "firm, urgent military operations announcer over a clean public-address system; clear Japanese, slightly faster",
+    "voice": "Kore"
+  },
+  "request": {
+    "model": "gemini-3.8-flash-tts",
+    "response_format": {
+      "type": "audio"
+    },
+    "generation_config": {
+      "speech_config": [
+        {
+          "voice": "Kore"
+        }
+      ]
+    }
+  },
+  "generated_at": "2026-12-10T08:48:53.672429+00:00",
+  "interaction_id": "v1_ChdjbWNhYThXQ0w5ZlNqTWNQMU9DLWtRSRIXY21jYWE4V0NMOWZTak1jUDFPQy1rUUk",
+  "usage": {
+    "total_tokens": 54,
+    "total_input_tokens": 8,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 8
+      }
+    ],
+    "total_cached_tokens": 0,
+    "total_output_tokens": 46,
+    "output_tokens_by_modality": [
+      {
+        "modality": "audio",
+        "tokens": 46
+      }
+    ],
+    "total_tool_use_tokens": 0,
+    "total_thought_tokens": 0,
+    "initial_input_tokens": 8
+  },
+  "attempts": 1,
+  "estimated_cost_usd": 0.005,
+  "output": {
+    "path": "assets/audio/voice/ann_ten_seconds.ogg",
+    "bytes": 18421,
+    "sha256": "3b96757f0e32b57b40bd033785163016536ad35f66a65800b55ade985610566f"
+  },
+  "duration_seconds": 1.83,
+  "sample_rate": 24000,
+  "channels": 1,
+  "max_volume_dbfs": -1.0,
+  "silent_suspected": false,
+  "source_wav": {
+    "duration_seconds": 1.83,
+    "sample_rate": 24000,
+    "channels": 1,
+    "peak_amplitude": 28171,
+    "rms": 7873.494528584109,
+    "max_volume_dbfs": -1.312953426661264
+  },
+  "text": "終了まで、あと十秒。",
+  "style": "firm, urgent military operations announcer over a clean public-address system; clear Japanese, slightly faster",
+  "voice": "Kore"
+}
