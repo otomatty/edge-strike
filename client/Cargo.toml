@@ -1,0 +1,10 @@
+[package]
+name = "edge-client"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bevy = "0.20"
+edge-shared.workspace = true

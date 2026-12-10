@@ -1,0 +1,14 @@
+name = "edge-strike-match"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-12-10"
+
+[build]
+command = 'cargo install -q "worker-build@^0.9" && worker-build --release'
+
+[[durable_objects.bindings]]
+name = "MATCH_ROOM"
+class_name = "MatchRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MatchRoom"]
