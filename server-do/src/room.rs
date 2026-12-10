@@ -96,6 +96,7 @@ struct Player {
     state: PlayerState,
     history: PositionHistory,
     latest: Option<InputFrame>,
+    pending_shot: Option<InputFrame>,
     last_shot_seq: Option<u32>,
 }
 
@@ -114,6 +115,7 @@ impl Player {
             },
             history: PositionHistory::new(position),
             latest: None,
+            pending_shot: None,
             last_shot_seq: None,
         }
     }
@@ -139,16 +141,13 @@ impl Player {
     }
 
     fn shot(&mut self) -> Option<Ray> {
-        let frame = self.latest?;
-        if !frame.fire || self.last_shot_seq == Some(frame.seq) {
-            return None;
-        }
+        let frame = self.pending_shot.take()?;
         self.last_shot_seq = Some(frame.seq);
         self.state.flags = 1;
         Some(Ray::from_yaw_pitch(
             hit::eye_position(self.state.position),
-            self.state.yaw,
-            self.state.pitch,
+            frame.input.yaw,
+            frame.input.pitch.clamp(-1.5, 1.5),
         ))
     }
 }
@@ -234,6 +233,13 @@ impl Room {
             self.inputs_received += 1;
             if player.latest.is_none_or(|latest| frame.seq >= latest.seq) {
                 player.latest = Some(frame);
+                // 入力頻度に比例してティックの負荷が増えないよう、最新の射撃 1 発だけを残す。
+                if frame.fire
+                    && player.last_shot_seq.is_none_or(|seq| frame.seq > seq)
+                    && player.pending_shot.is_none_or(|shot| frame.seq > shot.seq)
+                {
+                    player.pending_shot = Some(frame);
+                }
             }
         }
     }
@@ -423,6 +429,75 @@ mod tests {
         let blocked = snapshot(room.step(3).bytes);
         assert_eq!(blocked.hits, 0);
         assert_eq!(blocked.players[0].flags, 1);
+    }
+
+    #[test]
+    fn later_movement_keeps_pending_shot_and_its_aim() {
+        let mut room = Room::default();
+        let shooter = room.join(Settings::default()).unwrap();
+        let target = room.join(Settings::default()).unwrap();
+        place(&mut room, shooter, [0.0, 0.0, 6.0], 0.0);
+        place(&mut room, target, [0.0, 0.0, 3.0], PI);
+
+        room.receive_input(shooter, frame(1, MoveInput::default(), true));
+        room.receive_input(
+            shooter,
+            frame(
+                2,
+                MoveInput {
+                    yaw: PI,
+                    pitch: 0.5,
+                    ..MoveInput::default()
+                },
+                false,
+            ),
+        );
+
+        let tick = room.step(1);
+        assert_eq!(tick.acks[usize::from(shooter.0)], Some((2, 2000)));
+        let fired = snapshot(tick.bytes);
+        assert_eq!(fired.hits, 1);
+        assert_eq!(fired.players[0].flags & 1, 1);
+        assert_eq!(fired.players[0].yaw, PI);
+
+        let next = snapshot(room.step(2).bytes);
+        assert_eq!(next.hits, 0);
+        assert_eq!(next.players[0].flags & 1, 0);
+    }
+
+    #[test]
+    fn only_newest_shot_is_consumed_each_tick() {
+        let mut room = Room::default();
+        let shooter = room.join(Settings::default()).unwrap();
+        let target = room.join(Settings::default()).unwrap();
+        place(&mut room, shooter, [0.0, 0.0, 6.0], 0.0);
+        place(&mut room, target, [0.0, 0.0, 3.0], PI);
+
+        let old = frame(
+            1,
+            MoveInput {
+                yaw: PI,
+                ..MoveInput::default()
+            },
+            true,
+        );
+        let newest = frame(2, MoveInput::default(), true);
+        room.receive_input(shooter, old);
+        room.receive_input(shooter, newest);
+
+        let fired = snapshot(room.step(1).bytes);
+        assert_eq!(fired.hits, 1);
+        assert_eq!(fired.players[0].flags & 1, 1);
+
+        for time in 2..=3 {
+            if time == 3 {
+                room.receive_input(shooter, old);
+                room.receive_input(shooter, newest);
+            }
+            let next = snapshot(room.step(time).bytes);
+            assert_eq!(next.hits, 0);
+            assert_eq!(next.players[0].flags & 1, 0);
+        }
     }
 
     #[test]

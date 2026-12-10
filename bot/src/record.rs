@@ -35,6 +35,10 @@ pub(crate) enum Kind {
         seq: u32,
         server_time_ms: u64,
     },
+    GapAtEnd {
+        tick: Option<u32>,
+        interval: Duration,
+    },
     Pong {
         rtt: Option<Duration>,
         seq: u32,
@@ -78,6 +82,11 @@ impl Record {
                 fields[12] = seq.to_string();
                 fields[13] = server_time_ms.to_string();
                 "snapshot"
+            }
+            Kind::GapAtEnd { tick, interval } => {
+                fields[4] = display(*tick);
+                fields[6] = ms(*interval);
+                "gap_at_end"
             }
             Kind::Pong {
                 rtt,
@@ -181,5 +190,29 @@ mod tests {
         assert_eq!(lines[0], "1.234,2,,error,,,,,,,,,,,切断 理由  行");
         assert_eq!(lines[1], "1.234,2,4,snapshot,11,,,,,28,0,0,0,123,");
         assert_eq!(csv_detail("引用 \"値\""), "\"引用 \"\"値\"\"\"");
+    }
+
+    #[test]
+    fn gap_at_end_row_matches_header_and_has_optional_tick() {
+        for (tick, expected) in [(Some(11), "11"), (None, "")] {
+            let mut out = Vec::new();
+            Record {
+                t: Duration::from_secs(2),
+                bot: 2,
+                player_id: Some(PlayerId(4)),
+                kind: Kind::GapAtEnd {
+                    tick,
+                    interval: Duration::from_millis(500),
+                },
+            }
+            .write(&mut out)
+            .unwrap();
+            let row = String::from_utf8(out).unwrap();
+            assert_eq!(row.trim_end().split(',').count(), HEADER.split(',').count());
+            assert_eq!(
+                row,
+                format!("2000.000,2,4,gap_at_end,{expected},,500.000,,,,,,,,\n")
+            );
+        }
     }
 }

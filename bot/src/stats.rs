@@ -24,6 +24,11 @@ enum Timing {
         t: Duration,
         rtt: Duration,
     },
+    GapAtEnd {
+        t: Duration,
+        bot: u32,
+        interval: Duration,
+    },
 }
 
 impl Samples {
@@ -45,6 +50,11 @@ impl Samples {
             Kind::Pong { rtt: Some(rtt), .. } => {
                 self.timings.push(Timing::Pong { t: record.t, rtt })
             }
+            Kind::GapAtEnd { interval, .. } => self.timings.push(Timing::GapAtEnd {
+                t: record.t,
+                bot: record.bot,
+                interval,
+            }),
             _ => {}
         }
     }
@@ -55,11 +65,20 @@ pub(crate) struct Summary {
     interval: Vec<Duration>,
     rtt: Vec<Duration>,
     ack_delay: Vec<Duration>,
-    longest: Option<(Duration, Duration, u32)>,
+    longest: Option<ReceiveGap>,
     stalls: u64,
+    stalls_at_end: u64,
     snapshots: u64,
     measured_snapshots: u64,
     tick_gaps: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ReceiveGap {
+    interval: Duration,
+    t: Duration,
+    bot: u32,
+    at_end: bool,
 }
 
 impl Summary {
@@ -71,6 +90,7 @@ impl Summary {
             ack_delay: Vec::new(),
             longest: None,
             stalls: 0,
+            stalls_at_end: 0,
             snapshots: 0,
             measured_snapshots: 0,
             tick_gaps: 0,
@@ -95,19 +115,46 @@ impl Summary {
                     summary.ack_delay.extend(ack_delay);
                     if let Some(interval) = interval {
                         summary.interval.push(interval);
-                        summary.stalls += u64::from(interval > stall_threshold);
-                        if summary.longest.is_none_or(|(max, at, id)| {
-                            interval > max || (interval == max && (t, bot) < (at, id))
-                        }) {
-                            summary.longest = Some((interval, t, bot));
-                        }
+                        summary.add_gap(
+                            ReceiveGap {
+                                interval,
+                                t,
+                                bot,
+                                at_end: false,
+                            },
+                            stall_threshold,
+                        );
                     }
                 }
                 Timing::Pong { t, rtt } if t >= cutoff => summary.rtt.push(rtt),
-                Timing::Pong { .. } => {}
+                Timing::GapAtEnd { t, bot, interval } if t >= cutoff => {
+                    summary.add_gap(
+                        ReceiveGap {
+                            interval,
+                            t,
+                            bot,
+                            at_end: true,
+                        },
+                        stall_threshold,
+                    );
+                }
+                Timing::Pong { .. } | Timing::GapAtEnd { .. } => {}
             }
         }
         summary
+    }
+
+    fn add_gap(&mut self, gap: ReceiveGap, stall_threshold: Duration) {
+        if gap.interval > stall_threshold {
+            self.stalls += 1;
+            self.stalls_at_end += u64::from(gap.at_end);
+        }
+        if self.longest.as_ref().is_none_or(|longest| {
+            gap.interval > longest.interval
+                || (gap.interval == longest.interval && (gap.t, gap.bot) < (longest.t, longest.bot))
+        }) {
+            self.longest = Some(gap);
+        }
     }
 
     pub(crate) fn succeeded(&self) -> bool {
@@ -120,16 +167,31 @@ impl Summary {
         print_metric("受信間隔", &mut self.interval);
         print_metric("往復遅延", &mut self.rtt);
         print_metric("入力の反映までの時間", &mut self.ack_delay);
-        if let Some((duration, at, bot)) = self.longest {
+        if let Some(ReceiveGap {
+            interval,
+            t,
+            bot,
+            at_end,
+        }) = self.longest
+        {
+            let suffix = if at_end {
+                " (計測の終わりまで受信なし)"
+            } else {
+                ""
+            };
             println!(
-                "最長の受信間隔 {:.2} ms (ボット {bot}、開始後 {:.2} ms 時点)",
-                ms(duration),
-                ms(at)
+                "最長の受信間隔 {:.2} ms (ボット {bot}、開始後 {:.2} ms 時点){suffix}",
+                ms(interval),
+                ms(t)
             );
         } else {
             println!("最長の受信間隔 —");
         }
         println!("{} ms を超えた停止 {} 回", args.stall_ms, self.stalls);
+        println!(
+            "計測の終わりまで受信が止まっていたボット {} 体 ({} ms 超)",
+            self.stalls_at_end, args.stall_ms
+        );
         let connected = self.connected.len();
         let measured_secs = args.duration_secs.saturating_sub(args.warmup_secs);
         print_snapshots(
@@ -309,7 +371,51 @@ mod tests {
         assert_eq!(summary.stalls, 1);
         assert_eq!(
             summary.longest,
-            Some((Duration::from_millis(250), Duration::from_millis(3250), 1))
+            Some(ReceiveGap {
+                interval: Duration::from_millis(250),
+                t: Duration::from_millis(3250),
+                bot: 1,
+                at_end: false,
+            })
+        );
+    }
+
+    #[test]
+    fn gap_at_end_counts_as_stall_but_stays_out_of_distribution() {
+        let args = Args::parse_from(["edge-bot"]);
+        let mut samples = Samples::default();
+        samples.timings.push(Timing::Snapshot {
+            t: Duration::from_millis(1200),
+            bot: 0,
+            gap: Some(1),
+            interval: Some(Duration::from_millis(33)),
+            ack_delay: None,
+        });
+        for (bot, t_ms, interval_ms) in [(0, 1700, 500), (1, 900, 900), (2, 2000, 200)] {
+            samples.add(Record {
+                t: Duration::from_millis(t_ms),
+                bot,
+                player_id: None,
+                kind: Kind::GapAtEnd {
+                    tick: Some(2),
+                    interval: Duration::from_millis(interval_ms),
+                },
+            });
+        }
+
+        let summary = Summary::new(samples, Duration::ZERO, &args);
+        assert_eq!(summary.stalls, 1);
+        assert_eq!(summary.stalls_at_end, 1);
+        assert_eq!(summary.interval, [Duration::from_millis(33)]);
+        assert_eq!(summary.snapshots, 1);
+        assert_eq!(
+            summary.longest,
+            Some(ReceiveGap {
+                interval: Duration::from_millis(500),
+                t: Duration::from_millis(1700),
+                bot: 0,
+                at_end: true,
+            })
         );
     }
 }

@@ -119,14 +119,31 @@ pub(crate) async fn run(
         }
     };
 
-    let outcome = match session.wait_for_start(&mut socket, &mut start).await {
-        Ok(window) => time::timeout_at(
-            window.deadline.into(),
-            session.measure(&mut socket, &args, window),
-        )
-        .await
-        .unwrap_or(Ok(())),
-        Err(end) => Err(end),
+    let (ended_at, outcome) = match session.wait_for_start(&mut socket, &mut start).await {
+        Ok(window) => {
+            let mut last_snapshot = None;
+            let result = time::timeout_at(
+                window.deadline.into(),
+                session.measure(&mut socket, &args, window, &mut last_snapshot),
+            )
+            .await;
+            let now = Instant::now();
+            let (ended_at, outcome) = match result {
+                Ok(Err(end)) if now < window.deadline => (now, Err(end)),
+                _ => (window.deadline, Ok(())),
+            };
+            let (tick, since) =
+                last_snapshot.map_or((None, window.start), |(tick, at)| (Some(tick), at));
+            session.record(
+                ended_at,
+                Kind::GapAtEnd {
+                    tick,
+                    interval: ended_at.duration_since(since),
+                },
+            );
+            (ended_at, outcome)
+        }
+        Err(end) => (Instant::now(), Err(end)),
     };
     let end = match outcome {
         Ok(()) => Kind::Closed("計測終了".into()),
@@ -135,7 +152,7 @@ pub(crate) async fn run(
             end
         }
     };
-    session.record(Instant::now(), end);
+    session.record(ended_at, end);
     close(&mut socket).await;
     session.traffic
 }
@@ -231,12 +248,12 @@ impl Session {
         socket: &mut Socket,
         args: &Args,
         window: Window,
+        last_snapshot: &mut Option<(u32, Instant)>,
     ) -> Result<(), Kind> {
         let mut input_tick = ticker(window.start, args.input_hz);
         let mut ping_tick = (args.ping_hz != 0).then(|| ticker(window.start, args.ping_hz));
         let mut input = InputGenerator::new(args.seed.wrapping_add(u64::from(self.bot)));
         let mut ping_seq = 0_u32;
-        let mut last_snapshot = None;
         let mut last_ack = 0;
         while Instant::now() < window.deadline {
             tokio::select! {
@@ -622,6 +639,9 @@ mod tests {
                     snapshots += 1;
                 }
                 Kind::Pong { rtt: Some(_), .. } => pongs += 1,
+                Kind::GapAtEnd {
+                    tick: Some(tick), ..
+                } => assert_eq!(u64::from(tick), snapshots),
                 Kind::Closed(_) => {}
                 _ => panic!("予期しない計測記録です"),
             }
@@ -632,5 +652,103 @@ mod tests {
         assert_eq!(traffic.interrupted, 0);
         assert_eq!(traffic.hello, 1);
         assert_eq!(traffic.received, 1 + snapshots + pongs);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn session_records_silence_through_deadline() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            stream.set_nodelay(true).unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            let mut bytes = Vec::new();
+            ServerMessage::Welcome {
+                protocol_version: PROTOCOL_VERSION,
+                player_id: PlayerId(7),
+                tick_hz: 30,
+                max_players: MAX_PLAYERS as u8,
+            }
+            .encode(&mut bytes);
+            socket.send(Message::Binary(bytes.into())).await.unwrap();
+
+            let mut tick = 0;
+            while let Some(message) = socket.next().await {
+                match message.unwrap() {
+                    Message::Binary(payload) if tick < 3 => {
+                        if let ClientMessage::Input(frame) =
+                            ClientMessage::decode(&payload).unwrap()
+                        {
+                            tick += 1;
+                            let mut bytes = Vec::new();
+                            ServerMessage::Snapshot(Snapshot {
+                                tick,
+                                server_time_ms: 0,
+                                ack_input_seq: frame.seq,
+                                ack_client_time_us: frame.client_time_us,
+                                hits: 0,
+                                players: Vec::new(),
+                            })
+                            .encode(&mut bytes);
+                            socket.send(Message::Binary(bytes.into())).await.unwrap();
+                        }
+                    }
+                    Message::Close(_) => {
+                        socket.flush().await.unwrap();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let args = Arc::new(Args::parse_from(["edge-bot", "--ping-hz", "0"]));
+        let (records_tx, mut records_rx) = mpsc::unbounded_channel();
+        let (ready_tx, mut ready_rx) = mpsc::channel(1);
+        let (start_tx, start_rx) = watch::channel(None);
+        let epoch = Instant::now();
+        let task = tokio::spawn(run(
+            0,
+            epoch,
+            args,
+            format!("ws://{addr}").into(),
+            records_tx,
+            ready_tx,
+            start_rx,
+        ));
+        time::timeout(Duration::from_secs(3), ready_rx.recv())
+            .await
+            .unwrap();
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(600);
+        start_tx.send_replace(Some(Window { start, deadline }));
+
+        let traffic = time::timeout(Duration::from_secs(3), task)
+            .await
+            .unwrap()
+            .unwrap();
+        time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(traffic.interrupted, 0);
+
+        let records: Vec<_> = std::iter::from_fn(|| records_rx.try_recv().ok()).collect();
+        assert_eq!(records.len(), 6);
+        let [_, _, _, last_snapshot, gap, closed] = &records[..] else {
+            unreachable!()
+        };
+        assert!(matches!(last_snapshot.kind, Kind::Snapshot { tick: 3, .. }));
+        assert!(matches!(closed.kind, Kind::Closed(_)));
+        assert_eq!(gap.t, deadline.duration_since(epoch));
+        let Kind::GapAtEnd {
+            tick: Some(3),
+            interval,
+        } = gap.kind
+        else {
+            panic!("最後の Snapshot に対応する終了時の受信間隔が必要です");
+        };
+        assert_eq!(interval, gap.t - last_snapshot.t);
+        assert!(interval >= Duration::from_millis(350));
     }
 }
