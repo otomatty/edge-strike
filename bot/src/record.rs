@@ -19,6 +19,20 @@ pub(crate) struct Record {
     pub kind: Kind,
 }
 
+pub(crate) struct RecordBatch {
+    pub record: Record,
+    pub preceding: Option<Box<Record>>,
+}
+
+impl RecordBatch {
+    pub(crate) fn into_records(self) -> impl Iterator<Item = Record> {
+        self.preceding
+            .into_iter()
+            .map(|record| *record)
+            .chain([self.record])
+    }
+}
+
 pub(crate) enum Kind {
     Connected {
         tick_hz: u8,
@@ -34,6 +48,10 @@ pub(crate) enum Kind {
         hits: u16,
         seq: u32,
         server_time_ms: u64,
+    },
+    GapAtStart {
+        tick: u32,
+        interval: Duration,
     },
     GapAtEnd {
         tick: Option<u32>,
@@ -82,6 +100,11 @@ impl Record {
                 fields[12] = seq.to_string();
                 fields[13] = server_time_ms.to_string();
                 "snapshot"
+            }
+            Kind::GapAtStart { tick, interval } => {
+                fields[4] = tick.to_string();
+                fields[6] = ms(*interval);
+                "gap_at_start"
             }
             Kind::GapAtEnd { tick, interval } => {
                 fields[4] = display(*tick);
@@ -133,7 +156,7 @@ fn csv_detail(value: &str) -> String {
 
 pub(crate) fn write_csv(
     path: &Path,
-    mut records: mpsc::UnboundedReceiver<Record>,
+    mut records: mpsc::UnboundedReceiver<RecordBatch>,
     ready: oneshot::Sender<()>,
 ) -> io::Result<Samples> {
     if let Some(parent) = path
@@ -146,9 +169,11 @@ pub(crate) fn write_csv(
     writeln!(out, "{HEADER}")?;
     let _ = ready.send(());
     let mut samples = Samples::default();
-    while let Some(record) = records.blocking_recv() {
-        record.write(&mut out)?;
-        samples.add(record);
+    while let Some(batch) = records.blocking_recv() {
+        for record in batch.into_records() {
+            record.write(&mut out)?;
+            samples.add(record);
+        }
     }
     out.flush()?;
     Ok(samples)
@@ -190,6 +215,49 @@ mod tests {
         assert_eq!(lines[0], "1.234,2,,error,,,,,,,,,,,切断 理由  行");
         assert_eq!(lines[1], "1.234,2,4,snapshot,11,,,,,28,0,0,0,123,");
         assert_eq!(csv_detail("引用 \"値\""), "\"引用 \"\"値\"\"\"");
+    }
+
+    #[test]
+    fn gap_at_start_row_matches_header_and_includes_player() {
+        let mut out = Vec::new();
+        let record = |kind| Record {
+            t: Duration::from_secs(2),
+            bot: 2,
+            player_id: Some(PlayerId(4)),
+            kind,
+        };
+        let batch = RecordBatch {
+            record: record(Kind::Snapshot {
+                tick: 11,
+                gap: None,
+                interval: None,
+                ack_delay: None,
+                bytes: 28,
+                players: 0,
+                hits: 0,
+                seq: 0,
+                server_time_ms: 0,
+            }),
+            preceding: Some(Box::new(record(Kind::GapAtStart {
+                tick: 11,
+                interval: Duration::from_millis(500),
+            }))),
+        };
+        for record in batch.into_records() {
+            record.write(&mut out).unwrap();
+        }
+        let output = String::from_utf8(out).unwrap();
+        let lines: Vec<_> = output.lines().collect();
+        for line in &lines {
+            assert_eq!(line.split(',').count(), HEADER.split(',').count());
+        }
+        assert_eq!(
+            lines,
+            [
+                "2000.000,2,4,gap_at_start,11,,500.000,,,,,,,,",
+                "2000.000,2,4,snapshot,11,,,,,28,0,0,0,0,",
+            ]
+        );
     }
 
     #[test]

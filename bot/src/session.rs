@@ -23,7 +23,7 @@ use tokio_tungstenite::{
 
 use crate::{
     Args, Timer,
-    record::{Kind, Record},
+    record::{Kind, Record, RecordBatch},
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -96,7 +96,7 @@ pub(crate) async fn run(
     epoch: Instant,
     args: Arc<Args>,
     url: Arc<str>,
-    records: mpsc::UnboundedSender<Record>,
+    records: mpsc::UnboundedSender<RecordBatch>,
     ready: mpsc::Sender<()>,
     mut start: watch::Receiver<Option<Window>>,
 ) -> Traffic {
@@ -120,11 +120,14 @@ pub(crate) async fn run(
     };
 
     let (ended_at, outcome) = match session.wait_for_start(&mut socket, &mut start).await {
-        Ok(window) => {
+        Ok((window, preparation_snapshot)) => {
+            let gap_start = window
+                .start
+                .max(preparation_snapshot.unwrap_or(window.start));
             let mut last_snapshot = None;
             let result = time::timeout_at(
                 window.deadline.into(),
-                session.measure(&mut socket, &args, window, &mut last_snapshot),
+                session.measure(&mut socket, &args, window, gap_start, &mut last_snapshot),
             )
             .await;
             let now = Instant::now();
@@ -161,7 +164,7 @@ struct Session {
     bot: u32,
     epoch: Instant,
     player_id: Option<PlayerId>,
-    records: mpsc::UnboundedSender<Record>,
+    records: mpsc::UnboundedSender<RecordBatch>,
     traffic: Traffic,
 }
 
@@ -228,17 +231,22 @@ impl Session {
         &mut self,
         socket: &mut Socket,
         start: &mut watch::Receiver<Option<Window>>,
-    ) -> Result<Window, Kind> {
+    ) -> Result<(Window, Option<Instant>), Kind> {
+        let mut last_snapshot = None;
         loop {
             if let Some(window) = *start.borrow_and_update() {
-                return Ok(window);
+                return Ok((window, last_snapshot));
             }
 
             // 準備中の Snapshot が受信バッファーにたまらないように読み捨てる。
             tokio::select! {
                 biased;
                 result = start.changed() => result.map_err(|_| error("計測開始が取り消されました"))?,
-                frame = self.receive(socket) => { frame?; }
+                frame = self.receive(socket) => {
+                    if let Some(Received { at, message: ServerMessage::Snapshot(_), .. }) = frame? {
+                        last_snapshot = Some(at);
+                    }
+                }
             }
         }
     }
@@ -248,6 +256,7 @@ impl Session {
         socket: &mut Socket,
         args: &Args,
         window: Window,
+        gap_start: Instant,
         last_snapshot: &mut Option<(u32, Instant)>,
     ) -> Result<(), Kind> {
         let mut input_tick = ticker(window.start, args.input_hz);
@@ -272,12 +281,19 @@ impl Session {
                         break;
                     }
                     let elapsed = frame.at.duration_since(self.epoch);
+                    let mut initial_gap = None;
                     let kind = match frame.message {
                         ServerMessage::Snapshot(snapshot) => {
                             let previous = last_snapshot.replace((snapshot.tick, frame.at));
-                            let (gap, interval) = previous.map_or((None, None), |(tick, at)| {
+                            let (gap, interval) = if let Some((tick, at)) = previous {
                                 (Some(snapshot.tick.wrapping_sub(tick)), Some(frame.at.duration_since(at)))
-                            });
+                            } else {
+                                initial_gap = Some(Kind::GapAtStart {
+                                    tick: snapshot.tick,
+                                    interval: frame.at.duration_since(gap_start),
+                                });
+                                (None, None)
+                            };
                             let seq = snapshot.ack_input_seq;
                             let ack_delay = if seq > last_ack {
                                 elapsed.checked_sub(Duration::from_micros(snapshot.ack_client_time_us))
@@ -305,7 +321,7 @@ impl Session {
                         },
                         ServerMessage::Welcome { .. } => return Err(error("Welcome が再度届きました")),
                     };
-                    self.record(frame.at, kind);
+                    self.record_with_preceding(frame.at, kind, initial_gap);
                 }
             }
         }
@@ -372,11 +388,19 @@ impl Session {
     }
 
     fn record(&self, at: Instant, kind: Kind) {
-        let _ = self.records.send(Record {
+        self.record_with_preceding(at, kind, None);
+    }
+
+    fn record_with_preceding(&self, at: Instant, kind: Kind, preceding: Option<Kind>) {
+        let record = |kind| Record {
             t: at.duration_since(self.epoch),
             bot: self.bot,
             player_id: self.player_id,
             kind,
+        };
+        let _ = self.records.send(RecordBatch {
+            record: record(kind),
+            preceding: preceding.map(|kind| Box::new(record(kind))),
         });
     }
 
@@ -624,7 +648,9 @@ mod tests {
         let mut connected = 0;
         let mut snapshots = 0;
         let mut pongs = 0;
-        while let Some(record) = records_rx.recv().await {
+        for record in
+            std::iter::from_fn(|| records_rx.try_recv().ok()).flat_map(RecordBatch::into_records)
+        {
             assert_eq!(record.player_id, Some(PlayerId(7)));
             match record.kind {
                 Kind::Connected { tick_hz: 30, .. } => connected += 1,
@@ -639,6 +665,7 @@ mod tests {
                     snapshots += 1;
                 }
                 Kind::Pong { rtt: Some(_), .. } => pongs += 1,
+                Kind::GapAtStart { tick: 1, .. } => assert_eq!(snapshots, 0),
                 Kind::GapAtEnd {
                     tick: Some(tick), ..
                 } => assert_eq!(u64::from(tick), snapshots),
@@ -655,9 +682,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn session_records_silence_through_deadline() {
+    async fn session_records_silence_at_start_and_through_deadline() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let (preparation_tx, preparation_rx) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             stream.set_nodelay(true).unwrap();
@@ -672,6 +700,26 @@ mod tests {
             .encode(&mut bytes);
             socket.send(Message::Binary(bytes.into())).await.unwrap();
 
+            let mut bytes = Vec::new();
+            ServerMessage::Snapshot(Snapshot {
+                tick: 0,
+                server_time_ms: 0,
+                ack_input_seq: 0,
+                ack_client_time_us: 0,
+                hits: 0,
+                players: Vec::new(),
+            })
+            .encode(&mut bytes);
+            socket.send(Message::Binary(bytes.into())).await.unwrap();
+            socket.send(Message::Ping(Vec::new().into())).await.unwrap();
+            // 準備中の Snapshot が読み捨てられたことを、後続 Ping への応答で確かめる。
+            while let Some(message) = socket.next().await {
+                if matches!(message.unwrap(), Message::Pong(_)) {
+                    preparation_tx.send(()).unwrap();
+                    break;
+                }
+            }
+
             let mut tick = 0;
             while let Some(message) = socket.next().await {
                 match message.unwrap() {
@@ -679,6 +727,9 @@ mod tests {
                         if let ClientMessage::Input(frame) =
                             ClientMessage::decode(&payload).unwrap()
                         {
+                            if tick == 0 {
+                                time::sleep(Duration::from_millis(500)).await;
+                            }
                             tick += 1;
                             let mut bytes = Vec::new();
                             ServerMessage::Snapshot(Snapshot {
@@ -719,8 +770,12 @@ mod tests {
         time::timeout(Duration::from_secs(3), ready_rx.recv())
             .await
             .unwrap();
+        time::timeout(Duration::from_secs(3), preparation_rx)
+            .await
+            .unwrap()
+            .unwrap();
         let start = Instant::now();
-        let deadline = start + Duration::from_millis(600);
+        let deadline = start + Duration::from_millis(1200);
         start_tx.send_replace(Some(Window { start, deadline }));
 
         let traffic = time::timeout(Duration::from_secs(3), task)
@@ -733,11 +788,27 @@ mod tests {
             .unwrap();
         assert_eq!(traffic.interrupted, 0);
 
-        let records: Vec<_> = std::iter::from_fn(|| records_rx.try_recv().ok()).collect();
-        assert_eq!(records.len(), 6);
-        let [_, _, _, last_snapshot, gap, closed] = &records[..] else {
-            unreachable!()
+        let records: Vec<_> = std::iter::from_fn(|| records_rx.try_recv().ok())
+            .flat_map(RecordBatch::into_records)
+            .collect();
+        let [_, start_gap, first_snapshot, _, last_snapshot, gap, closed] = &records[..] else {
+            panic!("接続、開始時の受信間隔、Snapshot 3 件、終了時の受信間隔、切断の記録が必要です");
         };
+        let Kind::GapAtStart { tick: 1, interval } = start_gap.kind else {
+            panic!("最初の Snapshot に対応する開始時の受信間隔が必要です");
+        };
+        assert!(matches!(
+            first_snapshot.kind,
+            Kind::Snapshot {
+                tick: 1,
+                gap: None,
+                interval: None,
+                ..
+            }
+        ));
+        assert_eq!(start_gap.t, first_snapshot.t);
+        assert_eq!(interval, start_gap.t - start.duration_since(epoch));
+        assert!((Duration::from_millis(450)..=Duration::from_millis(750)).contains(&interval));
         assert!(matches!(last_snapshot.kind, Kind::Snapshot { tick: 3, .. }));
         assert!(matches!(closed.kind, Kind::Closed(_)));
         assert_eq!(gap.t, deadline.duration_since(epoch));

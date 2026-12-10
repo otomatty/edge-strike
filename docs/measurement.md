@@ -123,10 +123,10 @@ cargo run --release -p edge-bot -- --url "$MATCH_URL" --players 2 --duration-sec
 | `t_ms` | ボットプロセス起動時の基準からの経過（ms） | 全行 |
 | `bot` | ボット番号（0 始まり） | 全行 |
 | `player_id` | `Welcome` で割り当てられた ID | 全種別。割り当て前は空欄 |
-| `kind` | 記録の種類。`gap_at_end` は計測が終わるまで続いた無音で、直後の `closed` / `error` と同じ終了時刻を記録する | 全行 |
-| `server_tick` | 受信した Snapshot のティック番号。`gap_at_end` は最後に受信した番号（受信なしなら空欄） | `snapshot`、`gap_at_end` |
+| `kind` | 記録の種類。`gap_at_start` は最初の `snapshot` の直前に同じ受信時刻で記録する。`gap_at_end` は直後の `closed` / `error` と同じ終了時刻で記録する | 全行 |
+| `server_tick` | 受信した Snapshot のティック番号。`gap_at_start` は最初、`gap_at_end` は最後に受信した番号（受信なしなら空欄） | `snapshot`、`gap_at_start`、`gap_at_end` |
 | `tick_gap` | 同じボットの前回受信からのティック番号差 | `snapshot`（初回は空欄） |
-| `interval_ms` | 前回 Snapshot 受信からの間隔。`gap_at_end` は最後の受信から終了まで（受信なしなら計測開始から） | `snapshot`（初回は空欄）、`gap_at_end` |
+| `interval_ms` | 前回 Snapshot 受信からの間隔。`gap_at_start` は計測開始と準備中の最後の受信のうち遅い方から初回受信まで。`gap_at_end` は最後の受信から終了まで（受信なしなら計測開始から） | `snapshot`（初回は空欄）、`gap_at_start`、`gap_at_end` |
 | `rtt_ms` | 接続開始から Welcome 受信まで、または Ping から Pong まで | `connected`、`pong`（差を計算できたとき） |
 | `ack_delay_ms` | Input 送信から、その ack を含む Snapshot 受信まで | `snapshot`（ack の連番が増え、差を計算できたとき） |
 | `bytes` | 受信したバイナリメッセージのバイト数 | `snapshot`、`pong` |
@@ -144,7 +144,9 @@ cargo run --release -p edge-bot -- --url "$MATCH_URL" --players 2 --duration-sec
 
 要約の時間集計は記録時刻が `--warmup-secs` 経過後の行を対象にする。百分位は最近傍順位法で、昇順の `ceil(p × n / 100)` 番目（`p` は百分率）。Snapshot 期待件数は `名目の --tick-hz × 対象秒数 × 接続成功数`。ウォームアップ後の対象秒数は `max(0, duration-secs − warmup-secs)`。
 
-最長の受信間隔と停止の回数は、計測の終わりまで続いた無音も含む。受信間隔の分布は Snapshot が届いて完結した区間だけで集計する。
+最長の受信間隔と停止の回数は、開始から最初の受信までと、最後の受信から終了までの無音も含む。受信間隔の分布は計測中の連続する Snapshot の間隔だけで集計する。
+
+`gap_at_start` と `gap_at_end` は、区間の終点がウォームアップ終了時刻以降なら区間全体を集計し、終点がそれより前なら除く。
 
 出典は [record.rs](../bot/src/record.rs)、[stats.rs](../bot/src/stats.rs)、[session.rs](../bot/src/session.rs)。
 
@@ -166,7 +168,7 @@ bench() {
 | [#3](https://github.com/otomatty/edge-strike/issues/3) | 30 / 60 Hz × `interval` / `timeout`。各 600 秒 | 下の #3 | 受信間隔の中央値・p99・最大 |
 | [#4](https://github.com/otomatty/edge-strike/issues/4) | 東京の家庭用回線とモバイル回線で、それぞれ `--hint apac-ne` あり・なしを比較 | 下の #4 | 往復遅延の中央値・p99 |
 | [#5](https://github.com/otomatty/edge-strike/issues/5) | 2 / 4 / 8 / 12 / 16 人 × Input 30 / 60 Hz（配信 30 Hz） | 下の #5 | #3 の指標、途中切断数、CSV の `error` / `closed` の `detail` に `overloaded` が出るか |
-| [#6](https://github.com/otomatty/edge-strike/issues/6) | ボット側 PC で損失 3%・遅延 20 ms | 下の #6。macOS は Network Link Conditioner で同じ条件を適用し、`bench loss --stall-ms 200` を実行してから解除 | 最長の受信間隔、200 ms を超えた停止回数（どちらも終了までの無音を含む）、終了まで 200 ms を超えて止まったボット数 |
+| [#6](https://github.com/otomatty/edge-strike/issues/6) | ボット側 PC で損失 3%・遅延 20 ms | 下の #6。macOS は Network Link Conditioner で同じ条件を適用し、`bench loss --stall-ms 200` を実行してから解除 | 最長の受信間隔、200 ms を超えた停止回数（どちらも `gap_at_start` と `gap_at_end` を含む）、終了まで 200 ms を超えて止まったボット数 |
 | [#7](https://github.com/otomatty/edge-strike/issues/7) | 8 人で `rays` 0 / 200 / 1000 / 4096 × `rewind` 0 / 6 / 12 | 下の #7 | 受信間隔の伸び、ダッシュボードの CPU 時間 |
 | [#8](https://github.com/otomatty/edge-strike/issues/8) | 600 秒を 1 回 | `bench cost --duration-secs 600` | 要約の「DO リクエスト数の見積もり」とダッシュボードのリクエスト数・duration |
 
