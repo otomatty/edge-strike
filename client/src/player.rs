@@ -27,6 +27,17 @@ pub struct ViewKick {
     pub yaw: f32,
 }
 
+impl ViewKick {
+    pub(crate) fn rotation(&self, look: &LookAngles) -> Quat {
+        Quat::from_euler(
+            EulerRot::YXZ,
+            look.yaw + self.yaw,
+            look.pitch + self.pitch,
+            0.0,
+        )
+    }
+}
+
 #[derive(Component)]
 pub struct Player;
 
@@ -80,7 +91,7 @@ fn spawn_player(
     ));
 }
 
-fn advance_player(
+pub(crate) fn advance_player(
     mut state: Single<&mut SimState, With<Player>>,
     mut tick: ResMut<SimTick>,
     mut intent: ResMut<PlayerIntent>,
@@ -158,10 +169,5 @@ fn present_camera(
 ) {
     let (feet, eye) = player.into_inner();
     camera.translation = feet.translation + Vec3::Y * eye.0;
-    camera.rotation = Quat::from_euler(
-        EulerRot::YXZ,
-        look.yaw + kick.yaw,
-        look.pitch + kick.pitch,
-        0.0,
-    );
+    camera.rotation = kick.rotation(&look);
 }

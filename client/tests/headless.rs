@@ -11,12 +11,15 @@ use bevy::{
 };
 use edge_client::{
     HeadlessClientPlugins,
+    hit::HitKind,
     input::{CursorGrab, LookAngles, PlayerIntent},
-    map::SpawnPoint,
-    player::{MoveTuningRes, Player, SimState, SimTick},
+    map::{MapCollision, SpawnPoint},
+    player::{MoveTuningRes, Player, SimState, SimTick, ViewKick},
     settings::Settings,
+    target::{Target, TargetHit},
+    weapon::{ShotFired, Weapon},
 };
-use edge_shared::movement::PlayerState;
+use edge_shared::movement::{Aabb, PlayerState, eye_height};
 
 fn headless(captured: bool) -> App {
     headless_with_spawn(captured, None)
@@ -249,4 +252,177 @@ fn block_is_reachable_by_jumping_and_beam_requires_crouching() {
     frames(&mut beam, dt, 90);
     let through = player(&mut beam).1;
     assert!(through.crouching && through.position.z < -6.0);
+}
+
+fn target(app: &mut App, id: u32) -> (f32, f32, Option<f32>) {
+    let world = app.world_mut();
+    let mut query = world.query::<&Target>();
+    let target = query.iter(world).find(|target| target.id == id).unwrap();
+    (target.health, target.max_health, target.down_remaining)
+}
+
+#[test]
+fn held_trigger_fires_at_the_weapon_rate() {
+    let mut app = headless(true);
+    let dt = timestep(&app);
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt, 60);
+    let weapon = app.world().resource::<Weapon>();
+    assert!(weapon.state.shots_fired.abs_diff(12) <= 1);
+    assert_eq!(
+        weapon.state.magazine,
+        weapon.spec.magazine_size - weapon.state.shots_fired as u32
+    );
+}
+
+#[test]
+fn holding_capture_click_never_fires_until_repressed() {
+    let mut app = headless(false);
+    let dt = timestep(&app);
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt, 60);
+    assert!(app.world().resource::<CursorGrab>().0);
+    assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 0);
+    click(&mut app, ButtonState::Released);
+    frames(&mut app, dt, 1);
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 1);
+}
+
+#[test]
+fn target_takes_damage_and_returns_after_three_seconds() {
+    let mut app = headless(true);
+    let dt = timestep(&app);
+    let (_, full, _) = target(&mut app, 0);
+    let damage = app.world().resource::<Weapon>().spec.damage;
+    let mut hits = app.world().resource::<Messages<TargetHit>>().get_cursor();
+    let mut shots = app.world().resource::<Messages<ShotFired>>().get_cursor();
+
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    assert_eq!(target(&mut app, 0), (full - damage, full, None));
+    assert_eq!(
+        hits.read(app.world().resource::<Messages<TargetHit>>())
+            .next(),
+        Some(&TargetHit {
+            id: 0,
+            damage,
+            destroyed: false
+        }),
+    );
+    frames(&mut app, dt, 5);
+    assert_eq!(target(&mut app, 0), (full - 2.0 * damage, full, None));
+    frames(&mut app, dt, 5);
+    assert_eq!(target(&mut app, 0), (0.0, full, Some(3.0)));
+    assert_eq!(
+        hits.read(app.world().resource::<Messages<TargetHit>>())
+            .last(),
+        Some(&TargetHit {
+            id: 0,
+            damage,
+            destroyed: true
+        }),
+    );
+    frames(&mut app, dt, 5);
+    let shot = shots
+        .read(app.world().resource::<Messages<ShotFired>>())
+        .last()
+        .unwrap();
+    assert_eq!(shot.hit.unwrap().kind, HitKind::World);
+    assert!(
+        hits.read(app.world().resource::<Messages<TargetHit>>())
+            .next()
+            .is_none()
+    );
+
+    click(&mut app, ButtonState::Released);
+    frames(&mut app, dt, 174);
+    assert!(target(&mut app, 0).2.is_some());
+    frames(&mut app, dt, 1);
+    assert_eq!(target(&mut app, 0), (full, full, None));
+}
+
+#[test]
+fn collision_box_shields_the_target() {
+    let mut app = headless(true);
+    let dt = timestep(&app);
+    let before = target(&mut app, 0);
+    app.world_mut()
+        .resource_mut::<MapCollision>()
+        .0
+        .boxes
+        .push(Aabb::from_min_max(
+            Vec3::new(-1.0, 0.0, -1.0),
+            Vec3::new(1.0, 2.5, 0.0),
+        ));
+
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    let mut shots = app.world().resource::<Messages<ShotFired>>().get_cursor();
+    let shot = shots
+        .read(app.world().resource::<Messages<ShotFired>>())
+        .next()
+        .unwrap();
+    assert_eq!(shot.hit.unwrap().kind, HitKind::World);
+    assert_eq!(shot.hit.unwrap().point.z, 0.0);
+    assert_eq!(target(&mut app, 0), before);
+}
+
+#[test]
+fn reload_key_refills_the_magazine() {
+    let mut app = headless(true);
+    let dt = timestep(&app);
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt, 11);
+    click(&mut app, ButtonState::Released);
+    key(&mut app, KeyCode::KeyR, ButtonState::Pressed);
+    frames(&mut app, dt / 2, 1);
+    assert!(
+        app.world()
+            .resource::<Weapon>()
+            .state
+            .reload_remaining
+            .is_none()
+    );
+    frames(&mut app, dt, 1);
+    let weapon = app.world().resource::<Weapon>();
+    assert!(weapon.state.reload_remaining.is_some());
+    assert_eq!(weapon.state.magazine, weapon.spec.magazine_size - 3);
+    assert!(!app.world().resource::<PlayerIntent>().reload_pressed);
+
+    frames(&mut app, dt, 114);
+    let weapon = app.world().resource::<Weapon>();
+    assert_eq!(weapon.state.reload_remaining, None);
+    assert_eq!(weapon.state.magazine, weapon.spec.magazine_size);
+    assert_eq!(weapon.state.reserve, weapon.spec.reserve_ammo - 3);
+}
+
+#[test]
+fn shot_uses_current_eye_and_view_kick_recovers() {
+    let mut app = headless(true);
+    let dt = timestep(&app);
+    key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
+    key(&mut app, KeyCode::ControlLeft, ButtonState::Pressed);
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+
+    let (previous, current, _) = player(&mut app);
+    assert_ne!(previous.position, current.position);
+    assert!(current.crouching);
+    let world = app.world();
+    let messages = world.resource::<Messages<ShotFired>>();
+    let shot = *messages.get_cursor().read(messages).next().unwrap();
+    let eye = eye_height(&current, &world.resource::<MoveTuningRes>().0);
+    assert_eq!(shot.origin, current.position + Vec3::Y * eye);
+    assert_eq!(shot.direction, Vec3::NEG_Z);
+    let pitch = world.resource::<ViewKick>().pitch;
+    assert!(pitch > 0.0);
+
+    click(&mut app, ButtonState::Released);
+    frames(&mut app, dt, 60);
+    let kick = app.world().resource::<ViewKick>();
+    assert!(kick.pitch < pitch * 0.001);
+    assert!(kick.yaw.abs() < 0.000_01);
+    assert_eq!(*app.world().resource::<LookAngles>(), LookAngles::default());
 }
