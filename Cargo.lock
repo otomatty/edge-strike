@@ -2599,7 +2599,10 @@ name = "edge-client"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "clap",
  "edge-shared",
+ "ron",
+ "serde",
 ]
 
 [[package]]
