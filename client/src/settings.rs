@@ -1,20 +1,41 @@
 //! 既定値、RON、起動時の引数を合成する。
 
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs, hint, io,
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
 
 use bevy::{
     asset::AssetPlugin,
+    camera::RenderTarget,
+    light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap},
     prelude::*,
-    window::{MonitorSelection, PresentMode, WindowMode, WindowResolution},
+    render::render_resource::{Extent3d, TextureFormat},
+    ui::{GlobalZIndex, IsDefaultUiCamera},
+    window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode, WindowResolution},
 };
 use clap::{Args, Parser, ValueEnum};
 use ron::{Options, error::SpannedError, extensions::Extensions};
 use serde::{Deserialize, Serialize};
 
+use crate::{
+    map::spawn_map_meshes,
+    player::{PlayerCamera, spawn_camera},
+};
+
 #[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub graphics: GraphicsSettings,
     pub controls: ControlSettings,
+    #[serde(default)]
+    pub debug: DebugSettings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DebugSettings {
+    pub show_collision: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
@@ -124,6 +145,8 @@ pub struct Cli {
     sensitivity: Option<f32>,
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     invert_y: Option<bool>,
+    #[arg(long)]
+    debug_collision: bool,
 }
 
 #[derive(Args, Debug, Default, Deserialize)]
@@ -254,6 +277,7 @@ fn merge_settings(file: FileSettings, cli: &Cli) -> Settings {
         ..default()
     }
     .apply(&mut settings.controls);
+    settings.debug.show_collision = cli.debug_collision;
     settings.sanitize();
     settings
 }
@@ -308,16 +332,201 @@ impl Plugin for SettingsPlugin {
     }
 }
 
-/// 解像度倍率、影、描画距離、フレームレート上限を描画側に反映する場所。
+/// 描画設定を適用する。ライトのベイクと動的解像度は将来ここに追加する。
 pub struct GraphicsApplyPlugin;
 
 impl Plugin for GraphicsApplyPlugin {
-    fn build(&self, _app: &mut App) {}
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            Startup,
+            (
+                apply_camera_graphics.after(spawn_camera),
+                apply_shadows.after(spawn_map_meshes),
+            ),
+        )
+        .add_systems(Update, resize_scene_image)
+        .add_systems(Last, limit_frame_rate);
+    }
+}
+
+fn apply_shadows(
+    mut commands: Commands,
+    settings: Res<Settings>,
+    sun: Single<(Entity, &mut DirectionalLight)>,
+) {
+    let (entity, mut light) = sun.into_inner();
+    let graphics = &settings.graphics;
+    let (size, num_cascades, max_distance) = match graphics.shadow_quality {
+        ShadowQuality::Off => (0, 0, 0.0),
+        ShadowQuality::Low => (1024, 1, 24.0),
+        ShadowQuality::High => (2048, 4, 72.0),
+    };
+    let maximum_distance = graphics.view_distance.min(max_distance);
+    light.shadow_maps_enabled = num_cascades > 0;
+    if light.shadow_maps_enabled {
+        commands.insert_resource(DirectionalLightShadowMap { size });
+        commands.entity(entity).insert(
+            CascadeShadowConfigBuilder {
+                num_cascades,
+                maximum_distance,
+                first_cascade_far_bound: maximum_distance.min(32.0) * 0.25,
+                ..default()
+            }
+            .build(),
+        );
+    }
+    info!(
+        "Graphics: preset={:?}, shadows={:?} (size={size}, cascades={num_cascades}, distance={maximum_distance} m), view_distance={} m, resolution_scale={}, fps_limit={}, vsync={}, fov={} deg, window={}x{}, fullscreen={}",
+        graphics.preset,
+        graphics.shadow_quality,
+        graphics.view_distance,
+        graphics.resolution_scale,
+        graphics.fps_limit,
+        graphics.vsync,
+        graphics.fov_degrees,
+        graphics.window_width,
+        graphics.window_height,
+        graphics.fullscreen,
+    );
+}
+
+fn apply_camera_graphics(
+    mut commands: Commands,
+    settings: Res<Settings>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    camera: Single<(&mut Camera, &mut Projection, &mut RenderTarget), With<PlayerCamera>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let (mut camera, mut projection, mut target) = camera.into_inner();
+    let graphics = &settings.graphics;
+    if let Projection::Perspective(perspective) = &mut *projection {
+        perspective.far = graphics.view_distance;
+    }
+    if graphics.resolution_scale >= 1.0 {
+        return;
+    }
+
+    // 3D を小さな画像に描き、実寸のウィンドウへ HUD の背景として合成する。
+    let size = scene_image_size(&window, graphics.resolution_scale);
+    let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
+    image.copy_on_resize = false;
+    let image = images.add(image);
+    *target = RenderTarget::Image(image.clone().into());
+    camera.order = -1;
+    commands.spawn((Camera2d, IsDefaultUiCamera));
+    commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            height: percent(100),
+            ..default()
+        },
+        ImageNode::new(image),
+        GlobalZIndex(-1),
+    ));
+}
+
+fn scene_image_size(window: &Window, scale: f32) -> UVec2 {
+    (window.resolution.physical_size().as_vec2() * scale)
+        .round()
+        .as_uvec2()
+        .max(UVec2::ONE)
+}
+
+fn resize_scene_image(
+    settings: Res<Settings>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    camera: Single<(&RenderTarget, &mut Projection), With<PlayerCamera>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let (target, mut projection) = camera.into_inner();
+    let RenderTarget::Image(target) = target else {
+        return;
+    };
+    if window.physical_width() == 0 || window.physical_height() == 0 {
+        return;
+    }
+    let size = scene_image_size(&window, settings.graphics.resolution_scale);
+    if images
+        .get(&target.handle)
+        .is_some_and(|image| image.size() != size)
+        && let Some(mut image) = images.get_mut(&target.handle)
+    {
+        image.resize(Extent3d {
+            width: size.x,
+            height: size.y,
+            depth_or_array_layers: 1,
+        });
+        // 画像の変更イベントを待たず、同じフレームでカメラの描画範囲を更新する。
+        projection.set_changed();
+    }
+}
+
+fn frame_wait(fps_limit: u32, elapsed: Duration) -> Duration {
+    if fps_limit == 0 {
+        return Duration::ZERO;
+    }
+    Duration::from_secs_f64(1.0 / f64::from(fps_limit)).saturating_sub(elapsed)
+}
+
+fn limit_frame_rate(settings: Res<Settings>, mut previous: Local<Option<Instant>>) {
+    let fps_limit = settings.graphics.fps_limit;
+    if fps_limit == 0 {
+        return;
+    }
+
+    const SPIN_TIME: Duration = Duration::from_millis(1);
+    let now = Instant::now();
+    if let Some(previous) = *previous {
+        let wait = frame_wait(fps_limit, now.duration_since(previous));
+        let deadline = now + wait;
+        if wait > SPIN_TIME {
+            thread::sleep(wait - SPIN_TIME);
+        }
+        while Instant::now() < deadline {
+            hint::spin_loop();
+        }
+    }
+    *previous = Some(Instant::now());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calculates_wait_from_frame_interval() {
+        let ms = Duration::from_millis;
+        assert_eq!(frame_wait(0, ms(1)), Duration::ZERO);
+        assert_eq!(frame_wait(100, ms(3)), ms(7));
+        assert_eq!(frame_wait(100, ms(10)), Duration::ZERO);
+        assert_eq!(frame_wait(100, ms(20)), Duration::ZERO);
+        assert_eq!(
+            frame_wait(60, Duration::ZERO),
+            Duration::from_nanos(16_666_667)
+        );
+    }
+
+    #[test]
+    fn readme_ron_example_loads() {
+        let (_, example) = include_str!("../README.md").split_once("```ron\n").unwrap();
+        let (example, _) = example.split_once("```").unwrap();
+        let cli = Cli::parse_from(["edge-strike"]);
+        let settings = compose_settings(Some(example), &cli).unwrap();
+        assert_eq!(settings.graphics.preset, QualityPreset::Medium);
+        assert_eq!(settings.graphics.fps_limit, 90);
+        assert!(!settings.graphics.vsync);
+        assert_eq!(settings.controls.mouse_sensitivity, 0.003);
+        assert!(!settings.debug.show_collision);
+
+        let cli = Cli::parse_from(["edge-strike", "--debug-collision"]);
+        assert!(
+            compose_settings(Some(example), &cli)
+                .unwrap()
+                .debug
+                .show_collision
+        );
+    }
 
     #[test]
     fn combines_file_and_cli_over_defaults() {

@@ -1,7 +1,14 @@
-//! マップの箱を当たり判定と見た目に使う。
+//! 試し撃ち用マップの配置と、当たり判定・描画への反映を扱う。
 
-use bevy::prelude::*;
+use std::f32::consts::FRAC_PI_2;
+
+use bevy::{
+    asset::RenderAssetUsages, camera::visibility::VisibilitySystems, light::NotShadowCaster,
+    mesh::PrimitiveTopology, prelude::*,
+};
 use edge_shared::movement::{Aabb, CollisionWorld};
+
+use crate::{ClientSet, player::PlayerCamera, settings::Settings};
 
 #[derive(Resource, Debug, Clone, Copy)]
 pub struct SpawnPoint {
@@ -37,12 +44,68 @@ pub enum SolidLook {
 
 #[derive(Debug)]
 pub struct PropDef {
-    pub glb_path: &'static str,
+    pub kind: PropKind,
     /// 底面の中心（m）。
     pub position: Vec3,
-    pub yaw: f32,
-    /// 当たり判定に使うワールド座標の箱。
-    pub aabb: Aabb,
+    /// 当たり判定を軸平行に保つため、Y 軸の回転は 90 度単位に限る。
+    pub quarter_turns: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropKind {
+    CrateWood,
+    BarrierConcrete,
+    DrumMetal,
+    SandbagWall,
+    WallConcrete,
+    ContainerSteel,
+}
+
+impl PropKind {
+    fn asset_and_size(self) -> (&'static str, Vec3) {
+        // ファイル改名時は、この表のパスを props/<name>_lod0.glb に切り替える。
+        // 将来は距離に応じて _lod1 / _lod2 を選び、箱の定義も assets/props/props.json から読む。
+        let (path, half_width_height_depth) = match self {
+            Self::CrateWood => ("props/crate_wood.glb", [0.5, 1.0, 0.5]),
+            Self::BarrierConcrete => ("props/barrier_concrete.glb", [1.0, 0.8, 0.3]),
+            Self::DrumMetal => ("props/drum_metal.glb", [0.3, 0.9, 0.3]),
+            Self::SandbagWall => ("props/sandbag_wall.glb", [1.25, 0.78, 0.18]),
+            Self::WallConcrete => ("props/wall_concrete.glb", [1.68, 2.5, 0.18]),
+            Self::ContainerSteel => ("props/container_steel.glb", [3.05, 2.59, 1.23]),
+        };
+        (path, Vec3::from_array(half_width_height_depth))
+    }
+
+    pub fn glb_path(self) -> &'static str {
+        self.asset_and_size().0
+    }
+
+    pub fn local_bounds(self) -> Aabb {
+        let (_, size) = self.asset_and_size();
+        Aabb::from_min_max(Vec3::new(-size.x, 0.0, -size.z), size)
+    }
+}
+
+impl PropDef {
+    pub fn aabb(&self) -> Aabb {
+        let Aabb { min, max } = self.kind.local_bounds();
+        let (min, max) = match self.quarter_turns % 4 {
+            0 => (min, max),
+            1 => (
+                Vec3::new(min.z, min.y, -max.x),
+                Vec3::new(max.z, max.y, -min.x),
+            ),
+            2 => (
+                Vec3::new(-max.x, min.y, -max.z),
+                Vec3::new(-min.x, max.y, -min.z),
+            ),
+            _ => (
+                Vec3::new(-max.z, min.y, min.x),
+                Vec3::new(-min.z, max.y, max.x),
+            ),
+        };
+        Aabb::from_min_max(self.position + min, self.position + max)
+    }
 }
 
 #[derive(Debug)]
@@ -54,6 +117,7 @@ pub struct TargetDef {
 
 impl MapDef {
     pub fn practice() -> Self {
+        use PropKind::*;
         use SolidLook::{Beam, Block, Floor, Wall};
 
         Self {
@@ -72,7 +136,34 @@ impl MapDef {
                 solid(Block, [-5.0, -0.2, -5.0], [-2.0, 0.8, -2.0]),
                 solid(Beam, [2.0, 1.5, -6.0], [6.0, 1.85, -4.0]),
             ],
-            props: Vec::new(),
+            props: [
+                // ブロック (0.8 m) → 床の木箱 (1.0 m) → ブロック上の木箱 (1.8 m)
+                // → コンテナ (2.59 m)。床の木箱へはブロックの奥から渡る。
+                (CrateWood, [-3.15, 0.0, -5.6], 0),
+                (CrateWood, [-4.45, 0.8, -4.5], 1),
+                (ContainerSteel, [-8.15, 0.0, -5.5], 0),
+                // 的の手前の低い遮蔽物。右手前の的は下側が隠れる。
+                (BarrierConcrete, [8.4, 0.0, -2.6], 0),
+                (SandbagWall, [3.3, 0.0, -15.0], 0),
+                (SandbagWall, [-6.5, 0.0, -13.0], 0),
+                // 射撃レーンの左右に間隔を空けて遮蔽物を並べる。
+                (DrumMetal, [-9.7, 0.0, 1.2], 0),
+                (WallConcrete, [-13.6, 0.0, -8.4], 1),
+                (BarrierConcrete, [-10.0, 0.0, -16.7], 1),
+                (WallConcrete, [-12.0, 0.0, -23.8], 0),
+                (DrumMetal, [-9.5, 0.0, -27.0], 0),
+                (DrumMetal, [10.6, 0.0, -1.8], 0),
+                (WallConcrete, [11.8, 0.0, -8.8], 1),
+                (BarrierConcrete, [8.2, 0.0, -13.9], 1),
+                (DrumMetal, [11.2, 0.0, -19.4], 0),
+                (WallConcrete, [8.4, 0.0, -25.0], 0),
+            ]
+            .map(|(kind, position, quarter_turns)| PropDef {
+                kind,
+                position: Vec3::from_array(position),
+                quarter_turns,
+            })
+            .into(),
             targets: [
                 [0.0, 1.6, -4.0],
                 [9.0, 0.8, -3.0],
@@ -100,7 +191,7 @@ impl MapDef {
                 boxes.push(solid.aabb);
             }
         }
-        boxes.extend(self.props.iter().map(|prop| prop.aabb));
+        boxes.extend(self.props.iter().map(PropDef::aabb));
         MapCollision(CollisionWorld { floor_y, boxes })
     }
 }
@@ -127,11 +218,20 @@ pub struct MapRenderPlugin;
 
 impl Plugin for MapRenderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_map_meshes);
+        app.add_systems(
+            Startup,
+            (spawn_map_meshes, spawn_props, spawn_collision_lines),
+        )
+        .add_systems(
+            PostUpdate,
+            cull_props
+                .after(ClientSet::Present)
+                .before(VisibilitySystems::VisibilityPropagate),
+        );
     }
 }
 
-fn spawn_map_meshes(
+pub(crate) fn spawn_map_meshes(
     mut commands: Commands,
     map: Res<MapDef>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -151,6 +251,13 @@ fn spawn_map_meshes(
             MeshMaterial3d(materials.add(color)),
             Transform::from_translation(center),
         ));
+        if solid.look == SolidLook::Floor {
+            commands.spawn((
+                Mesh3d(meshes.add(floor_markings(solid.aabb))),
+                MeshMaterial3d(materials.add(Color::srgb(0.42, 0.49, 0.54))),
+                NotShadowCaster,
+            ));
+        }
     }
 
     commands.insert_resource(GlobalAmbientLight {
@@ -164,4 +271,188 @@ fn spawn_map_meshes(
         },
         Transform::IDENTITY.looking_to(Vec3::new(-0.5, -1.0, -0.4), Vec3::Y),
     ));
+}
+
+fn floor_markings(floor: Aabb) -> Mesh {
+    const SPACING: usize = 4;
+    const HALF_WIDTH: f32 = 0.025;
+
+    // 射撃レーンを横切る帯を一つのメッシュにまとめる。
+    let y = floor.max.y + 0.002;
+    let mut positions = Vec::new();
+    for z in (floor.min.z as i32 + SPACING as i32..floor.max.z as i32).step_by(SPACING) {
+        let near = z as f32 + HALF_WIDTH;
+        let far = z as f32 - HALF_WIDTH;
+        let a = [floor.min.x, y, far];
+        let b = [floor.min.x, y, near];
+        let c = [floor.max.x, y, near];
+        let d = [floor.max.x, y, far];
+        positions.extend([a, b, c, a, c, d]);
+    }
+    let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+}
+
+#[derive(Component)]
+struct PropScene;
+
+fn spawn_props(mut commands: Commands, map: Res<MapDef>, assets: Res<AssetServer>) {
+    for prop in &map.props {
+        let rotation = Quat::from_rotation_y(f32::from(prop.quarter_turns % 4) * FRAC_PI_2);
+        commands.spawn((
+            PropScene,
+            WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(prop.kind.glb_path()))),
+            Transform::from_translation(prop.position).with_rotation(rotation),
+        ));
+    }
+}
+
+fn cull_props(
+    settings: Res<Settings>,
+    camera: Single<&Transform, With<PlayerCamera>>,
+    mut props: Query<(&Transform, &mut Visibility), With<PropScene>>,
+) {
+    // 将来はこの距離で _lod1 / _lod2 を選ぶ。今は上限を超えた小物のシーン全体を隠す。
+    let max_distance_squared = settings.graphics.view_distance.powi(2);
+    for (prop, mut visibility) in &mut props {
+        let in_range =
+            camera.translation.distance_squared(prop.translation) <= max_distance_squared;
+        visibility.set_if_neq(if in_range {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+fn spawn_collision_lines(
+    mut commands: Commands,
+    settings: Res<Settings>,
+    map: Res<MapDef>,
+    mut gizmos: ResMut<Assets<GizmoAsset>>,
+) {
+    if !settings.debug.show_collision {
+        return;
+    }
+    let mut lines = GizmoAsset::new();
+    for prop in &map.props {
+        let Aabb { min, max } = prop.aabb();
+        let size = max - min;
+        lines.cube(
+            Transform::from_translation(min + size * 0.5).with_scale(size),
+            Color::srgb(0.1, 1.0, 0.8),
+        );
+    }
+    commands.spawn(Gizmo {
+        handle: gizmos.add(lines),
+        depth_bias: -0.001,
+        ..default()
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hit::{HitKind, HitQuery, TargetVolume, hitscan};
+    use edge_shared::movement::{MoveTuning, PlayerState, player_aabb};
+
+    #[test]
+    fn prop_bounds_rotate_around_the_bottom_center() {
+        let position = Vec3::new(3.0, 2.0, 4.0);
+        for (quarter_turns, half_x, half_z) in [
+            (0, 1.0, 0.3),
+            (1, 0.3, 1.0),
+            (2, 1.0, 0.3),
+            (3, 0.3, 1.0),
+            (5, 0.3, 1.0),
+        ] {
+            let bounds = PropDef {
+                kind: PropKind::BarrierConcrete,
+                position,
+                quarter_turns,
+            }
+            .aabb();
+            assert_eq!(bounds.min, position + Vec3::new(-half_x, 0.0, -half_z));
+            assert_eq!(bounds.max, position + Vec3::new(half_x, 0.8, half_z));
+        }
+    }
+
+    #[test]
+    fn practice_boxes_do_not_overlap() {
+        let map = MapDef::practice();
+        let mut boxes: Vec<_> = map.solids.iter().map(|solid| solid.aabb).collect();
+        // 既存のブロックは床に埋めているため、その一組だけ許容する。
+        let floor = boxes.iter().position(|bounds| bounds.max.y == 0.0).unwrap();
+        let block = map
+            .solids
+            .iter()
+            .position(|solid| solid.look == SolidLook::Block)
+            .unwrap();
+        let spawn = player_aabb(
+            &PlayerState {
+                position: map.spawn.position,
+                ..default()
+            },
+            &MoveTuning::DEFAULT,
+        );
+        boxes.push(spawn);
+        boxes.extend(map.props.iter().map(PropDef::aabb));
+        for (i, left) in boxes.iter().enumerate() {
+            for (j, right) in boxes.iter().enumerate().skip(i + 1) {
+                if i == floor && j == block {
+                    continue;
+                }
+                assert!(
+                    !left.min.cmplt(right.max).all() || !right.min.cmplt(left.max).all(),
+                    "boxes {i} and {j}: {left:?}, {right:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn practice_cover_leaves_part_of_each_target_visible() {
+        let map = MapDef::practice();
+        let origin = map.spawn.position + Vec3::Y * MoveTuning::DEFAULT.standing_eye_height;
+        let collision = map.collision();
+        let volumes: Vec<_> = map
+            .targets
+            .iter()
+            .zip(0..)
+            .map(|(def, id)| TargetVolume {
+                id,
+                aabb: Aabb::from_center_half_extents(def.position, def.size * 0.5),
+            })
+            .collect();
+        for (def, volume) in map.targets.iter().zip(&volumes) {
+            let hit = |height: f32| {
+                let point = def.position + Vec3::Y * height;
+                hitscan(&HitQuery {
+                    origin,
+                    direction: (point - origin).normalize(),
+                    max_distance: 200.0,
+                    world: &collision.0,
+                    targets: &volumes,
+                })
+                .unwrap()
+                .kind
+            };
+            let upper = hit(def.size.y * 0.4);
+            let lower = hit(-def.size.y * 0.4);
+            assert!(
+                [upper, lower].contains(&HitKind::Target(volume.id)),
+                "target {}",
+                volume.id
+            );
+            if volume.id == 1 {
+                assert_eq!(upper, HitKind::Target(volume.id));
+                assert_eq!(lower, HitKind::World);
+            }
+        }
+    }
 }

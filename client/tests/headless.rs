@@ -254,6 +254,51 @@ fn block_is_reachable_by_jumping_and_beam_requires_crouching() {
     assert!(through.crouching && through.position.z < -6.0);
 }
 
+#[test]
+fn container_roof_is_reachable_from_spawn() {
+    let mut app = headless(true);
+    let dt = timestep(&app);
+    let walk = |app: &mut App, keys: &[KeyCode], ticks: usize| {
+        for &code in keys {
+            key(app, code, ButtonState::Pressed);
+        }
+        frames(app, dt, ticks);
+        for &code in keys {
+            key(app, code, ButtonState::Released);
+        }
+    };
+    let assert_landed = |app: &mut App, height: f32| {
+        let state = player(app).1;
+        assert!(state.on_ground, "{state:?}");
+        assert!((state.position.y - height).abs() < 1e-5, "{state:?}");
+    };
+
+    // 初期位置からブロックの手前に回り、奥側の木箱へ進む。
+    walk(&mut app, &[KeyCode::KeyA], 43);
+    frames(&mut app, dt, 12);
+    walk(&mut app, &[KeyCode::KeyW], 65);
+    frames(&mut app, dt, 12);
+    walk(&mut app, &[KeyCode::KeyW, KeyCode::Space], 50);
+    frames(&mut app, dt, 12);
+    assert_landed(&mut app, 0.8);
+
+    // 足場が狭いのでしゃがみ歩きで距離を調整する。
+    key(&mut app, KeyCode::ControlLeft, ButtonState::Pressed);
+    walk(&mut app, &[KeyCode::KeyW, KeyCode::Space], 37);
+    frames(&mut app, dt, 8);
+    assert_landed(&mut app, 1.0);
+    walk(
+        &mut app,
+        &[KeyCode::KeyA, KeyCode::KeyS, KeyCode::Space],
+        30,
+    );
+    frames(&mut app, dt, 8);
+    assert_landed(&mut app, 1.8);
+    walk(&mut app, &[KeyCode::KeyA, KeyCode::Space], 31);
+    frames(&mut app, dt, 8);
+    assert_landed(&mut app, 2.59);
+}
+
 fn target(app: &mut App, id: u32) -> (f32, f32, Option<f32>) {
     let world = app.world_mut();
     let mut query = world.query::<&Target>();

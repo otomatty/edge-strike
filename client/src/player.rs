@@ -150,7 +150,7 @@ impl Plugin for PlayerCameraPlugin {
     }
 }
 
-fn spawn_camera(mut commands: Commands, settings: Res<Settings>) {
+pub(crate) fn spawn_camera(mut commands: Commands, settings: Res<Settings>) {
     commands.spawn((
         PlayerCamera,
         Camera3d::default(),
