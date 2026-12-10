@@ -1,22 +1,506 @@
+mod room;
+
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+
+use edge_shared::{
+    constants::{MAX_PLAYERS, PROTOCOL_VERSION},
+    protocol::{ClientMessage, PlayerId, ServerMessage, patch_snapshot_ack},
+};
+use worker::wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use worker::*;
 
+use room::{Room, Settings, TimerMode};
+
+#[wasm_bindgen(wasm_bindgen = worker::wasm_bindgen)]
+extern "C" {
+    // Node.js 互換のタイマーは数値ではなくオブジェクトを返すことがある。
+    #[wasm_bindgen(js_name = setInterval)]
+    fn set_interval(callback: &js_sys::Function, delay_ms: i32) -> JsValue;
+    #[wasm_bindgen(js_name = clearInterval)]
+    fn clear_interval(handle: &JsValue);
+    #[wasm_bindgen(js_name = setTimeout)]
+    fn set_timeout(callback: &js_sys::Function, delay_ms: i32) -> JsValue;
+    #[wasm_bindgen(js_name = clearTimeout)]
+    fn clear_timeout(handle: &JsValue);
+}
+
+fn room_route(path: &str) -> Option<(&str, &str)> {
+    let (name, endpoint) = path.strip_prefix("/room/")?.split_once('/')?;
+    matches!(endpoint, "ws" | "info").then_some((name, endpoint))
+}
+
 #[event(fetch)]
-async fn fetch(req: Request, _env: Env, _ctx: Context) -> Result<Response> {
-    match req.path().as_str() {
-        "/health" => Response::ok("ok"),
-        _ => Response::error("Not Found", 404),
+async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
+    if req.method() != Method::Get {
+        return Response::error("Not Found", 404);
+    }
+    let path = req.path();
+    if path == "/health" {
+        return Response::ok("ok");
+    }
+    let Some((name, endpoint)) = room_route(&path) else {
+        return Response::error("Not Found", 404);
+    };
+    if !(1..=64).contains(&name.len())
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Response::error("Invalid room name", 400);
+    }
+
+    let url = req.url()?;
+    let mut hints = url
+        .query_pairs()
+        .filter_map(|(key, value)| (key == "hint").then_some(value));
+    let hint = hints.next();
+    let invalid_hint = |value: &str| {
+        !(1..=16).contains(&value.len())
+            || !value.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+    };
+    if hint.as_deref().is_some_and(invalid_hint) || hints.any(|value| invalid_hint(&value)) {
+        return Response::error("Invalid location hint", 400);
+    }
+    let namespace = env.durable_object("MATCH_ROOM")?;
+    let stub = match hint {
+        Some(hint) => namespace.get_by_name_with_location_hint(name, &hint)?,
+        None => namespace.get_by_name(name)?,
+    };
+    let colo = if endpoint == "info" {
+        req.cf().map(Cf::colo)
+    } else {
+        None
+    };
+    let mut response = stub.fetch_with_request(req).await?;
+    if let Some(colo) = colo {
+        let headers = response.headers().clone();
+        headers.set("x-entry-colo", &colo)?;
+        response = response.with_headers(headers);
+    }
+    Ok(response)
+}
+
+fn parse_timer(value: &str) -> Option<TimerMode> {
+    match value {
+        "interval" => Some(TimerMode::Interval),
+        "timeout" => Some(TimerMode::Timeout),
+        _ => None,
     }
 }
 
-#[durable_object(fetch)]
-pub struct MatchRoom {}
+fn parse_query(query: &str) -> Option<Settings> {
+    let mut settings = Settings::default();
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        match key.as_ref() {
+            "tick_hz" => settings.tick_hz = value.parse().ok()?,
+            "timer" => settings.timer = parse_timer(&value)?,
+            "rays" => settings.rays = value.parse().ok()?,
+            "rewind" => settings.rewind = value.parse().ok()?,
+            _ => continue,
+        }
+        if !settings.valid() {
+            return None;
+        }
+    }
+    Some(settings)
+}
 
-impl DurableObject for MatchRoom {
-    fn new(_state: State, _env: Env) -> Self {
-        Self {}
+fn write_attachment(ws: &WebSocket, id: PlayerId, settings: Settings) -> Result<()> {
+    ws.serialize_attachment(BTreeMap::from([
+        ("player_id", id.0.to_string()),
+        ("tick_hz", settings.tick_hz.to_string()),
+        ("timer", settings.timer.as_str().to_owned()),
+        ("rays", settings.rays.to_string()),
+        ("rewind", settings.rewind.to_string()),
+    ]))
+}
+
+fn read_attachment(ws: &WebSocket) -> Option<(PlayerId, Settings)> {
+    let data = ws
+        .deserialize_attachment::<BTreeMap<String, String>>()
+        .ok()??;
+    let id = PlayerId(data.get("player_id")?.parse().ok()?);
+    let settings = Settings {
+        tick_hz: data.get("tick_hz")?.parse().ok()?,
+        timer: parse_timer(data.get("timer")?)?,
+        rays: data.get("rays")?.parse().ok()?,
+        rewind: data.get("rewind")?.parse().ok()?,
+    };
+    settings.valid().then_some((id, settings))
+}
+
+fn send_message(ws: &WebSocket, message: ServerMessage) -> Result<()> {
+    let mut bytes = Vec::new();
+    message.encode(&mut bytes);
+    ws.send_with_bytes(&bytes)
+}
+
+struct TimeoutSchedule {
+    start_ms: f64,
+    period_ms: f64,
+    next: f64,
+}
+
+impl TimeoutSchedule {
+    fn advance(&mut self, now_ms: f64) {
+        let elapsed_ms = now_ms - self.start_ms;
+        if elapsed_ms > (self.next + 1.0) * self.period_ms {
+            // 一周期を超えた遅れは、過ぎた目標時刻を飛ばす。
+            self.next = (elapsed_ms / self.period_ms).floor();
+        }
+        self.next += 1.0;
     }
 
-    async fn fetch(&self, _req: Request) -> Result<Response> {
-        Response::ok("match room")
+    fn delay_ms(&self, now_ms: f64) -> i32 {
+        (self.start_ms + self.next * self.period_ms - now_ms)
+            .max(0.0)
+            .ceil() as i32
+    }
+}
+
+struct TickTimer {
+    handle: JsValue,
+    callback: Closure<dyn FnMut()>,
+    timeout: Option<TimeoutSchedule>,
+}
+
+impl Drop for TickTimer {
+    fn drop(&mut self) {
+        if self.timeout.is_some() {
+            clear_timeout(&self.handle);
+        } else {
+            clear_interval(&self.handle);
+        }
+    }
+}
+
+#[derive(Default)]
+struct ActiveRoom {
+    room: Room,
+    sockets: [Option<WebSocket>; MAX_PLAYERS],
+    timer: Option<TickTimer>,
+}
+
+impl ActiveRoom {
+    fn start(shared: &Rc<RefCell<Self>>) {
+        let mut active = shared.borrow_mut();
+        if active.timer.is_some() || active.room.player_count() == 0 {
+            return;
+        }
+        let weak = Rc::downgrade(shared);
+        let callback = Closure::own_assert_unwind_safe(move || {
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            let now_ms = js_sys::Date::now();
+            let mut active = shared.borrow_mut();
+            active.broadcast(now_ms as u64);
+            if let Some(timer) = &mut active.timer
+                && let Some(schedule) = &mut timer.timeout
+            {
+                let now_ms = js_sys::Date::now();
+                schedule.advance(now_ms);
+                timer.handle = set_timeout(
+                    timer.callback.as_ref().unchecked_ref(),
+                    schedule.delay_ms(now_ms),
+                );
+            }
+        });
+        let period_ms = 1000.0 / f64::from(active.room.settings.tick_hz);
+        let function = callback.as_ref().unchecked_ref();
+        let (handle, timeout) = match active.room.settings.timer {
+            TimerMode::Interval => (set_interval(function, period_ms.round() as i32), None),
+            TimerMode::Timeout => {
+                let start_ms = js_sys::Date::now();
+                let schedule = TimeoutSchedule {
+                    start_ms,
+                    period_ms,
+                    next: 1.0,
+                };
+                (
+                    set_timeout(function, schedule.delay_ms(start_ms)),
+                    Some(schedule),
+                )
+            }
+        };
+        active.timer = Some(TickTimer {
+            handle,
+            callback,
+            timeout,
+        });
+    }
+
+    fn broadcast(&mut self, now_ms: u64) {
+        let frame = self.room.step(now_ms);
+        let mut sent = 0;
+        for (socket, ack) in self.sockets.iter().zip(frame.acks) {
+            if let (Some(socket), Some((seq, client_time_us))) = (socket, ack)
+                && patch_snapshot_ack(frame.bytes, seq, client_time_us).is_ok()
+                && socket.send_with_bytes(&*frame.bytes).is_ok()
+            {
+                sent += 1;
+            }
+        }
+        self.room.snapshots_sent += sent;
+    }
+
+    fn player_id(&self, ws: &WebSocket) -> Option<PlayerId> {
+        self.sockets
+            .iter()
+            .position(|socket| socket.as_ref() == Some(ws))
+            .map(|index| PlayerId(index as u16))
+    }
+
+    fn remove_socket(&mut self, ws: &WebSocket) {
+        if let Some(id) = self.player_id(ws) {
+            self.sockets[usize::from(id.0)] = None;
+            self.room.leave(id);
+            if self.room.player_count() == 0 {
+                self.timer = None;
+            }
+        }
+    }
+}
+
+#[durable_object(websocket)]
+pub struct MatchRoom {
+    state: State,
+    active: Rc<RefCell<ActiveRoom>>,
+}
+
+impl MatchRoom {
+    fn restore(&self) {
+        let mut active = self.active.borrow_mut();
+        if active.room.player_count() != 0 {
+            return;
+        }
+        for ws in self.state.get_websockets() {
+            if ws.as_ref().ready_state() == web_sys::WebSocket::OPEN
+                && let Some((id, settings)) = read_attachment(&ws)
+                && active.room.restore_player(id, settings)
+            {
+                active.sockets[usize::from(id.0)] = Some(ws);
+            }
+        }
+        drop(active);
+        ActiveRoom::start(&self.active);
+    }
+
+    fn upgrade(&self, req: &Request) -> Result<Response> {
+        if !req
+            .headers()
+            .get("upgrade")?
+            .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
+        {
+            let mut response = Response::error("Upgrade Required", 426)?;
+            response.headers_mut().set("upgrade", "websocket")?;
+            return Ok(response);
+        }
+        let mut active = self.active.borrow_mut();
+        let count = active.room.player_count();
+        if count == MAX_PLAYERS {
+            return Response::error("Room is full", 503);
+        }
+        let settings = if count == 0 {
+            let url = req.url()?;
+            let Some(settings) = parse_query(url.query().unwrap_or_default()) else {
+                return Response::error("Invalid room settings", 400);
+            };
+            settings
+        } else {
+            active.room.settings
+        };
+        let WebSocketPair { client, server } = WebSocketPair::new()?;
+        let Some(id) = active.room.join(settings) else {
+            return Response::error("Room is full", 503);
+        };
+        self.state.accept_web_socket(&server);
+        let handshake = write_attachment(&server, id, settings).and_then(|()| {
+            send_message(
+                &server,
+                ServerMessage::Welcome {
+                    protocol_version: PROTOCOL_VERSION,
+                    player_id: id,
+                    tick_hz: settings.tick_hz as u8,
+                    max_players: MAX_PLAYERS as u8,
+                },
+            )
+        });
+        if let Err(error) = handshake {
+            active.room.leave(id);
+            let _ = server.close(Some(1011), Some("Connection setup failed"));
+            return Err(error);
+        }
+        active.sockets[usize::from(id.0)] = Some(server);
+        drop(active);
+        ActiveRoom::start(&self.active);
+        Response::from_websocket(client)
+    }
+
+    fn info(&self) -> Result<Response> {
+        let active = self.active.borrow();
+        let room = &active.room;
+        let settings = room.settings;
+        let mut response = Response::ok(format!(
+            "{{\"tick_hz\":{},\"timer\":\"{}\",\"rays\":{},\"rewind\":{},\"players\":{},\"tick\":{},\"server_time_ms\":{},\"inputs_received\":{},\"snapshots_sent\":{}}}",
+            settings.tick_hz,
+            settings.timer.as_str(),
+            settings.rays,
+            settings.rewind,
+            room.player_count(),
+            room.tick,
+            Date::now().as_millis(),
+            room.inputs_received,
+            room.snapshots_sent,
+        ))?;
+        response
+            .headers_mut()
+            .set("content-type", "application/json")?;
+        Ok(response)
+    }
+
+    fn disconnect(&self, ws: &WebSocket, code: Option<u16>, reason: Option<&str>) {
+        let _ = ws.close(code, reason);
+        self.active.borrow_mut().remove_socket(ws);
+    }
+}
+
+impl DurableObject for MatchRoom {
+    fn new(state: State, _env: Env) -> Self {
+        Self {
+            state,
+            active: Rc::default(),
+        }
+    }
+
+    async fn fetch(&self, req: Request) -> Result<Response> {
+        if req.method() != Method::Get {
+            return Response::error("Not Found", 404);
+        }
+        match room_route(&req.path()).map(|(_, endpoint)| endpoint) {
+            Some("ws") => {
+                self.restore();
+                self.upgrade(&req)
+            }
+            Some("info") => {
+                self.restore();
+                self.info()
+            }
+            _ => Response::error("Not Found", 404),
+        }
+    }
+
+    async fn websocket_message(
+        &self,
+        ws: WebSocket,
+        message: WebSocketIncomingMessage,
+    ) -> Result<()> {
+        self.restore();
+        let message = match message {
+            WebSocketIncomingMessage::Binary(bytes) => ClientMessage::decode(&bytes).ok(),
+            WebSocketIncomingMessage::String(_) => None,
+        };
+        match message {
+            Some(ClientMessage::Hello { protocol_version })
+                if protocol_version != PROTOCOL_VERSION =>
+            {
+                self.disconnect(&ws, Some(4000), Some("Unsupported protocol version"));
+            }
+            Some(ClientMessage::Hello { .. }) => {}
+            Some(ClientMessage::Input(frame)) => {
+                let mut active = self.active.borrow_mut();
+                if let Some(id) = active.player_id(&ws) {
+                    active.room.receive_input(id, frame);
+                }
+            }
+            Some(ClientMessage::Ping {
+                seq,
+                client_time_us,
+            }) => {
+                send_message(
+                    &ws,
+                    ServerMessage::Pong {
+                        seq,
+                        client_time_us,
+                        server_time_ms: Date::now().as_millis(),
+                    },
+                )?;
+            }
+            None => self.disconnect(&ws, Some(4001), Some("Invalid binary message")),
+        }
+        Ok(())
+    }
+
+    async fn websocket_close(
+        &self,
+        ws: WebSocket,
+        code: usize,
+        reason: String,
+        _was_clean: bool,
+    ) -> Result<()> {
+        // 予約済みのコードには引数なしの close で応答する。
+        let code = u16::try_from(code)
+            .ok()
+            .filter(|code| !matches!(code, 1004..=1006 | 1015));
+        self.disconnect(&ws, code, Some(&reason));
+        Ok(())
+    }
+
+    async fn websocket_error(&self, ws: WebSocket, _error: Error) -> Result<()> {
+        self.disconnect(&ws, Some(1011), Some("WebSocket error"));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_default_and_custom_settings() {
+        assert_eq!(parse_query("hint=apac"), Some(Settings::default()));
+        assert_eq!(
+            parse_query("tick_hz=60&timer=time%6Fut&rays=4096&rewind=64"),
+            Some(Settings {
+                tick_hz: 60,
+                timer: TimerMode::Timeout,
+                rays: 4096,
+                rewind: 64
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_settings() {
+        for query in [
+            "tick_hz=120",
+            "tick_hz",
+            "tick_hz=30.0",
+            "timer=Interval",
+            "rays=4097",
+            "rays=-1",
+            "rewind=65",
+            "rewind=%ff",
+            "rays=invalid&rays=0",
+        ] {
+            assert_eq!(parse_query(query), None, "{query}");
+        }
+    }
+
+    #[test]
+    fn timeout_uses_absolute_targets_and_skips_missed_periods() {
+        let mut schedule = TimeoutSchedule {
+            start_ms: 1000.0,
+            period_ms: 1000.0 / 60.0,
+            next: 1.0,
+        };
+        assert_eq!(schedule.delay_ms(1000.0), 17);
+        schedule.advance(1017.0);
+        assert_eq!(schedule.delay_ms(1017.0), 17);
+        schedule.advance(1034.0);
+        assert_eq!(schedule.delay_ms(1034.0), 16);
+        schedule.advance(1110.0);
+        assert_eq!(schedule.delay_ms(1110.0), 7);
+        assert_eq!(schedule.next, 7.0);
     }
 }
