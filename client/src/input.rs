@@ -1,0 +1,137 @@
+//! フレームごとの入力を、視点と固定刻みで使う操作に変換する。
+
+use std::f32::consts::{PI, TAU};
+
+use bevy::{
+    input::mouse::AccumulatedMouseMotion,
+    prelude::*,
+    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+};
+
+use crate::{
+    ClientSet,
+    settings::{ControlSettings, Settings},
+};
+
+#[derive(Resource, Debug, Default)]
+pub struct CursorGrab(pub bool);
+
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub struct LookAngles {
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub struct PlayerIntent {
+    pub forward: f32,
+    pub right: f32,
+    pub sprint: bool,
+    pub crouch: bool,
+    pub jump_pressed: bool,
+    pub fire_held: bool,
+    pub reload_pressed: bool,
+}
+
+pub struct ClientInputPlugin;
+
+impl Plugin for ClientInputPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<CursorGrab>()
+            .init_resource::<LookAngles>()
+            .init_resource::<PlayerIntent>()
+            .add_systems(PreUpdate, collect_input.in_set(ClientSet::CollectInput))
+            .add_systems(FixedPostUpdate, clear_reload_press);
+    }
+}
+
+fn collect_input(
+    (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
+    motion: Res<AccumulatedMouseMotion>,
+    settings: Res<Settings>,
+    mut grab: ResMut<CursorGrab>,
+    mut look: ResMut<LookAngles>,
+    mut intent: ResMut<PlayerIntent>,
+    mut suppress_fire: Local<bool>,
+) {
+    if keys.just_pressed(KeyCode::Escape) {
+        grab.0 = false;
+        *intent = PlayerIntent::default();
+        return;
+    }
+    let was_grabbed = grab.0;
+    if mouse.just_pressed(MouseButton::Left) {
+        *suppress_fire = !was_grabbed;
+        if !was_grabbed {
+            grab.0 = true;
+        }
+    }
+    if !grab.0 {
+        *intent = PlayerIntent::default();
+        return;
+    }
+
+    intent.forward = key_axis(&keys, KeyCode::KeyW, KeyCode::KeyS);
+    intent.right = key_axis(&keys, KeyCode::KeyD, KeyCode::KeyA);
+    intent.sprint = keys.pressed(KeyCode::ShiftLeft);
+    intent.crouch = keys.any_pressed([KeyCode::ControlLeft, KeyCode::KeyC]);
+    intent.jump_pressed |= keys.just_pressed(KeyCode::Space);
+    intent.reload_pressed |= keys.just_pressed(KeyCode::KeyR);
+
+    // 捕捉に使った押下は、ボタンを離すまで射撃に使わない。
+    let left_held = mouse.pressed(MouseButton::Left);
+    if !left_held {
+        *suppress_fire = false;
+    }
+    intent.fire_held = left_held && !*suppress_fire;
+
+    // 捕捉前にたまったマウス移動で視点が跳ねるのを防ぐ。
+    if was_grabbed {
+        apply_mouse_look(&mut look, &settings.controls, motion.delta);
+    }
+}
+
+fn key_axis(keys: &ButtonInput<KeyCode>, positive: KeyCode, negative: KeyCode) -> f32 {
+    f32::from(u8::from(keys.pressed(positive))) - f32::from(u8::from(keys.pressed(negative)))
+}
+
+fn apply_mouse_look(look: &mut LookAngles, controls: &ControlSettings, delta: Vec2) {
+    if delta == Vec2::ZERO || !delta.is_finite() {
+        return;
+    }
+    let invert = if controls.invert_y { -1.0 } else { 1.0 };
+    let yaw = (look.yaw - delta.x * controls.mouse_sensitivity + PI).rem_euclid(TAU) - PI;
+    look.yaw = if yaw < PI { yaw } else { -PI };
+    look.pitch = (look.pitch - delta.y * controls.mouse_sensitivity * invert)
+        .clamp(-controls.pitch_limit, controls.pitch_limit);
+}
+
+fn clear_reload_press(mut intent: ResMut<PlayerIntent>) {
+    // 固定刻みの処理全体で押下を参照できるようにしてから消費する。
+    if intent.reload_pressed {
+        intent.reload_pressed = false;
+    }
+}
+
+pub struct CursorWindowPlugin;
+
+impl Plugin for CursorWindowPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(PreUpdate, sync_cursor_window.after(ClientSet::CollectInput));
+    }
+}
+
+fn sync_cursor_window(
+    grab: Res<CursorGrab>,
+    mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
+) {
+    let mode = if grab.0 {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::None
+    };
+    if cursor.grab_mode != mode || cursor.visible == grab.0 {
+        cursor.grab_mode = mode;
+        cursor.visible = !grab.0;
+    }
+}
