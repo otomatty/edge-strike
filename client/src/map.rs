@@ -63,15 +63,14 @@ pub enum PropKind {
 
 impl PropKind {
     fn asset_and_size(self) -> (&'static str, Vec3) {
-        // ファイル改名時は、この表のパスを props/<name>_lod0.glb に切り替える。
         // 将来は距離に応じて _lod1 / _lod2 を選び、箱の定義も assets/props/props.json から読む。
         let (path, half_width_height_depth) = match self {
-            Self::CrateWood => ("props/crate_wood.glb", [0.5, 1.0, 0.5]),
-            Self::BarrierConcrete => ("props/barrier_concrete.glb", [1.0, 0.8, 0.3]),
-            Self::DrumMetal => ("props/drum_metal.glb", [0.3, 0.9, 0.3]),
-            Self::SandbagWall => ("props/sandbag_wall.glb", [1.25, 0.78, 0.18]),
-            Self::WallConcrete => ("props/wall_concrete.glb", [1.68, 2.5, 0.18]),
-            Self::ContainerSteel => ("props/container_steel.glb", [3.05, 2.59, 1.23]),
+            Self::CrateWood => ("props/crate_wood_lod0.glb", [0.5, 1.0, 0.5]),
+            Self::BarrierConcrete => ("props/barrier_concrete_lod0.glb", [1.0, 0.8, 0.3]),
+            Self::DrumMetal => ("props/drum_metal_lod0.glb", [0.3, 0.9, 0.3]),
+            Self::SandbagWall => ("props/sandbag_wall_lod0.glb", [1.25, 0.78, 0.18]),
+            Self::WallConcrete => ("props/wall_concrete_lod0.glb", [1.68, 2.5, 0.18]),
+            Self::ContainerSteel => ("props/container_steel_lod0.glb", [3.05, 2.59, 1.23]),
         };
         (path, Vec3::from_array(half_width_height_depth))
     }
@@ -357,9 +356,31 @@ fn spawn_collision_lines(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::hit::{HitKind, HitQuery, TargetVolume, hitscan};
     use edge_shared::movement::{MoveTuning, PlayerState, player_aabb};
+
+    #[test]
+    fn prop_glb_files_exist() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
+        for kind in [
+            PropKind::CrateWood,
+            PropKind::BarrierConcrete,
+            PropKind::DrumMetal,
+            PropKind::SandbagWall,
+            PropKind::WallConcrete,
+            PropKind::ContainerSteel,
+        ] {
+            let path = assets.join(kind.glb_path());
+            assert!(
+                path.is_file(),
+                "小物の GLB が見つかりません: {}",
+                path.display()
+            );
+        }
+    }
 
     #[test]
     fn prop_bounds_rotate_around_the_bottom_center() {
