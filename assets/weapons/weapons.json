@@ -1,0 +1,251 @@
+{
+  "version": 1,
+  "units": "meters",
+  "coordinate_system": "right-handed, +Y up, -Z forward (Bevy / glTF)",
+  "origin": "grip",
+  "weapons": {
+    "ar_kite": {
+      "description": "角張った上部フレームと六角形の前部を持つ橙色のライフル。",
+      "role": "assault_rifle",
+      "size": [
+        0.0931,
+        0.2928,
+        0.8400
+      ],
+      "bounds": {
+        "min": [
+          -0.0465,
+          -0.1818,
+          -0.5280
+        ],
+        "max": [
+          0.0466,
+          0.1110,
+          0.3120
+        ]
+      },
+      "lods": [
+        {
+          "level": 0,
+          "file": "ar_kite_lod0.glb",
+          "triangles": 11676,
+          "materials": 4,
+          "use": "first_person"
+        },
+        {
+          "level": 1,
+          "file": "ar_kite_lod1.glb",
+          "triangles": 588,
+          "materials": 4,
+          "use": "third_person"
+        }
+      ],
+      "sockets": {
+        "muzzle": [
+          0.0000,
+          0.0340,
+          -0.5280
+        ],
+        "ejection": {
+          "position": [
+            0.0350,
+            0.0460,
+            -0.0750
+          ],
+          "direction": [
+            0.9600,
+            0.2800,
+            0.0000
+          ]
+        },
+        "sight_rear": [
+          0.0000,
+          0.1090,
+          0.0660
+        ],
+        "sight_front": [
+          0.0000,
+          0.1090,
+          -0.4330
+        ],
+        "magazine": [
+          0.0000,
+          -0.0350,
+          -0.1660
+        ],
+        "grip_support": [
+          0.0000,
+          -0.0040,
+          -0.3260
+        ]
+      },
+      "nodes": [
+        "ar_kite_lod0",
+        "magazine",
+        "bolt"
+      ]
+    },
+    "smg_moth": {
+      "description": "短い胴体に前傾弾倉と青緑のブリッジを組み合わせた短機関銃。",
+      "role": "submachine_gun",
+      "size": [
+        0.0920,
+        0.2910,
+        0.5470
+      ],
+      "bounds": {
+        "min": [
+          -0.0395,
+          -0.1620,
+          -0.3630
+        ],
+        "max": [
+          0.0525,
+          0.1290,
+          0.1840
+        ]
+      },
+      "lods": [
+        {
+          "level": 0,
+          "file": "smg_moth_lod0.glb",
+          "triangles": 11940,
+          "materials": 4,
+          "use": "first_person"
+        },
+        {
+          "level": 1,
+          "file": "smg_moth_lod1.glb",
+          "triangles": 548,
+          "materials": 4,
+          "use": "third_person"
+        }
+      ],
+      "sockets": {
+        "muzzle": [
+          0.0000,
+          0.0270,
+          -0.3630
+        ],
+        "ejection": {
+          "position": [
+            0.0390,
+            0.0380,
+            -0.1030
+          ],
+          "direction": [
+            0.9600,
+            0.2800,
+            0.0000
+          ]
+        },
+        "sight_rear": [
+          0.0000,
+          0.1270,
+          0.0770
+        ],
+        "sight_front": [
+          0.0000,
+          0.1270,
+          -0.2120
+        ],
+        "magazine": [
+          0.0000,
+          -0.0480,
+          -0.1570
+        ],
+        "grip_support": [
+          0.0000,
+          -0.0290,
+          -0.2230
+        ]
+      },
+      "nodes": [
+        "smg_moth_lod0",
+        "magazine",
+        "bolt"
+      ]
+    },
+    "pistol_wren": {
+      "description": "後傾の握りと斜めに落としたスライドを持つ黄色の拳銃。",
+      "role": "handgun",
+      "size": [
+        0.0500,
+        0.1710,
+        0.2085
+      ],
+      "bounds": {
+        "min": [
+          -0.0250,
+          -0.0920,
+          -0.1430
+        ],
+        "max": [
+          0.0250,
+          0.0790,
+          0.0655
+        ]
+      },
+      "lods": [
+        {
+          "level": 0,
+          "file": "pistol_wren_lod0.glb",
+          "triangles": 7592,
+          "materials": 4,
+          "use": "first_person"
+        },
+        {
+          "level": 1,
+          "file": "pistol_wren_lod1.glb",
+          "triangles": 448,
+          "materials": 4,
+          "use": "third_person"
+        }
+      ],
+      "sockets": {
+        "muzzle": [
+          0.0000,
+          0.0450,
+          -0.1430
+        ],
+        "ejection": {
+          "position": [
+            0.0160,
+            0.0460,
+            -0.0480
+          ],
+          "direction": [
+            0.9600,
+            0.2800,
+            0.0000
+          ]
+        },
+        "sight_rear": [
+          0.0000,
+          0.0770,
+          0.0450
+        ],
+        "sight_front": [
+          0.0000,
+          0.0770,
+          -0.1040
+        ],
+        "magazine": [
+          0.0000,
+          -0.0750,
+          0.0390
+        ],
+        "grip_support": [
+          0.0000,
+          -0.0590,
+          0.0040
+        ]
+      },
+      "nodes": [
+        "pistol_wren_lod0",
+        "magazine",
+        "slide"
+      ]
+    }
+  }
+}
