@@ -1,0 +1,18 @@
+{
+  "defaults": {
+    "model": "gemini-3.8-flash-tts",
+    "voice": "Kore",
+    "style": "calm, firm military operations announcer over a clean public-address system; clear, measured Japanese; no emotion in the voice except quiet authority",
+    "cost_usd_per_call": 0.005,
+    "status": "ready"
+  },
+  "items": [
+    {"id": "ann_match_start", "group": "announcer", "title": "試合開始", "output": "assets/audio/voice/ann_match_start.ogg", "text": "全隊、展開。交戦を開始せよ。"},
+    {"id": "ann_one_minute", "group": "announcer", "title": "残り 1 分", "output": "assets/audio/voice/ann_one_minute.ogg", "text": "残り時間、六十秒。"},
+    {"id": "ann_ten_seconds", "group": "announcer", "title": "残り 10 秒", "output": "assets/audio/voice/ann_ten_seconds.ogg", "text": "終了まで、あと十秒。", "style": "firm, urgent military operations announcer over a clean public-address system; clear Japanese, slightly faster"},
+    {"id": "ann_victory", "group": "announcer", "title": "勝利", "output": "assets/audio/voice/ann_victory.ogg", "text": "作戦完了。この区画は、我々が確保した。", "style": "calm, satisfied military operations announcer over a clean public-address system; clear, measured Japanese"},
+    {"id": "ann_defeat", "group": "announcer", "title": "敗北", "output": "assets/audio/voice/ann_defeat.ogg", "text": "作戦失敗。全隊、撤収せよ。", "style": "calm, grave military operations announcer over a clean public-address system; clear, measured Japanese"},
+    {"id": "ann_round_won", "group": "announcer", "status": "pending", "title": "ラウンド獲得(予備)", "output": "assets/audio/voice/ann_round_won.ogg", "text": "この局面は、我々が制した。", "note": "ルール(ラウンド制かどうか)が決まってから生成する"},
+    {"id": "ann_overtime", "group": "announcer", "status": "pending", "title": "延長戦(予備)", "output": "assets/audio/voice/ann_overtime.ogg", "text": "決着はまだだ。延長戦に入る。", "note": "ルールが決まってから生成する"}
+  ]
+}

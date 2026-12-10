@@ -1,0 +1,49 @@
+{
+  "id": "kv_b_highland_relay",
+  "title": "世界観 B案: 雲海の上の送電・風力拠点(高地の寒冷な施設)",
+  "model": "gemini-nano-banana-3",
+  "response_model": "gemini-nano-banana-3",
+  "prompt": "Cinematic key visual concept art for an original near-future tactical shooter. Setting: a high-altitude energy relay station built along a knife-edge mountain ridge above a sea of clouds. Enormous wind turbines and lattice transmission pylons march along the ridge, linked by cable-car lines, snow-dusted service walkways and squat white control bunkers with orange safety markings. Thin cold air, hard midday sunlight, long sharp shadows, ice crystals glittering in the wind. A squad of operators in white and grey cold-weather gear with compact rifles advances along an exposed walkway toward a turbine base, while a rival squad is visible as tiny silhouettes on a far platform. Palette: bright whites, glacier blue shadows, safety orange accents, deep cobalt sky. Wide-angle, dizzying sense of height, painterly realism, highly detailed industrial design.\n\nOriginal design only. Do not imitate any existing video game, film, or brand. No text, no letters, no numbers, no logos, no watermarks, no UI elements, no real-world insignia or flags.",
+  "request": {
+    "model": "gemini-nano-banana-3",
+    "response_format": {
+      "type": "image",
+      "mime_type": "image/png",
+      "aspect_ratio": "16:9",
+      "image_size": "2K"
+    }
+  },
+  "generated_at": "2026-12-10T08:50:05.043196+00:00",
+  "interaction_id": "v1_ChdxR2NhYThDbENhN0QzOUlQX2VfTWlBRRIXcUdjYWE4Q2xDYTdEMzlJUF9lX01pQUU",
+  "usage": {
+    "total_tokens": 3039,
+    "total_input_tokens": 216,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 216
+      }
+    ],
+    "total_cached_tokens": 0,
+    "total_output_tokens": 1680,
+    "output_tokens_by_modality": [
+      {
+        "modality": "image",
+        "tokens": 1680
+      }
+    ],
+    "total_tool_use_tokens": 0,
+    "total_thought_tokens": 1143,
+    "initial_input_tokens": 216
+  },
+  "attempts": 1,
+  "estimated_cost_usd": 0.06,
+  "output": {
+    "path": "assets/concept/key_visual/kv_b_highland_relay.webp",
+    "bytes": 608650,
+    "sha256": "0f65b3971f61ba28e6f6deefbf4b343ee3279885bd7945dbf1b5106ffe7ed662"
+  },
+  "width": 2048,
+  "height": 1152,
+  "mime_type": "image/png"
+}

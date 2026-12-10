@@ -1,0 +1,40 @@
+{
+  "id": "jingle_victory",
+  "title": "勝利ジングル(冒頭 8 秒を切り出す)",
+  "model": "lyria-3-clip-preview",
+  "response_model": "lyria-3-clip-preview",
+  "prompt": "A short triumphant victory sting for a near-future tactical shooter game. It must start immediately on the first beat with no intro: a bold rising four-note brass and synth fanfare in D major at 110 BPM, punchy hybrid orchestral drums, a bright final chord that lands within the first six seconds and then rings out and decays.\n\nInstrumental only, no vocals, no spoken words. Original composition; do not imitate any existing song, soundtrack, or artist.",
+  "request": {
+    "model": "lyria-3-clip-preview"
+  },
+  "generated_at": "2026-12-10T08:49:28.054943+00:00",
+  "interaction_id": "v1_ChdqR2NhYTZIdkVQempfdU1QNThuWmlRWRIXakdjYWE2SHZFUHpqX3VNUDU4blppUVk",
+  "usage": {
+    "total_tokens": 440,
+    "total_input_tokens": 98,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 98
+      }
+    ],
+    "total_cached_tokens": 0,
+    "total_output_tokens": 342,
+    "total_tool_use_tokens": 0,
+    "total_thought_tokens": 0,
+    "initial_input_tokens": 98
+  },
+  "attempts": 1,
+  "estimated_cost_usd": 0.04,
+  "output": {
+    "path": "assets/audio/music/jingle_victory.ogg",
+    "bytes": 161493,
+    "sha256": "3278c7ac3a2497a3c3e6b87c8c020b5cc4db79935ad409e20e8801d1ba528a43"
+  },
+  "duration_seconds": 8.0,
+  "sample_rate": 44100,
+  "channels": 2,
+  "max_volume_dbfs": 0.0,
+  "silent_suspected": false,
+  "model_text": "<instrumental>"
+}
