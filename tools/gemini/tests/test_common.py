@@ -44,17 +44,17 @@ def http_error(code, message="秘密のあるヘッダー: " + KEY):
 class DefinitionsTest(unittest.TestCase):
     def test_shipped_definitions(self):
         cases = {
-            "image": (13, 8, {"prompt", "aspect_ratio", "image_size", "max_long_edge"}),
-            "music": (5, 3, {"prompt"}),
-            "speech": (7, 5, {"text", "style", "voice"}),
+            "image": (13, {"prompt", "aspect_ratio", "image_size", "max_long_edge"}),
+            "music": (5, {"prompt"}),
+            "speech": (7, {"text", "style", "voice"}),
         }
         ids = set()
-        for kind, (count, ready, fields) in cases.items():
+        for kind, (count, fields) in cases.items():
             with self.subTest(kind=kind), TemporaryDirectory() as directory:
                 root = Path(directory)
                 items = common.load_definitions(common.definition_path(kind), kind, root)
                 self.assertEqual(len(items), count)
-                self.assertEqual(sum(item["status"] == "ready" for item in items), ready)
+                self.assertTrue(all(item["status"] == "ready" for item in items))
                 for item in items:
                     self.assertNotIn(item["id"], ids)
                     ids.add(item["id"])
@@ -63,6 +63,40 @@ class DefinitionsTest(unittest.TestCase):
                     self.assertTrue(any(allowed in Path(item["output"]).parents
                                         for allowed in common.DIRECTORIES[kind]))
                     self.assertIn(root, common.output_path(root, kind, item["output"]).parents)
+
+    def test_decisions_validation(self):
+        decision = {"date": "2026-12-10", "by": "本人", "text": "世界観を決定"}
+        document = {"defaults": {}, "items": []}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "definitions.json"
+            path.write_text(common.json_text(document), encoding="utf-8")
+            self.assertEqual(common.load_definition_document(path, "image"), ([], []))
+            document["decisions"] = [decision]
+            path.write_text(common.json_text(document), encoding="utf-8")
+            self.assertEqual(common.load_definition_document(path, "image"), ([decision], []))
+            bad_decisions = (
+                None, {}, [None], [{"date": "2026-12-10", "by": "本人"}],
+                [{**decision, "extra": "余分な項目"}], [{**decision, "by": 1}],
+                [{**decision, "text": " "}], [{**decision, "date": 20261210}],
+                [{**decision, "date": "20261210"}], [{**decision, "date": "2026-02-30"}],
+            )
+            for value in bad_decisions:
+                with self.subTest(value=value):
+                    document["decisions"] = value
+                    path.write_text(common.json_text(document), encoding="utf-8")
+                    with self.assertRaisesRegex(common.ToolError, "decisions"):
+                        common.load_definitions(path, "image")
+
+    def test_invalid_adoption(self):
+        document = common.read_json(common.definition_path("image"))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "definitions.json"
+            for value in ("pending", "", None, False, [], {}):
+                with self.subTest(value=value):
+                    document["items"][0]["adoption"] = value
+                    path.write_text(common.json_text(document), encoding="utf-8")
+                    with self.assertRaisesRegex(common.ToolError, "adoption"):
+                        common.load_definitions(path, "image")
 
     def test_override_suffix_and_duplicate(self):
         defaults = {
@@ -260,17 +294,25 @@ class CliTest(unittest.TestCase):
     def test_budget_blocks_request(self):
         status, stdout, log = self.cli("--all", "--max-cost", "0.47")
         self.assertEqual(status, 3)
-        self.assertIn("対象 8 件、見積もり合計 $0.48", stdout)
+        self.assertIn("対象 13 件、見積もり合計 $0.78", stdout)
         self.assertEqual(log, [])
         self.attempts.assert_not_called()
 
     def test_selection_and_keyless_modes(self):
         self.key = None
         self.assertEqual(self.cli("--all")[:2], (2, "GEMINI_API_KEY が未設定\n"))
-        self.assertIn("pending", self.cli("--list")[1])
-        self.assertIn("対象 1 件", self.cli("--group", "weapon", "--dry-run")[1])
-        self.assertIn("対象 3 件", self.cli("--group", "weapon", "--dry-run", "--include-pending")[1])
-        self.assertIn("対象 1 件", self.cli("--only", "weapon_03_sidearm_sheet", "--dry-run")[1])
+        document = common.read_json(common.definition_path("image"))
+        for item in document["items"]:
+            if item["id"] in {"weapon_02_marksman_sheet", "weapon_03_sidearm_sheet"}:
+                item["status"] = "pending"
+        path = self.root / "definitions.json"
+        path.write_text(common.json_text(document), encoding="utf-8")
+        definitions = ("--definitions", str(path))
+        self.assertIn("pending", self.cli(*definitions, "--list")[1])
+        self.assertIn("対象 1 件", self.cli(*definitions, "--group", "weapon", "--dry-run")[1])
+        self.assertIn("対象 3 件", self.cli(*definitions, "--group", "weapon", "--dry-run", "--include-pending")[1])
+        self.assertIn("対象 1 件", self.cli(*definitions, "--only", "weapon_03_sidearm_sheet", "--dry-run")[1])
+        self.assertIn("対象 3 件", self.cli("--group", "key_visual", "--dry-run")[1])
         self.assertEqual(self.cli("--only", "unknown", "--dry-run")[0], 2)
         self.assertEqual(self.cli()[0], 2)
         self.assertFalse(self.log.exists())

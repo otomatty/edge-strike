@@ -1,4 +1,7 @@
 {
+  "decisions": [
+    {"date": "2026-12-10", "by": "本人", "text": "世界観は A案(潮汐港湾都市)に決定。数分の曲のモデルは lyria-3.5 を使う。"}
+  ],
   "defaults": {
     "model": "lyria-3-clip-preview",
     "cost_usd_per_call": 0.04,
@@ -32,22 +35,20 @@
     {
       "id": "match_theme_a",
       "group": "match",
-      "status": "pending",
       "model": "lyria-3.5",
       "cost_usd_per_call": 0.08,
-      "title": "試合中の曲 A(数分。世界観が決まってから)",
+      "title": "試合中の曲 A(約 2 分、世界観 A)",
       "output": "assets/audio/music/match_theme_a.mp3",
-      "note": "世界観の方向が決まってから、楽器と雰囲気を合わせて生成する",
-      "prompt": "A two-minute in-match background track for a near-future tactical shooter game. Driving but not distracting, 124 BPM, D minor. Tight electronic drums with a dry snare, a gritty sequenced synth bass, rhythmic muted guitar-like plucks, and metallic percussion accents; sparse melody so that gunfire and footsteps remain audible. [Intro] 8 bars of bass and percussion only. [Main] full groove. [Breakdown] drums drop out, tense pads. [Main] return with an added counter-line. [Outro] short tail that can loop back to the intro."
+      "note": "世界観 A(潮汐港湾都市)。メニュー曲と同じ D マイナー、船体を叩くような金属の打楽器を共通の音色にする",
+      "prompt": "A two-minute in-match background track for a near-future tactical shooter game set in a vast tidal container port at dawn. Driving but not distracting, 124 BPM, D minor. Tight dry electronic drums; a gritty sequenced analog synth bass; metallic percussion that sounds like wrenches and chains striking a steel ship hull; short low brass swells like a distant foghorn; a watery, slightly detuned pad; and a simple four-note minor motif on a muted electric piano that appears sparingly. Keep the melody sparse and the mid-range uncluttered so that gunfire and footsteps remain audible. [Intro] 8 bars of bass and hull percussion only. [Main] full groove. [Breakdown] drums drop out, foghorn swells and pad, tension. [Main] the groove returns with an added counter-line. [Outro] a short tail that can loop back to the intro."
     },
     {
       "id": "match_theme_final_minute",
       "group": "match",
-      "status": "pending",
-      "title": "残り 1 分の曲(30 秒のループ。世界観が決まってから)",
+      "title": "残り 1 分の曲(30 秒のループ、世界観 A)",
       "output": "assets/audio/music/match_theme_final_minute.mp3",
-      "note": "世界観の方向が決まってから生成する",
-      "prompt": "A 30-second loopable high-tension track for the final minute of a match in a near-future tactical shooter game. 140 BPM, D minor. Urgent ticking hi-hats, a pounding four-on-the-floor kick, a rising sequenced synth arpeggio, staccato low string stabs. Constant high energy from the first beat with no intro and no ending, so it can loop cleanly."
+      "note": "世界観 A。試合中の曲 A と同じ音色で、速く切迫した版",
+      "prompt": "A 30-second loopable high-tension track for the final minute of a match in a near-future tactical shooter game set in a vast tidal container port. 140 BPM, D minor. Urgent ticking hi-hats, a pounding four-on-the-floor kick, a rising sequenced analog synth arpeggio, fast metallic percussion like chains and wrenches striking a steel ship hull, and short alarm-like low brass stabs. Constant high energy from the first beat with no intro and no ending, so it can loop cleanly."
     }
   ]
 }

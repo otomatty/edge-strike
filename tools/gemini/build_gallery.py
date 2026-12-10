@@ -6,9 +6,10 @@ import re
 from urllib.parse import quote
 
 from common import (JapaneseParser, ROOT, ToolError, definition_path, full_prompt,
-                    load_definitions, meta_path, output_path, read_json)
+                    load_definition_document, meta_path, output_path, read_json)
 
 NOTICE = "このファイルは `tools/gemini/build_gallery.py` が生成する。手で編集しない"
+ADOPTION_LABELS = {"adopted": "【採用】", "rejected": "【不採用の案】"}
 
 
 def code_block(value):
@@ -16,8 +17,8 @@ def code_block(value):
     return f"{fence}\n{value}\n{fence}"
 
 
-def entries(root, kind):
-    for item in load_definitions(definition_path(kind), kind, root):
+def entries(root, kind, items):
+    for item in items:
         output = output_path(root, kind, item["output"])
         exists = output.is_file()
         metadata = {}
@@ -39,6 +40,17 @@ def not_generated(item):
     return f"未生成(status: {item['status']})"
 
 
+def display_title(item):
+    return ADOPTION_LABELS.get(item.get("adoption"), "") + item["title"]
+
+
+def decision_section(decisions):
+    if not decisions:
+        return []
+    lines = [f"- {entry['date']}({escape(entry['by'])}): {escape(entry['text'])}" for entry in decisions]
+    return ["## 決定事項", "\n".join(lines)]
+
+
 def display_prompt(item, metadata, kind):
     if kind == "speech":
         sent = metadata.get("prompt")
@@ -50,12 +62,13 @@ def display_prompt(item, metadata, kind):
 
 
 def image_gallery(root, gallery):
+    decisions, items = load_definition_document(definition_path("image"), "image", root)
     sections = {}
-    for item, output, exists, metadata in entries(root, "image"):
+    for item, output, exists, metadata in entries(root, "image", items):
         section = sections.setdefault(item["group"], [])
         image = f"![{item['id']}]({link_path(output, gallery)})" if exists else not_generated(item)
         section.extend([
-            f"### {item['title']} (`{item['id']}`)", image,
+            f"### {display_title(item)} (`{item['id']}`)", image,
             f"モデル ID: {metadata.get('model', item['model'])}",
             f"生成日時: {metadata.get('generated_at') or '—'}",
             display_prompt(item, metadata, "image"),
@@ -63,7 +76,7 @@ def image_gallery(root, gallery):
         if item.get("note"):
             section.append(escape(item["note"]))
         section.append("- [ ] 既存作品に似ていないことを確認した")
-    parts = [NOTICE, "# 画像素材"]
+    parts = [NOTICE, "# 画像素材", *decision_section(decisions)]
     for group, section in sections.items():
         parts.extend([f"## {group}", *section])
     return "\n\n".join(parts) + "\n"
@@ -78,17 +91,23 @@ def audio_gallery(root, gallery):
         "| ID | タイトル | ファイル | モデル | 長さ | 生成日時 |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
+    decisions = []
     prompts = ["## プロンプトと読み上げ文"]
     for kind in ("music", "speech"):
-        for item, output, exists, metadata in entries(root, kind):
+        kind_decisions, items = load_definition_document(definition_path(kind), kind, root)
+        decisions.extend(kind_decisions)
+        for item, output, exists, metadata in entries(root, kind, items):
             file = f"[{output.name}]({link_path(output, gallery)})" if exists else not_generated(item)
             seconds = metadata.get("duration_seconds")
             duration = f"{seconds:.2f} 秒" if isinstance(seconds, (int, float)) else "—"
-            cells = (f"`{item['id']}`", item["title"], file, metadata.get("model", item["model"]),
+            title = display_title(item)
+            cells = (f"`{item['id']}`", title, file, metadata.get("model", item["model"]),
                      duration, metadata.get("generated_at") or "—")
             table.append("| " + " | ".join(map(table_cell, cells)) + " |")
-            prompts.extend([f"### {item['title']} (`{item['id']}`)", display_prompt(item, metadata, kind)])
-    return "\n\n".join([NOTICE, "# 音声素材", "\n".join(table), *prompts]) + "\n"
+            prompts.extend([f"### {title} (`{item['id']}`)", display_prompt(item, metadata, kind)])
+            if item.get("note"):
+                prompts.append(escape(item["note"]))
+    return "\n\n".join([NOTICE, "# 音声素材", *decision_section(decisions), "\n".join(table), *prompts]) + "\n"
 
 
 def main(argv=None, *, root=ROOT):

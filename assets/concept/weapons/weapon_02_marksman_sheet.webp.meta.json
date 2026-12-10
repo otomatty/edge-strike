@@ -1,0 +1,49 @@
+{
+  "id": "weapon_02_marksman_sheet",
+  "title": "武器 2: 長距離マークスマンライフル(側面・正面・背面の設定画)",
+  "model": "gemini-nano-banana-3",
+  "response_model": "gemini-nano-banana-3",
+  "prompt": "Orthographic concept design sheet of one original fictional near-future long-range marksman rifle for a video game, showing exactly three views of the same weapon arranged left to right at the same scale with even spacing: left side view, front view (looking into the muzzle), rear view (looking from the stock). The design must not resemble any real-world firearm family; invent the layout from scratch. It belongs to the same fictional manufacturer as a harbor-security carbine and shares its design language: a one-piece angular unibody shell in which the grip, the trigger area and the stock form a single continuous frame with a large trapezoid thumbhole cut-out and a flat slanted butt plate; a thick slab-sided upper housing in matte sand color on a dark graphite lower frame, split by a sharp diagonal seam with a single teal accent line; a row of three diagonal cooling fins on the side of the upper housing. What makes this one a marksman rifle: a very long barrel fully enclosed in a slender hexagonal shroud with long narrow vent slits and a flat-faced muzzle block; a long, low, wedge-shaped periscope-like optic housing integrated into the top of the shell with a hooded front lens; two flat blade-shaped bipod legs folded forward flush under the shroud; a short, straight, wide translucent smoke-grey cassette magazine inserted at a forward-leaning angle ahead of the trigger; rubber sealing gaskets and drain holes for a salt-water environment. Clean readable silhouette, plausible mechanical detail, no ornament. Flat neutral light grey background, even studio lighting, no perspective distortion, no hands, no people, sharp detailed rendering suitable as a 3D modeling reference.\n\nOriginal design only. Do not imitate any existing video game, film, or brand. No text, no letters, no numbers, no logos, no watermarks, no UI elements, no real-world insignia or flags.",
+  "request": {
+    "model": "gemini-nano-banana-3",
+    "response_format": {
+      "type": "image",
+      "mime_type": "image/png",
+      "aspect_ratio": "16:9",
+      "image_size": "2K"
+    }
+  },
+  "generated_at": "2026-12-10T09:17:53.847024+00:00",
+  "interaction_id": "v1_ChdIRzRhYThhOUZKRzNzT0lQbjRpZDZBWRIXSEc0YWE4YTlGSkczc09JUG40aWQ2QVk",
+  "usage": {
+    "total_tokens": 5960,
+    "total_input_tokens": 391,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 391
+      }
+    ],
+    "total_cached_tokens": 0,
+    "total_output_tokens": 1680,
+    "output_tokens_by_modality": [
+      {
+        "modality": "image",
+        "tokens": 1680
+      }
+    ],
+    "total_tool_use_tokens": 0,
+    "total_thought_tokens": 3889,
+    "initial_input_tokens": 391
+  },
+  "attempts": 1,
+  "estimated_cost_usd": 0.06,
+  "output": {
+    "path": "assets/concept/weapons/weapon_02_marksman_sheet.webp",
+    "bytes": 59108,
+    "sha256": "04759346b110c9d2863f803f64ad7e2d827e06980f58c91fafeccdb7787ed663"
+  },
+  "width": 2048,
+  "height": 1152,
+  "mime_type": "image/png"
+}

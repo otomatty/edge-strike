@@ -15,3 +15,12 @@
 {"time": "2026-12-10T08:52:15.425849+00:00", "kind": "image", "id": "tex_floor_industrial", "model": "gemini-nano-banana-3", "attempt": 1, "result": "ok", "estimated_cost_usd": 0.06, "error": null}
 {"time": "2026-12-10T08:52:30.824374+00:00", "kind": "image", "id": "tex_painted_metal", "model": "gemini-nano-banana-3", "attempt": 1, "result": "ok", "estimated_cost_usd": 0.06, "error": null}
 {"time": "2026-12-10T08:54:34.546018+00:00", "kind": "image", "id": "weapon_01_carbine_sheet", "model": "gemini-nano-banana-3", "attempt": 1, "result": "ok", "estimated_cost_usd": 0.06, "error": null}
+{"time": "2026-12-10T09:17:12.587825+00:00", "kind": "speech", "id": "ann_round_won", "model": "gemini-3.8-flash-tts", "attempt": 1, "result": "ok", "estimated_cost_usd": 0.005, "error": null}
+{"time": "2026-12-10T09:17:15.917935+00:00", "kind": "speech", "id": "ann_overtime", "model": "gemini-3.8-flash-tts", "attempt": 1, "result": "ok", "estimated_cost_usd": 0.005, "error": null}
+{"time": "2026-12-10T09:17:36.923819+00:00", "kind": "music", "id": "match_theme_a", "model": "lyria-3.5", "attempt": 1, "result": "ok", "estimated_cost_usd": 0.08, "error": null}
+{"time": "2026-12-10T09:17:46.393325+00:00", "kind": "music", "id": "match_theme_final_minute", "model": "lyria-3-clip-preview", "attempt": 1, "result": "ok", "estimated_cost_usd": 0.04, "error": null}
+{"time": "2026-12-10T09:17:53.463069+00:00", "kind": "image", "id": "weapon_02_marksman_sheet", "model": "gemini-nano-banana-3", "attempt": 1, "result": "ok", "estimated_cost_usd": 0.06, "error": null}
+{"time": "2026-12-10T09:18:11.991200+00:00", "kind": "image", "id": "weapon_03_sidearm_sheet", "model": "gemini-nano-banana-3", "attempt": 1, "result": "ok", "estimated_cost_usd": 0.06, "error": null}
+{"time": "2026-12-10T09:18:48.716938+00:00", "kind": "image", "id": "character_02_heavy_sheet", "model": "gemini-nano-banana-3", "attempt": 1, "result": "ok", "estimated_cost_usd": 0.06, "error": null}
+{"time": "2026-12-10T09:19:25.140226+00:00", "kind": "image", "id": "map_01_overview", "model": "gemini-nano-banana-3", "attempt": 1, "result": "ok", "estimated_cost_usd": 0.06, "error": null}
+{"time": "2026-12-10T09:20:02.444196+00:00", "kind": "image", "id": "map_01_views", "model": "gemini-nano-banana-3", "attempt": 1, "result": "ok", "estimated_cost_usd": 0.06, "error": null}

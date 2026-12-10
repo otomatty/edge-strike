@@ -4,7 +4,7 @@ import argparse
 import base64
 import binascii
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import http.client
@@ -130,6 +130,8 @@ def validate_item(item, kind, root):
         raise ToolError("id には英小文字・数字・アンダースコアを指定してください")
     if item["status"] not in {"ready", "pending"}:
         raise ToolError("status には ready または pending を指定してください")
+    if "adoption" in item and item["adoption"] not in ("adopted", "rejected"):
+        raise ToolError("adoption には adopted または rejected を指定してください")
     for field in ("prompt_suffix", "note"):
         if field in item and not isinstance(item[field], str):
             raise ToolError(f"{field} には文字列を指定してください")
@@ -151,7 +153,22 @@ def validate_item(item, kind, root):
             raise ToolError("trim の duration は正数、fade_out は duration 以下にしてください")
 
 
-def load_definitions(path, kind, root=ROOT):
+def validate_decisions(decisions):
+    if not isinstance(decisions, list):
+        raise ToolError("decisions には配列を指定してください")
+    for index, decision in enumerate(decisions, 1):
+        if (not isinstance(decision, dict) or decision.keys() != {"date", "by", "text"}
+                or any(not isinstance(value, str) or not value.strip() for value in decision.values())):
+            raise ToolError(f"decisions の {index} 件目には date、by、text を文字列で指定してください")
+        try:
+            if date.fromisoformat(decision["date"]).isoformat() == decision["date"]:
+                continue
+        except ValueError:
+            pass
+        raise ToolError(f"decisions の {index} 件目の date には YYYY-MM-DD 形式の有効な日付を指定してください")
+
+
+def load_definition_document(path, kind, root=ROOT):
     try:
         document = read_json(path)
     except (OSError, ValueError):
@@ -159,6 +176,8 @@ def load_definitions(path, kind, root=ROOT):
     if (not isinstance(document, dict) or not isinstance(document.get("defaults"), dict)
             or not isinstance(document.get("items"), list)):
         raise ToolError("定義ファイルに defaults オブジェクトと items 配列が必要です")
+    decisions = document.get("decisions", [])
+    validate_decisions(decisions)
     result = []
     ids = set()
     for index, overrides in enumerate(document["items"], 1):
@@ -173,7 +192,12 @@ def load_definitions(path, kind, root=ROOT):
             raise ToolError(f"id が重複しています: {item['id']}")
         ids.add(item["id"])
         result.append(item)
-    return result
+    return decisions, result
+
+
+def load_definitions(path, kind, root=ROOT):
+    _, items = load_definition_document(path, kind, root)
+    return items
 
 
 def full_prompt(item):

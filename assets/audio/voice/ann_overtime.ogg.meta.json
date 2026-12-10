@@ -1,0 +1,70 @@
+{
+  "id": "ann_overtime",
+  "title": "延長戦(予備)",
+  "model": "gemini-3.8-flash-tts",
+  "response_model": "gemini-3.8-flash-tts",
+  "prompt": {
+    "text": "決着はまだだ。延長戦に入る。",
+    "style": "calm, firm military operations announcer over a clean public-address system; clear, measured Japanese; no emotion in the voice except quiet authority",
+    "voice": "Kore"
+  },
+  "request": {
+    "model": "gemini-3.8-flash-tts",
+    "response_format": {
+      "type": "audio"
+    },
+    "generation_config": {
+      "speech_config": [
+        {
+          "voice": "Kore"
+        }
+      ]
+    }
+  },
+  "generated_at": "2026-12-10T09:17:16.105009+00:00",
+  "interaction_id": "v1_ChdHVzRhYV9PR0FmV3VfdU1QNXJHMy1BcxIXR1c0YWFfT0dBZld1X3VNUDVyRzMtQXM",
+  "usage": {
+    "total_tokens": 84,
+    "total_input_tokens": 11,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 11
+      }
+    ],
+    "total_cached_tokens": 0,
+    "total_output_tokens": 73,
+    "output_tokens_by_modality": [
+      {
+        "modality": "audio",
+        "tokens": 73
+      }
+    ],
+    "total_tool_use_tokens": 0,
+    "total_thought_tokens": 0,
+    "initial_input_tokens": 11
+  },
+  "attempts": 1,
+  "estimated_cost_usd": 0.005,
+  "output": {
+    "path": "assets/audio/voice/ann_overtime.ogg",
+    "bytes": 26244,
+    "sha256": "0625170fede7363a28732acf159e71a38b23bf3526bd82780dfad3539a8fa242"
+  },
+  "duration_seconds": 2.92,
+  "sample_rate": 24000,
+  "channels": 1,
+  "max_volume_dbfs": -1.1,
+  "silent_suspected": false,
+  "source_wav": {
+    "duration_seconds": 2.92,
+    "sample_rate": 24000,
+    "channels": 1,
+    "peak_amplitude": 28672,
+    "rms": 5990.062587730027,
+    "max_volume_dbfs": -1.159838939553735
+  },
+  "text": "決着はまだだ。延長戦に入る。",
+  "style": "calm, firm military operations announcer over a clean public-address system; clear, measured Japanese; no emotion in the voice except quiet authority",
+  "voice": "Kore"
+}

@@ -2,9 +2,13 @@
 
 # 画像素材
 
+## 決定事項
+
+- 2026-12-10(本人): 世界観は A案(潮汐港湾都市)に決定。B案・C案は不採用の案として残す。
+
 ## key_visual
 
-### 世界観 A案: 潮汐港湾都市(満ち引きで半分沈む近未来の港) (`kv_a_tidal_port`)
+### 【採用】世界観 A案: 潮汐港湾都市(満ち引きで半分沈む近未来の港) (`kv_a_tidal_port`)
 
 ![kv_a_tidal_port](key_visual/kv_a_tidal_port.webp)
 
@@ -20,7 +24,7 @@ Original design only. Do not imitate any existing video game, film, or brand. No
 
 - [ ] 既存作品に似ていないことを確認した
 
-### 世界観 B案: 雲海の上の送電・風力拠点(高地の寒冷な施設) (`kv_b_highland_relay`)
+### 【不採用の案】世界観 B案: 雲海の上の送電・風力拠点(高地の寒冷な施設) (`kv_b_highland_relay`)
 
 ![kv_b_highland_relay](key_visual/kv_b_highland_relay.webp)
 
@@ -36,7 +40,7 @@ Original design only. Do not imitate any existing video game, film, or brand. No
 
 - [ ] 既存作品に似ていないことを確認した
 
-### 世界観 C案: 干上がった運河の太陽炉の街(砂に埋もれる工業都市) (`kv_c_dry_canal_foundry`)
+### 【不採用の案】世界観 C案: 干上がった運河の太陽炉の街(砂に埋もれる工業都市) (`kv_c_dry_canal_foundry`)
 
 ![kv_c_dry_canal_foundry](key_visual/kv_c_dry_canal_foundry.webp)
 
@@ -72,39 +76,39 @@ Original design only. Do not imitate any existing video game, film, or brand. No
 
 - [ ] 既存作品に似ていないことを確認した
 
-### 武器 2: 長距離マークスマンライフル(設定画) (`weapon_02_marksman_sheet`)
+### 武器 2: 長距離マークスマンライフル(側面・正面・背面の設定画) (`weapon_02_marksman_sheet`)
 
-未生成(status: pending)
+![weapon_02_marksman_sheet](weapons/weapon_02_marksman_sheet.webp)
 
 モデル ID: gemini-nano-banana-3
 
-生成日時: —
+生成日時: 2026-12-10T09:17:53.847024+00:00
 
 ```
-Orthographic concept design sheet of one original fictional near-future marksman rifle for a video game, showing exactly three views of the same weapon arranged left to right with even spacing: left side view, front view (looking into the muzzle), rear view (looking from the stock). Design: long slender rifle with a free-floating fluted barrel inside an open triangular truss handguard, a folding bipod, an adjustable skeleton stock with a cheek riser, a large rectangular optic with a sunshade hood, a short straight magazine, two-tone body in dark graphite and matte sand color with the same row of three diagonal cooling fins on the receiver side as the carbine of the same fictional manufacturer. Flat neutral light grey background, even studio lighting, no perspective distortion, no hands, no people, sharp detailed rendering suitable as a 3D modeling reference.
+Orthographic concept design sheet of one original fictional near-future long-range marksman rifle for a video game, showing exactly three views of the same weapon arranged left to right at the same scale with even spacing: left side view, front view (looking into the muzzle), rear view (looking from the stock). The design must not resemble any real-world firearm family; invent the layout from scratch. It belongs to the same fictional manufacturer as a harbor-security carbine and shares its design language: a one-piece angular unibody shell in which the grip, the trigger area and the stock form a single continuous frame with a large trapezoid thumbhole cut-out and a flat slanted butt plate; a thick slab-sided upper housing in matte sand color on a dark graphite lower frame, split by a sharp diagonal seam with a single teal accent line; a row of three diagonal cooling fins on the side of the upper housing. What makes this one a marksman rifle: a very long barrel fully enclosed in a slender hexagonal shroud with long narrow vent slits and a flat-faced muzzle block; a long, low, wedge-shaped periscope-like optic housing integrated into the top of the shell with a hooded front lens; two flat blade-shaped bipod legs folded forward flush under the shroud; a short, straight, wide translucent smoke-grey cassette magazine inserted at a forward-leaning angle ahead of the trigger; rubber sealing gaskets and drain holes for a salt-water environment. Clean readable silhouette, plausible mechanical detail, no ornament. Flat neutral light grey background, even studio lighting, no perspective distortion, no hands, no people, sharp detailed rendering suitable as a 3D modeling reference.
 
 Original design only. Do not imitate any existing video game, film, or brand. No text, no letters, no numbers, no logos, no watermarks, no UI elements, no real-world insignia or flags.
 ```
 
-世界観の方向が決まってから生成する
+世界観 A に合わせ、武器 1 と同じ架空の製造元の意匠(一体型の外殻、斜めの継ぎ目、六角形のバレルカバー、3 本の斜めフィン)で作る
 
 - [ ] 既存作品に似ていないことを確認した
 
-### 武器 3: サイドアーム(設定画) (`weapon_03_sidearm_sheet`)
+### 武器 3: サイドアーム(側面・正面・背面の設定画) (`weapon_03_sidearm_sheet`)
 
-未生成(status: pending)
+![weapon_03_sidearm_sheet](weapons/weapon_03_sidearm_sheet.webp)
 
 モデル ID: gemini-nano-banana-3
 
-生成日時: —
+生成日時: 2026-12-10T09:18:12.328480+00:00
 
 ```
-Orthographic concept design sheet of one original fictional near-future compact sidearm pistol for a video game, showing exactly three views of the same weapon arranged left to right with even spacing: left side view, front view (looking into the muzzle), rear view (looking from the grip). Design: blocky compact pistol with a squared slide with slanted front serrations, an integrated under-barrel light housing, a wraparound textured grip with an extended magazine base plate, a large trigger guard for gloved hands, two-tone body in dark graphite and matte sand color, three small diagonal cooling slots near the muzzle. Flat neutral light grey background, even studio lighting, no perspective distortion, no hands, no people, sharp detailed rendering suitable as a 3D modeling reference.
+Orthographic concept design sheet of one original fictional near-future compact sidearm for a video game, showing exactly three views of the same weapon arranged left to right at the same scale with even spacing: left side view, front view (looking into the muzzle), rear view (looking from the grip). The design must not resemble any real-world pistol family; invent the layout from scratch. It belongs to the same fictional manufacturer as a harbor-security carbine and shares its design language. Design: a small one-piece angular unibody shell in which the grip and an oversized trigger guard for gloved hands form one continuous closed loop frame; a thick slab-sided upper housing in matte sand color on a dark graphite lower frame, split by a sharp diagonal seam with a single teal accent line; no separate sliding top part, the upper housing is a fixed sealed block; a short hexagonal muzzle block with a flat face and two narrow vent slits; a low wedge-shaped sight ridge integrated into the top; three small diagonal cooling slots on the side of the upper housing; a translucent smoke-grey cassette magazine whose base protrudes slightly from the bottom of the grip; a lanyard ring at the heel of the grip and rubber sealing gaskets for a salt-water environment. Clean readable silhouette, plausible mechanical detail, no ornament. Flat neutral light grey background, even studio lighting, no perspective distortion, no hands, no people, sharp detailed rendering suitable as a 3D modeling reference.
 
 Original design only. Do not imitate any existing video game, film, or brand. No text, no letters, no numbers, no logos, no watermarks, no UI elements, no real-world insignia or flags.
 ```
 
-世界観の方向が決まってから生成する
+世界観 A に合わせ、武器 1 と同じ架空の製造元の意匠で作る
 
 - [ ] 既存作品に似ていないことを確認した
 
@@ -126,21 +130,21 @@ Original design only. Do not imitate any existing video game, film, or brand. No
 
 - [ ] 既存作品に似ていないことを確認した
 
-### キャラクター 2: 重装オペレーター(設定画) (`character_02_heavy_sheet`)
+### キャラクター 2: 重装のサルベージ隊員(正面・側面・背面の設定画) (`character_02_heavy_sheet`)
 
-未生成(status: pending)
+![character_02_heavy_sheet](characters/character_02_heavy_sheet.webp)
 
 モデル ID: gemini-nano-banana-3
 
-生成日時: —
+生成日時: 2026-12-10T09:18:49.193618+00:00
 
 ```
-Character turnaround concept design sheet of one original fictional near-future heavy tactical operator for a video game, showing exactly three full-body views of the same character arranged left to right at the same scale: front view, left side view, back view. Neutral standing A-pose, arms slightly away from the body, empty hands, no weapon. Design: broad-shouldered adult, fully covered. An angular faceted helmet with two small round amber lenses and a raised neck guard; thick layered shoulder plates; a bulky armored vest with a large front plate and side ammunition drums; padded gauntlets; wide armored thigh plates over baggy fatigues; heavy boots with shin guards; a large square backpack with two short exhaust stacks. Colors: rust brown, charcoal, and a single signal-yellow accent stripe on the left arm and helmet. Flat neutral light grey background, even studio lighting, orthographic feel, sharp detailed rendering suitable as a 3D modeling reference.
+Character turnaround concept design sheet of one original fictional near-future heavy salvage-crew fighter for a video game set in a tidal container megaport, showing exactly three full-body views of the same character arranged left to right at the same scale: front view, left side view, back view. Neutral standing A-pose, arms slightly away from the body, empty hands, no weapon. The outfit must not look like standard modern military gear; it is improvised from dock-work and marine salvage equipment. Design: broad-shouldered adult, fully covered. An angular faceted helmet inspired by a welded salvage diving helmet, with two small round amber lenses set at different heights and a bolted neck ring; a thick inflatable buoyancy collar in faded signal yellow wrapped around the shoulders and upper chest like a yoke; a heavy chest and belly apron made of cut shipping-container steel with visible corrugation ribs, hung from wide webbing straps; forearm guards made from sections of rubber dock fender; baggy oilskin trousers tucked into thigh-high sealed wader boots with thick ribbed soles; a coiled mooring rope and a large steel mooring hook hanging at the right hip; a square sealed backpack with two short snorkel-like intake stacks and a small tide-gauge dial on its side. Colors: rust brown, charcoal, faded signal yellow, with barnacle-scraped and salt-stained surfaces. Flat neutral light grey background, even studio lighting, orthographic feel, sharp detailed rendering suitable as a 3D modeling reference.
 
 Original design only. Do not imitate any existing video game, film, or brand. No text, no letters, no numbers, no logos, no watermarks, no UI elements, no real-world insignia or flags.
 ```
 
-世界観の方向が決まってから生成する。キャラクター 1 と敵味方の区別がつくシルエットにする
+世界観 A の対立勢力。キャラクター 1(青緑の差し色、ケープ、横一文字のバイザー)と区別がつく、大柄で黄色い浮力カラーのシルエットにする
 
 - [ ] 既存作品に似ていないことを確認した
 
@@ -196,38 +200,38 @@ Original design only. Do not imitate any existing video game, film, or brand. No
 
 ## map
 
-### マップ 1: 俯瞰の設定画(世界観が決まってから文面を差し替える) (`map_01_overview`)
+### マップ 1: 干潮の荷揚げ場(俯瞰の設定画) (`map_01_overview`)
 
-未生成(status: pending)
+![map_01_overview](maps/map_01_overview.webp)
 
 モデル ID: gemini-nano-banana-3
 
-生成日時: —
+生成日時: 2026-12-10T09:19:26.132539+00:00
 
 ```
-Isometric overview concept art of an original small symmetrical arena for a 4-versus-4 tactical shooter, set in <SETTING>. Show the whole playable area from a high three-quarter angle: two team starting areas at opposite ends, three routes between them (a wide open central yard with scattered cover, a raised walkway route on one side, and a narrow covered service passage on the other), two connecting crossovers, clear height variation, and readable landmarks at each end. Clean, readable layout, soft daylight, painterly realism.
+Isometric overview concept art of an original small symmetrical arena for a 4-versus-4 tactical shooter, set in a drained loading basin inside a vast tidal container megaport at low tide. Show the whole playable area from a high three-quarter angle. Two team starting areas at opposite ends: at one end a squat harbor control building on a concrete quay, at the other end a yard of stacked shipping containers. Three routes between them: in the center, the wide open drained basin floor of wet concrete and mud, lower than everything else, with a stranded rusty cargo barge lying at an angle, scattered containers and barnacle-covered pylons as cover; along one side, a raised steel gantry-crane walkway high above the basin with stairs at both ends; along the other side, a narrow covered service passage running under the quay behind a row of thick concrete pillars. Two crossovers connect the routes: a ramp down from the quay into the basin, and a footbridge over the basin near the middle. Clear height variation between basin floor, quay level and crane walkway. Readable landmarks: a tall tide-gauge tower with horizontal stripes at the control-building end, a large yellow gantry crane at the container-yard end. Palette: teal and sea-green shadows, rust orange and faded signal yellow accents, pale morning light, light sea mist. Clean, readable layout, painterly realism, no people.
 
 Original design only. Do not imitate any existing video game, film, or brand. No text, no letters, no numbers, no logos, no watermarks, no UI elements, no real-world insignia or flags.
 ```
 
-選ばれた世界観に合わせて &lt;SETTING&gt; を書き換えてから生成する。構成は独自に設計し、既存のゲームのマップ構成を写さない
+世界観 A。構成は独自に設計したもの(中央の干上がった船溜まり、片側のクレーン通路、反対側の岸壁下の通路)。既存のゲームのマップ構成は参照していない
 
 - [ ] 既存作品に似ていないことを確認した
 
-### マップ 1: 目線の高さの設定画 3 方向(正面・側面・背面) (`map_01_views`)
+### マップ 1: 干潮の荷揚げ場(目線の高さ、3 方向) (`map_01_views`)
 
-未生成(status: pending)
+![map_01_views](maps/map_01_views.webp)
 
 モデル ID: gemini-nano-banana-3
 
-生成日時: —
+生成日時: 2026-12-10T09:20:03.184143+00:00
 
 ```
-Environment concept design sheet for an original small arena of a tactical shooter set in <SETTING>, showing exactly three eye-level views of the same central yard arranged left to right: looking from one team's starting area toward the center, looking across the yard from the side walkway, and looking back from the opposite starting area. Consistent architecture, materials and landmarks in all three views, soft daylight, painterly realism, no people.
+Environment concept design sheet for an original small arena of a tactical shooter, set in a drained loading basin inside a vast tidal container megaport at low tide, showing exactly three eye-level views of the same place arranged left to right as three equal panels: first, looking from the concrete quay beside a squat harbor control building down a ramp into the basin, toward a large yellow gantry crane and stacked containers at the far end; second, looking across the basin from a raised steel crane walkway on the side, with a stranded rusty cargo barge lying at an angle on the wet basin floor and a footbridge crossing the middle; third, looking back from the container yard at the far end toward the control building and a tall striped tide-gauge tower. Consistent architecture, materials and landmarks in all three panels: barnacle-covered concrete pylons, wet concrete and mud, a covered service passage behind thick pillars under the quay. Palette: teal and sea-green shadows, rust orange and faded signal yellow accents, pale morning light, light sea mist. Painterly realism, no people.
 
 Original design only. Do not imitate any existing video game, film, or brand. No text, no letters, no numbers, no logos, no watermarks, no UI elements, no real-world insignia or flags.
 ```
 
-map_01_overview を選んだ後に、同じ &lt;SETTING&gt; で生成する
+世界観 A。map_01_overview と同じ場所を、両端と側面から見た図
 
 - [ ] 既存作品に似ていないことを確認した

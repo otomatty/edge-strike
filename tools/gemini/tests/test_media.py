@@ -131,9 +131,46 @@ class GalleryTest(unittest.TestCase):
                 self.assertIn("記録モデル", markdown)
                 self.assertIn("実際に送った文面", markdown)
                 self.assertIn("2026-12-10T01:02:03+00:00", markdown)
-                self.assertIn("未生成(status: pending)", markdown)
+                self.assertIn("未生成(status: ready)", markdown)
             self.assertIn("](../textures/reference/tex_concrete_wall.webp)", images)
             self.assertIn("- [ ] 既存作品に似ていないことを確認した", images)
             self.assertIn("](music/menu_theme_draft.mp3)", sounds)
             self.assertIn("30.00 秒", sounds)
             self.assertIn("全隊、展開。交戦を開始せよ。", sounds)
+
+    def test_galleries_show_decisions_adoption_and_notes(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            images = build_gallery.image_gallery(root, root / "assets/concept/README.md")
+            self.assertTrue(images.startswith(
+                f"{build_gallery.NOTICE}\n\n# 画像素材\n\n## 決定事項\n\n"
+                "- 2026-12-10(本人): 世界観は A案(潮汐港湾都市)に決定。B案・C案は不採用の案として残す。\n"
+            ))
+            self.assertIn("### 【採用】世界観 A案", images)
+            self.assertIn("### 【不採用の案】世界観 B案", images)
+            self.assertIn("### 【不採用の案】世界観 C案", images)
+            self.assertIn("### マップ 1", images)
+            self.assertIn("干上がった船溜まり", images)
+
+            music = common.read_json(common.definition_path("music"))
+            speech = common.read_json(common.definition_path("speech"))
+            music["items"][0]["adoption"] = "adopted"
+            speech["items"][-1]["adoption"] = "rejected"
+            speech["decisions"] = [{"date": "2026-12-11", "by": "担当者", "text": "音声の決定"}]
+            paths = {}
+            for kind, document in (("music", music), ("speech", speech)):
+                path = root / f"{kind}.json"
+                path.write_text(common.json_text(document), encoding="utf-8")
+                paths[kind] = path
+            with patch.object(build_gallery, "definition_path", side_effect=paths.__getitem__):
+                sounds = build_gallery.audio_gallery(root, root / "assets/audio/README.md")
+            self.assertTrue(sounds.startswith(
+                f"{build_gallery.NOTICE}\n\n# 音声素材\n\n## 決定事項\n\n"
+                "- 2026-12-10(本人): 世界観は A案(潮汐港湾都市)に決定。数分の曲のモデルは lyria-3.5 を使う。\n"
+                "- 2026-12-11(担当者): 音声の決定\n\n| ID |"
+            ))
+            self.assertIn("| `menu_theme_draft` | 【採用】メニュー曲の試作", sounds)
+            self.assertIn("| `ann_overtime` | 【不採用の案】延長戦", sounds)
+            self.assertIn("### 【不採用の案】延長戦", sounds)
+            self.assertIn("船体を叩くような金属の打楽器", sounds)
+            self.assertIn("予備。ルール(ラウンド制・延長の有無)が決まるまでゲームには組み込まない", sounds)

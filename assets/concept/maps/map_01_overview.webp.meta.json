@@ -1,0 +1,49 @@
+{
+  "id": "map_01_overview",
+  "title": "マップ 1: 干潮の荷揚げ場(俯瞰の設定画)",
+  "model": "gemini-nano-banana-3",
+  "response_model": "gemini-nano-banana-3",
+  "prompt": "Isometric overview concept art of an original small symmetrical arena for a 4-versus-4 tactical shooter, set in a drained loading basin inside a vast tidal container megaport at low tide. Show the whole playable area from a high three-quarter angle. Two team starting areas at opposite ends: at one end a squat harbor control building on a concrete quay, at the other end a yard of stacked shipping containers. Three routes between them: in the center, the wide open drained basin floor of wet concrete and mud, lower than everything else, with a stranded rusty cargo barge lying at an angle, scattered containers and barnacle-covered pylons as cover; along one side, a raised steel gantry-crane walkway high above the basin with stairs at both ends; along the other side, a narrow covered service passage running under the quay behind a row of thick concrete pillars. Two crossovers connect the routes: a ramp down from the quay into the basin, and a footbridge over the basin near the middle. Clear height variation between basin floor, quay level and crane walkway. Readable landmarks: a tall tide-gauge tower with horizontal stripes at the control-building end, a large yellow gantry crane at the container-yard end. Palette: teal and sea-green shadows, rust orange and faded signal yellow accents, pale morning light, light sea mist. Clean, readable layout, painterly realism, no people.\n\nOriginal design only. Do not imitate any existing video game, film, or brand. No text, no letters, no numbers, no logos, no watermarks, no UI elements, no real-world insignia or flags.",
+  "request": {
+    "model": "gemini-nano-banana-3",
+    "response_format": {
+      "type": "image",
+      "mime_type": "image/png",
+      "aspect_ratio": "16:9",
+      "image_size": "2K"
+    }
+  },
+  "generated_at": "2026-12-10T09:19:26.132539+00:00",
+  "interaction_id": "v1_ChZlVzRhYTRmYUdZdkQtc0FQbzd5eUlBEhZlVzRhYTRmYUdZdkQtc0FQbzd5eUlB",
+  "usage": {
+    "total_tokens": 4726,
+    "total_input_tokens": 333,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 333
+      }
+    ],
+    "total_cached_tokens": 0,
+    "total_output_tokens": 1680,
+    "output_tokens_by_modality": [
+      {
+        "modality": "image",
+        "tokens": 1680
+      }
+    ],
+    "total_tool_use_tokens": 0,
+    "total_thought_tokens": 2713,
+    "initial_input_tokens": 333
+  },
+  "attempts": 1,
+  "estimated_cost_usd": 0.06,
+  "output": {
+    "path": "assets/concept/maps/map_01_overview.webp",
+    "bytes": 644798,
+    "sha256": "88523a3a2cb8477a8aac70f470a439833ee1aea3914f76ae160194dae31ebbe1"
+  },
+  "width": 2048,
+  "height": 1152,
+  "mime_type": "image/png"
+}

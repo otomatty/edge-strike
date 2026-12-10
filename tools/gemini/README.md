@@ -24,7 +24,7 @@ python3 tools/gemini/generate_speech.py --all --dry-run
 
 - `--list` は定義の ID、状態、出力の有無と単価を表示します。
 - `--only ID[,ID...]` は指定した素材を対象にします。`pending` も ID を指定すれば生成できます。
-- `--group GROUP` と `--all` は既定で `ready` の素材を対象にします。`--include-pending` で `pending` も含めます。マップ画像を生成する前に定義内の `<SETTING>` を置き換えてください。
+- `--group GROUP` と `--all` は既定で `ready` の素材を対象にします。`--include-pending` で `pending` も含めます。
 - 既存ファイルは省略します。作り直すには `--force` を指定してください。
 - `--dry-run` は実際に生成する対象と見積もりを表示します。`--max-cost USD`（既定 5.0）を超えた場合は呼び出し前に終了します。
 - `--max-attempts N` の範囲は 1～3 で、既定は 2 です。再試行前は順に 5 秒、15 秒待ちます。
@@ -41,6 +41,9 @@ python3 tools/gemini/generate_speech.py --all --dry-run
 ```sh
 python3 tools/gemini/build_gallery.py
 ```
+
+- 定義の最上位に任意の `decisions` 配列を置けます。`date`（`YYYY-MM-DD`）、`by`、`text` を持つ各決定を一覧の冒頭に表示します。
+- 各素材の任意項目 `adoption` に `adopted` または `rejected` を指定すると、一覧のタイトルに採否を表示します。生成対象の選択には影響しません。
 
 ## テスト
 
