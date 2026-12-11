@@ -1,0 +1,143 @@
+name: 試合サーバーのデプロイ
+
+'on':
+  pull_request:
+    paths:
+      - 'server-do/**'
+      - 'shared/**'
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/deploy.yml
+  push:
+    branches: [main]
+    paths:
+      - 'server-do/**'
+      - 'shared/**'
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/deploy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  WRANGLER_VERSION: "4.173.1"
+  WRANGLER_SEND_METRICS: "false"
+
+jobs:
+  dry-run:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: リポジトリを取得する
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Node.js を準備する
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Rust と WASM ターゲットを準備する
+        run: rustup toolchain install
+      - name: Rust のキャッシュを設定する
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: 共通ライブラリと計測ボットをテストする
+        run: cargo test --locked
+      - name: 試合サーバーのデプロイ用ビルドを確かめる
+        working-directory: server-do
+        run: npx --yes "wrangler@${WRANGLER_VERSION}" deploy --dry-run
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: deploy-match-production
+      cancel-in-progress: false
+    steps:
+      - name: リポジトリを取得する
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Node.js を準備する
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Rust と WASM ターゲットを準備する
+        run: rustup toolchain install
+      - name: Rust のキャッシュを設定する
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: 共通ライブラリと計測ボットをテストする
+        run: cargo test --locked
+      - name: Cloudflare のシークレットを確認する
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            echo '::error::シークレットが未設定。docs/deploy.md を参照'
+            exit 1
+          fi
+      - name: 試合サーバーを本番にデプロイする
+        id: publish
+        working-directory: server-do
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -o pipefail
+          npx --yes "wrangler@${WRANGLER_VERSION}" deploy 2>&1 | tee "$RUNNER_TEMP/wrangler-deploy.log"
+      - name: 稼働を確認して結果を要約する
+        if: ${{ !cancelled() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure') }}
+        working-directory: server-do
+        env:
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+        run: |
+          worker_name=$(python3 -c 'import tomllib; print(tomllib.load(open("wrangler.toml", "rb"))["name"])')
+          url=''
+          health_result='未確認（デプロイ失敗）'
+
+          if [[ "$PUBLISH_OUTCOME" == success ]]; then
+            url=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' "$RUNNER_TEMP/wrangler-deploy.log" | head -n 1 || true)
+            if [[ -z "$url" ]]; then
+              echo '::warning::デプロイ出力から workers.dev の URL を取得できませんでした。'
+              health_result='未確認（URL を取得できず）'
+            else
+              health_result='失敗（6 回試行）'
+              health_body="$RUNNER_TEMP/worker-health.txt"
+              for attempt in {1..6}; do
+                if curl --fail --silent --show-error --max-time 5 --output "$health_body" "${url}/health" &&
+                   cmp -s "$health_body" <(printf '%s' ok); then
+                  health_result='成功（応答本文が `ok`）'
+                  break
+                fi
+                if [[ "$attempt" -lt 6 ]]; then
+                  sleep 5
+                fi
+              done
+            fi
+          fi
+
+          {
+            printf '### 試合サーバーのデプロイ結果\n\n'
+            printf -- '- コミット ID `%s`\n' "$GITHUB_SHA"
+            printf -- '- Worker 名 `%s`\n' "$worker_name"
+            printf -- '- URL %s\n' "${url:-取得できず}"
+            printf -- '- `/health` の結果 %s\n' "$health_result"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$health_result" == '失敗（6 回試行）' ]]; then
+            echo '::error::6 回の試行で /health から ok を確認できませんでした。'
+            exit 1
+          fi

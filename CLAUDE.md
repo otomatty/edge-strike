@@ -9,7 +9,7 @@
 - キーやトークンをコミットしない。Gemini API のキーは環境変数 `GEMINI_API_KEY` で渡す(手元では `.env`。`.env` は `.gitignore` に入っている)。
 - 生成した素材(GLB、画像、音声)は、生成したスクリプトとプロンプトを `tools/` に残し、同じものを作り直せるようにする。
 - 出典のある判断(仕様、料金、モデル ID、利用規約)は、issue か `docs/` に出典の URL と確認した日付を添えて残す。
-- デプロイ(`wrangler deploy`)は本人が行う。Claude は実行しない。
+- デプロイは対象の変更を main にマージすると GitHub Actions が行う。Claude は `wrangler deploy` を手で実行しない。 [デプロイ手順](docs/deploy.md)
 - PR は依頼されたときだけ作る。1 つの PR は 1 つのレーン、または 1 つの issue の範囲に収める。
 
 ## フォルダと持ち主
@@ -24,6 +24,7 @@
 | `server-do/` | 試合サーバー(Durable Object) | レーン A |
 | `bot/` | 計測ボット | レーン A |
 | `docs/measurement.md` | 計測手順 | レーン A |
+| `.github/workflows/`、`docs/deploy.md` | CI とデプロイの設定・手順 | 土台 |
 | `client/` | Bevy クライアント | レーン C |
 | `tools/props/`、`tools/weapons/`、`assets/props/`、`assets/weapons/` | 小物・武器のコード生成と GLB | レーン B |
 | `tools/gemini/`、`assets/concept/`、`assets/textures/`、`assets/audio/` | Gemini での素材生成 | レーン D |
@@ -69,5 +70,6 @@ cargo run -p edge-client    # 画面が要る(GPU のあるローカル PC で)
 
 ## 実行場所
 - クラウドのセッション: リポジトリの中だけで完結する作業(ビルド、テスト、コード生成)。
-- ローカル PC: Cloudflare へのデプロイ、東京の回線からの計測、パケットロスの再現、Bevy の画面確認。
+- ローカル PC: 検証（東京の回線からの計測、パケットロスの再現、Bevy の画面確認）。
+- GitHub Actions: CI と Cloudflare へのデプロイ。
 - クラウドでは画面を確認できない。Bevy の変更は、`cargo check` とテストまで行い、画面の確認が残っていることを報告に書く。
