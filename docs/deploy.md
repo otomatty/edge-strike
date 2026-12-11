@@ -25,7 +25,7 @@
 |---|---|---|
 | CI | PR、`main` への push | 書式、lint、テスト、WASM ビルドを確認する |
 | 試合サーバーのデプロイ | 対象パスを変更する PR | テスト後、`wrangler deploy --dry-run` でデプロイ用ビルドを確認する |
-| 試合サーバーのデプロイ | 対象パスを変更する `main` への push、または `main` を指定した手動実行 | テスト後、本番にデプロイし、取得した URL の `/health` が `ok` を返すことを確認する |
+| 試合サーバーのデプロイ | 対象パスを変更する `main` への push、または `main` を指定した手動実行 | テスト後、本番にデプロイし、取得した URL の `/health` が `ok` を返すことを確認する。URL を取得できない場合も失敗になる |
 
 対象パスは `server-do/**`、`shared/**`、`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`.github/workflows/deploy.yml`。
 

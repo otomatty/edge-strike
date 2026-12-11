@@ -106,12 +106,12 @@ jobs:
         run: |
           worker_name=$(python3 -c 'import tomllib; print(tomllib.load(open("wrangler.toml", "rb"))["name"])')
           url=''
+          health_ok=false
           health_result='未確認（デプロイ失敗）'
 
           if [[ "$PUBLISH_OUTCOME" == success ]]; then
             url=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' "$RUNNER_TEMP/wrangler-deploy.log" | head -n 1 || true)
             if [[ -z "$url" ]]; then
-              echo '::warning::デプロイ出力から workers.dev の URL を取得できませんでした。'
               health_result='未確認（URL を取得できず）'
             else
               health_result='失敗（6 回試行）'
@@ -119,6 +119,7 @@ jobs:
               for attempt in {1..6}; do
                 if curl --fail --silent --show-error --max-time 5 --output "$health_body" "${url}/health" &&
                    cmp -s "$health_body" <(printf '%s' ok); then
+                  health_ok=true
                   health_result='成功（応答本文が `ok`）'
                   break
                 fi
@@ -137,7 +138,11 @@ jobs:
             printf -- '- `/health` の結果 %s\n' "$health_result"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [[ "$health_result" == '失敗（6 回試行）' ]]; then
-            echo '::error::6 回の試行で /health から ok を確認できませんでした。'
+          if [[ "$PUBLISH_OUTCOME" == success && "$health_ok" == false ]]; then
+            if [[ -z "$url" ]]; then
+              echo '::error::デプロイ出力から workers.dev の URL を取得できませんでした。'
+            else
+              echo '::error::6 回の試行で /health から ok を確認できませんでした。'
+            fi
             exit 1
           fi
