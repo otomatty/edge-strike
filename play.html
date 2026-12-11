@@ -45,16 +45,9 @@
   })();
 </script>
 <script type="module">
-  import init from "/pkg/edge_client.js";
   const status = document.getElementById("status");
   const message = document.getElementById("message");
-  // Bevy (winit) はブラウザで制御のために例外を投げる。これはエラーではない。
-  init().catch((error) => {
-    if (!String(error?.message ?? error).startsWith("Using exceptions for control flow")) {
-      message.textContent = `起動できませんでした: ${error}`;
-      throw error;
-    }
-  });
+  const step = (text) => console.warn(`[起動] ${text}`);
   const timer = setInterval(() => {
     const canvas = document.getElementById("edge-strike");
     if (canvas.width > 300) {
@@ -62,6 +55,39 @@
       clearInterval(timer);
     }
   }, 300);
+  try {
+    const gl = document.createElement("canvas").getContext("webgl2");
+    step(gl ? "WebGL2 は使えます" : "WebGL2 が使えません");
+    const { default: init } = await import("/pkg/edge_client.js");
+    step("JS を読み込みました");
+    const response = await fetch("/pkg/edge_client_bg.wasm");
+    if (!response.ok) throw new Error(`wasm の取得に失敗 (${response.status})`);
+    const reader = response.body.getReader();
+    const chunks = [];
+    let received = 0;
+    let lastShown = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      received += value.length;
+      if (received - lastShown > 8_000_000) {
+        lastShown = received;
+        message.textContent = `読み込み中… ${(received / 1e6).toFixed(0)} MB`;
+      }
+    }
+    step(`wasm を受け取りました (${(received / 1e6).toFixed(1)} MB)`);
+    const bytes = new Blob(chunks);
+    message.textContent = "起動中…";
+    // Bevy (winit) はブラウザで制御のために例外を投げる。これはエラーではない。
+    await init({ module_or_path: await bytes.arrayBuffer() }).catch((error) => {
+      if (!String(error?.message ?? error).startsWith("Using exceptions for control flow")) throw error;
+    });
+    step("起動しました");
+  } catch (error) {
+    message.textContent = `起動できませんでした: ${error?.message ?? error}`;
+    console.error(error);
+  }
 </script>
 </body>
 </html>
