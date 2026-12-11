@@ -90,18 +90,28 @@ impl PositionHistory {
         let age = rewind.min(self.len - 1);
         self.positions[(self.next + HISTORY_LEN - 1 - age) % HISTORY_LEN]
     }
+
+    fn interpolate(&self, rewind: usize, fraction: f32) -> [f32; 3] {
+        let older = self.at(rewind);
+        let newer = self.at(rewind - 1);
+        std::array::from_fn(|axis| older[axis] + (newer[axis] - older[axis]) * fraction)
+    }
+}
+
+fn rewind_fraction(index: usize) -> f32 {
+    ((index % MAX_PLAYERS) as f32 + 0.5) / MAX_PLAYERS as f32
 }
 
 struct Player {
     state: PlayerState,
-    history: PositionHistory,
+    history: Option<PositionHistory>,
     latest: Option<InputFrame>,
     pending_shot: Option<InputFrame>,
     last_shot_seq: Option<u32>,
 }
 
 impl Player {
-    fn new(id: PlayerId) -> Self {
+    fn new(id: PlayerId, record_history: bool) -> Self {
         let angle = f32::from(id.0) * TAU / 16.0;
         let (sin, cos) = angle.sin_cos();
         let position = [8.0 * sin, 0.0, 8.0 * cos];
@@ -113,7 +123,7 @@ impl Player {
                 pitch: 0.0,
                 flags: 0,
             },
-            history: PositionHistory::new(position),
+            history: record_history.then(|| PositionHistory::new(position)),
             latest: None,
             pending_shot: None,
             last_shot_seq: None,
@@ -137,7 +147,9 @@ impl Player {
             self.state.yaw = input.yaw;
             self.state.pitch = input.pitch.clamp(-1.5, 1.5);
         }
-        self.history.push(self.state.position.to_array());
+        if let Some(history) = &mut self.history {
+            history.push(self.state.position.to_array());
+        }
     }
 
     fn shot(&mut self) -> Option<Ray> {
@@ -158,6 +170,7 @@ pub(super) struct Room {
     pub tick: u32,
     pub inputs_received: u64,
     pub snapshots_sent: u64,
+    pub ticks_skipped: u64,
     rng: u32,
     blockers: [Aabb; 4],
     snapshot: Snapshot,
@@ -172,6 +185,7 @@ impl Default for Room {
             tick: 0,
             inputs_received: 0,
             snapshots_sent: 0,
+            ticks_skipped: 0,
             rng: RANDOM_SEED,
             blockers: BLOCKERS.map(|(min, max)| Aabb {
                 min: min.into(),
@@ -213,7 +227,7 @@ impl Room {
         if empty {
             self.settings = settings;
         }
-        *slot = Some(Player::new(id));
+        *slot = Some(Player::new(id, self.settings.rewind > 0));
         true
     }
 
@@ -224,8 +238,15 @@ impl Room {
             self.tick = 0;
             self.inputs_received = 0;
             self.snapshots_sent = 0;
+            self.ticks_skipped = 0;
             self.rng = RANDOM_SEED;
         }
+    }
+
+    pub(super) fn skip_ticks(&mut self, count: u64) {
+        // 飛ばした分はティック番号と累計だけを進め、シミュレーションは進めない。
+        self.tick = self.tick.wrapping_add(count as u32);
+        self.ticks_skipped += count;
     }
 
     pub(super) fn receive_input(&mut self, id: PlayerId, frame: InputFrame) {
@@ -244,30 +265,23 @@ impl Room {
         }
     }
 
+    // 巻き戻し量は部屋で共通の固定値で、射手ごとの遅延からは決めない。
+    // 発砲時刻の検証や、射手の位置とプレイヤーの姿勢・向きの巻き戻しは行わない。
     pub(super) fn step(&mut self, server_time_ms: u64) -> TickOutput<'_> {
         self.tick = self.tick.wrapping_add(1);
         let dt = 1.0 / self.settings.tick_hz as f32;
+        let rewind = self.settings.rewind;
         let mut targets = [(PlayerId(0), [0.0; 3].into()); MAX_PLAYERS];
-        let mut count = 0;
-        for player in self.players.iter_mut().flatten() {
-            player.advance(dt);
-            targets[count] = (
-                player.state.id,
-                player.history.at(self.settings.rewind).into(),
-            );
-            count += 1;
-        }
-        let targets = &targets[..count];
-        let mut hits = 0;
+        let mut shots = [None; MAX_PLAYERS];
         let mut acks = [None; MAX_PLAYERS];
         self.snapshot.players.clear();
-        for player in self.players.iter_mut().flatten() {
+        for (index, player) in self.players.iter_mut().flatten().enumerate() {
+            player.advance(dt);
             let id = player.state.id;
-            if let Some(ray) = player.shot() {
-                hits += u16::from(
-                    hit::hitscan(&ray, SHOT_RANGE, id, targets, &self.blockers).is_some(),
-                );
+            if rewind == 0 {
+                targets[index] = (id, player.state.position);
             }
+            shots[usize::from(id.0)] = player.shot();
             self.snapshot.players.push(player.state);
             acks[usize::from(id.0)] = Some(
                 player
@@ -275,18 +289,29 @@ impl Room {
                     .map_or((0, 0), |frame| (frame.seq, frame.client_time_us)),
             );
         }
-        for _ in 0..self.settings.rays {
+        let targets = &mut targets[..self.snapshot.players.len()];
+        let mut hitscan = |room: &Self, ray: &Ray, shooter, index| {
+            if rewind > 0 {
+                let fraction = rewind_fraction(index);
+                for (target, player) in targets.iter_mut().zip(room.players.iter().flatten()) {
+                    let history = player.history.as_ref().expect("位置履歴が必要です");
+                    *target = (
+                        player.state.id,
+                        history.interpolate(rewind, fraction).into(),
+                    );
+                }
+            }
+            u16::from(hit::hitscan(ray, SHOT_RANGE, shooter, targets, &room.blockers).is_some())
+        };
+        let mut hits = 0;
+        for (index, shot) in shots.into_iter().enumerate() {
+            if let Some(ray) = shot {
+                hits += hitscan(self, &ray, PlayerId(index as u16), index);
+            }
+        }
+        for index in 0..self.settings.rays {
             let ray = self.load_ray();
-            hits += u16::from(
-                hit::hitscan(
-                    &ray,
-                    SHOT_RANGE,
-                    PlayerId(u16::MAX),
-                    targets,
-                    &self.blockers,
-                )
-                .is_some(),
-            );
+            hits += hitscan(self, &ray, PlayerId(u16::MAX), usize::from(index));
         }
 
         self.snapshot.tick = self.tick;
@@ -349,7 +374,9 @@ mod tests {
         let player = room.players[usize::from(id.0)].as_mut().unwrap();
         player.state.position = position.into();
         player.state.yaw = yaw;
-        player.history = PositionHistory::new(position);
+        if let Some(history) = &mut player.history {
+            *history = PositionHistory::new(position);
+        }
     }
 
     #[test]
@@ -537,27 +564,202 @@ mod tests {
     }
 
     #[test]
+    fn disabled_rewind_does_not_record_positions() {
+        let mut room = Room::default();
+        let id = room.join(Settings::default()).unwrap();
+        for time in 1..=2 * HISTORY_LEN as u64 {
+            room.step(time);
+            let player = room.players[usize::from(id.0)].as_ref().unwrap();
+            assert!(
+                player.history.is_none(),
+                "巻き戻しなしでは位置履歴を作らない"
+            );
+        }
+    }
+
+    #[test]
+    fn rewind_interpolates_between_adjacent_positions() {
+        let mut history = PositionHistory::new([0.0, 2.0, -4.0]);
+        history.push([4.0, 6.0, -8.0]);
+        history.push([12.0, 0.0, 0.0]);
+        assert_eq!(
+            history.interpolate(2, 0.25),
+            [1.0, 3.0, -5.0],
+            "2ティック前から1ティック前へ4分の1進んだ位置になる"
+        );
+    }
+
+    #[test]
+    fn rewind_fraction_uses_player_id_or_ray_index() {
+        for (index, expected) in [(0, 0.5 / 16.0), (15, 15.5 / 16.0), (4095, 15.5 / 16.0)] {
+            let fraction = rewind_fraction(index);
+            assert!((0.0..1.0).contains(&fraction), "補間係数が範囲外です");
+            assert_eq!(fraction, expected, "補間係数が番号に対応していません");
+        }
+    }
+
+    #[test]
+    fn rewind_hits_moving_target_at_interpolated_position() {
+        for (rewind, expected) in [(0, 0), (2, 1)] {
+            let settings = Settings {
+                rewind,
+                ..Settings::default()
+            };
+            let mut room = Room::default();
+            let shooter = room.join(settings).unwrap();
+            let target = room.join(settings).unwrap();
+            place(&mut room, shooter, [0.0, 0.0, 6.0], 0.0);
+            place(&mut room, target, [0.0, 0.0, 3.0], 0.0);
+            room.step(1);
+            room.receive_input(
+                target,
+                frame(
+                    1,
+                    MoveInput {
+                        right: 1.0,
+                        sprint: true,
+                        ..MoveInput::default()
+                    },
+                    false,
+                ),
+            );
+            room.step(2);
+            room.receive_input(shooter, frame(1, MoveInput::default(), true));
+            let fired = snapshot(room.step(3).bytes);
+            assert_eq!(fired.hits, expected, "巻き戻し量 {rewind} での命中数");
+            assert_eq!(
+                fired.players[1].position.x,
+                2.0 * (8.0 * (1.0 / DEFAULT_TICK_HZ as f32)),
+                "Snapshot には標的の現在位置を載せる"
+            );
+        }
+    }
+
+    #[test]
     fn load_rays_are_reproducible_across_room_resets() {
+        for rewind in [0, 6] {
+            let settings = Settings {
+                rays: MAX_RAYS,
+                rewind,
+                ..Settings::default()
+            };
+            let mut room = Room::default();
+            let mut run = || {
+                let ids: Vec<_> = (0..MAX_PLAYERS)
+                    .map(|_| room.join(settings).unwrap())
+                    .collect();
+                let hits: Vec<_> = (1..=6)
+                    .map(|time| snapshot(room.step(time).bytes).hits)
+                    .collect();
+                for id in ids {
+                    room.leave(id);
+                }
+                hits
+            };
+            let first = run();
+            assert!(
+                first.iter().any(|&hits| hits != 0),
+                "命中が一度もありません"
+            );
+            assert_eq!(
+                first,
+                run(),
+                "巻き戻し量 {rewind} で部屋をリセットした後の命中数"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "計測用。--ignored --nocapture を付けて実行する"]
+    fn step_cost_with_and_without_rewind() {
+        use std::{
+            hint::black_box,
+            time::{Duration, Instant},
+        };
+
+        const WARMUP_TICKS: u32 = 200;
+        const MEASURED_TICKS: u32 = 2_000;
+
+        for rays in [0, 500, 4096] {
+            let mut baseline = 0.0;
+            for rewind in [0, 6, 12] {
+                let settings = Settings {
+                    tick_hz: 60,
+                    rays,
+                    rewind,
+                    ..Settings::default()
+                };
+                let mut room = Room::default();
+                let players = [0.0, 0.001, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0].map(|yaw| {
+                    let id = room.join(settings).unwrap();
+                    let input = MoveInput {
+                        forward: 1.0,
+                        yaw,
+                        ..MoveInput::default()
+                    };
+                    (id, input)
+                });
+                // 負荷用レイがなくても、計測区間の序盤に射撃が当たるよう遮蔽物の外に2人並べる。
+                place(&mut room, players[0].0, [15.0, 0.0, 30.0], players[0].1.yaw);
+                place(&mut room, players[1].0, [15.0, 0.0, 27.0], players[1].1.yaw);
+
+                let mut elapsed = Duration::ZERO;
+                let mut hits = 0;
+                for seq in 1..=WARMUP_TICKS + MEASURED_TICKS {
+                    for (id, input) in players {
+                        room.receive_input(id, frame(seq, input, seq.is_multiple_of(10)));
+                    }
+                    let server_time_ms = u64::from(seq) * 1000 / u64::from(settings.tick_hz);
+                    if seq <= WARMUP_TICKS {
+                        room.step(server_time_ms);
+                    } else {
+                        let start = Instant::now();
+                        black_box(room.step(server_time_ms));
+                        elapsed += start.elapsed();
+                        hits += u32::from(room.snapshot.hits);
+                    }
+                }
+                assert!(
+                    hits > 0,
+                    "rays={rays} rewind={rewind} の計測中に命中がありません"
+                );
+
+                let micros = elapsed.as_secs_f64() * 1_000_000.0 / f64::from(MEASURED_TICKS);
+                let ratio = if rewind == 0 {
+                    baseline = micros;
+                    1.0
+                } else {
+                    micros / baseline
+                };
+                println!(
+                    "rays={rays} rewind={rewind} 1 ティックあたり {micros:.1} マイクロ秒 (rewind=0 の {ratio:.2} 倍)"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn skipped_ticks_are_visible_until_room_is_empty() {
+        let mut room = Room::default();
         let settings = Settings {
-            rays: MAX_RAYS,
+            timer: TimerMode::Timeout,
             ..Settings::default()
         };
-        let mut room = Room::default();
-        let mut run = || {
-            let ids: Vec<_> = (0..MAX_PLAYERS)
-                .map(|_| room.join(settings).unwrap())
-                .collect();
-            let hits: Vec<_> = (1..=6)
-                .map(|time| snapshot(room.step(time).bytes).hits)
-                .collect();
-            for id in ids {
-                room.leave(id);
-            }
-            hits
-        };
-        let first = run();
-        assert!(first.iter().any(|&hits| hits != 0));
-        assert_eq!(first, run());
+        let first = room.join(settings).unwrap();
+        let second = room.join(settings).unwrap();
+        let before = snapshot(room.step(1).bytes).tick;
+        room.skip_ticks(3);
+        let after = snapshot(room.step(2).bytes).tick;
+        assert_eq!(
+            after,
+            before + 4,
+            "次の Snapshot のティック番号に欠番が出る"
+        );
+        assert_eq!(room.ticks_skipped, 3, "飛ばした回数を数える");
+        room.leave(first);
+        assert_eq!(room.ticks_skipped, 3, "参加者が残っている間は累計を保つ");
+        room.leave(second);
+        assert_eq!(room.ticks_skipped, 0, "空室に戻ったら累計を初期化する");
     }
 
     #[test]

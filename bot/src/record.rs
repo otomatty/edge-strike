@@ -62,6 +62,11 @@ pub(crate) enum Kind {
         seq: u32,
         bytes: usize,
         server_time_ms: u64,
+        late: bool,
+    },
+    PingTimeout {
+        seq: u32,
+        timeout_ms: u64,
     },
     Closed(String),
     Error(String),
@@ -116,12 +121,21 @@ impl Record {
                 seq,
                 bytes,
                 server_time_ms,
+                late,
             } => {
                 fields[7] = rtt.map(ms).unwrap_or_default();
                 fields[9] = bytes.to_string();
                 fields[12] = seq.to_string();
                 fields[13] = server_time_ms.to_string();
+                if *late {
+                    fields[14] = "late".into();
+                }
                 "pong"
+            }
+            Kind::PingTimeout { seq, timeout_ms } => {
+                fields[12] = seq.to_string();
+                fields[14] = format!("timeout_ms={timeout_ms}");
+                "ping_timeout"
             }
             Kind::Closed(detail) => {
                 fields[14] = csv_detail(detail);
@@ -282,5 +296,43 @@ mod tests {
                 format!("2000.000,2,4,gap_at_end,{expected},,500.000,,,,,,,,\n")
             );
         }
+    }
+
+    #[test]
+    fn ping_timeout_and_pong_rows_match_header() {
+        let mut out = Vec::new();
+        let mut record = Record {
+            t: Duration::from_secs(2),
+            bot: 2,
+            player_id: Some(PlayerId(4)),
+            kind: Kind::PingTimeout {
+                seq: 7,
+                timeout_ms: 1000,
+            },
+        };
+        record.write(&mut out).unwrap();
+        for late in [true, false] {
+            record.kind = Kind::Pong {
+                rtt: Some(Duration::from_millis(1200)),
+                seq: 7,
+                bytes: 21,
+                server_time_ms: 123,
+                late,
+            };
+            record.write(&mut out).unwrap();
+        }
+        let output = String::from_utf8(out).unwrap();
+        let lines: Vec<_> = output.lines().collect();
+        for line in &lines {
+            assert_eq!(line.split(',').count(), 15, "CSV の列数が変わっています");
+        }
+        assert_eq!(
+            lines,
+            [
+                "2000.000,2,4,ping_timeout,,,,,,,,,7,,timeout_ms=1000",
+                "2000.000,2,4,pong,,,,1200.000,,21,,,7,123,late",
+                "2000.000,2,4,pong,,,,1200.000,,21,,,7,123,",
+            ]
+        );
     }
 }

@@ -142,13 +142,15 @@ struct TimeoutSchedule {
 }
 
 impl TimeoutSchedule {
-    fn advance(&mut self, now_ms: f64) {
+    fn advance(&mut self, now_ms: f64) -> u64 {
+        let previous = self.next;
         let elapsed_ms = now_ms - self.start_ms;
         if elapsed_ms > (self.next + 1.0) * self.period_ms {
             // 一周期を超えた遅れは、過ぎた目標時刻を飛ばす。
             self.next = (elapsed_ms / self.period_ms).floor();
         }
         self.next += 1.0;
+        (self.next - previous - 1.0) as u64
     }
 
     fn delay_ms(&self, now_ms: f64) -> i32 {
@@ -199,11 +201,14 @@ impl ActiveRoom {
                 && let Some(schedule) = &mut timer.timeout
             {
                 let now_ms = js_sys::Date::now();
-                schedule.advance(now_ms);
+                let skipped = schedule.advance(now_ms);
                 timer.handle = set_timeout(
                     timer.callback.as_ref().unchecked_ref(),
                     schedule.delay_ms(now_ms),
                 );
+                if skipped > 0 {
+                    active.room.skip_ticks(skipped);
+                }
             }
         });
         let period_ms = 1000.0 / f64::from(active.room.settings.tick_hz);
@@ -342,7 +347,7 @@ impl MatchRoom {
         let room = &active.room;
         let settings = room.settings;
         let mut response = Response::ok(format!(
-            "{{\"tick_hz\":{},\"timer\":\"{}\",\"rays\":{},\"rewind\":{},\"players\":{},\"tick\":{},\"server_time_ms\":{},\"inputs_received\":{},\"snapshots_sent\":{}}}",
+            "{{\"tick_hz\":{},\"timer\":\"{}\",\"rays\":{},\"rewind\":{},\"players\":{},\"tick\":{},\"server_time_ms\":{},\"inputs_received\":{},\"snapshots_sent\":{},\"ticks_skipped\":{}}}",
             settings.tick_hz,
             settings.timer.as_str(),
             settings.rays,
@@ -352,6 +357,7 @@ impl MatchRoom {
             Date::now().as_millis(),
             room.inputs_received,
             room.snapshots_sent,
+            room.ticks_skipped,
         ))?;
         response
             .headers_mut()
@@ -495,11 +501,11 @@ mod tests {
             next: 1.0,
         };
         assert_eq!(schedule.delay_ms(1000.0), 17);
-        schedule.advance(1017.0);
+        assert_eq!(schedule.advance(1017.0), 0, "予定を飛ばさない");
         assert_eq!(schedule.delay_ms(1017.0), 17);
-        schedule.advance(1034.0);
+        assert_eq!(schedule.advance(1034.0), 0, "予定を飛ばさない");
         assert_eq!(schedule.delay_ms(1034.0), 16);
-        schedule.advance(1110.0);
+        assert_eq!(schedule.advance(1110.0), 3, "過ぎた予定を3回分飛ばす");
         assert_eq!(schedule.delay_ms(1110.0), 7);
         assert_eq!(schedule.next, 7.0);
     }

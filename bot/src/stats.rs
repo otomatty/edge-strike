@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{cmp::Reverse, collections::HashMap, time::Duration};
 
 use crate::{
     Args,
@@ -76,6 +76,16 @@ pub(crate) struct Summary {
     snapshots: u64,
     measured_snapshots: u64,
     tick_gaps: u64,
+    skipped_ticks: u64,
+    worst_interval_p99: Option<(u32, Duration)>,
+    bots_without_intervals: usize,
+    fewest_snapshots: Option<(u32, u64)>,
+}
+
+#[derive(Default)]
+struct BotSamples {
+    snapshots: u64,
+    intervals: Vec<Duration>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -106,7 +116,16 @@ impl Summary {
             snapshots: 0,
             measured_snapshots: 0,
             tick_gaps: 0,
+            skipped_ticks: 0,
+            worst_interval_p99: None,
+            bots_without_intervals: 0,
+            fewest_snapshots: None,
         };
+        let mut by_bot: HashMap<_, BotSamples> = summary
+            .connected
+            .iter()
+            .map(|&(bot, _)| (bot, BotSamples::default()))
+            .collect();
         let cutoff = start.saturating_add(Duration::from_secs(args.warmup_secs));
         let stall_threshold = Duration::from_millis(args.stall_ms);
         for sample in samples.timings {
@@ -124,7 +143,14 @@ impl Summary {
                     }
                     summary.measured_snapshots += 1;
                     summary.tick_gaps += u64::from(gap.is_some_and(|value| value != 1));
+                    if let Some(gap) = gap.filter(|gap| (2..(1 << 31)).contains(gap)) {
+                        summary.skipped_ticks += u64::from(gap - 1);
+                    }
                     summary.ack_delay.extend(ack_delay);
+                    if let Some(samples) = by_bot.get_mut(&bot) {
+                        samples.snapshots += 1;
+                        samples.intervals.extend(interval);
+                    }
                     if let Some(interval) = interval {
                         summary.interval.push(interval);
                         summary.add_gap(
@@ -145,6 +171,21 @@ impl Summary {
                 Timing::Pong { .. } | Timing::BoundaryGap(_) => {}
             }
         }
+        summary.fewest_snapshots = by_bot
+            .iter()
+            .map(|(&bot, samples)| (bot, samples.snapshots))
+            .min_by_key(|&(bot, count)| (count, bot));
+        summary.bots_without_intervals = by_bot
+            .values()
+            .filter(|samples| samples.intervals.is_empty())
+            .count();
+        summary.worst_interval_p99 = by_bot
+            .into_iter()
+            .filter_map(|(bot, mut samples)| {
+                samples.intervals.sort_unstable();
+                percentile(&samples.intervals, 99).map(|p99| (bot, p99))
+            })
+            .max_by_key(|&(bot, p99)| (p99, Reverse(bot)));
         summary
     }
 
@@ -161,8 +202,10 @@ impl Summary {
         }
     }
 
-    pub(crate) fn succeeded(&self) -> bool {
-        !self.connected.is_empty() && self.snapshots != 0
+    pub(crate) fn succeeded(&self, args: &Args, traffic: &Traffic) -> bool {
+        self.connected.len() == args.players as usize
+            && traffic.interrupted == 0
+            && self.snapshots != 0
     }
 
     pub(crate) fn print(mut self, args: &Args, traffic: &Traffic) {
@@ -175,7 +218,7 @@ impl Summary {
             interval,
             t,
             bot,
-            kind,
+            ref kind,
         }) = self.longest
         {
             let suffix = match kind {
@@ -205,7 +248,11 @@ impl Summary {
             measured_secs,
             connected,
         );
-        println!("ティック番号の差が 1 以外だった回数 {}", self.tick_gaps);
+        self.print_worst_bots(args.tick_hz, measured_secs);
+        println!(
+            "ティック番号の差が 1 以外だった回数 {} (飛んだティック数の合計 {})",
+            self.tick_gaps, self.skipped_ticks
+        );
         print_snapshots(
             "計測全体",
             self.snapshots,
@@ -219,6 +266,19 @@ impl Summary {
             "送信 入力 {} 件、ping {} 件、Hello {} 件、計 {} バイト",
             traffic.inputs, traffic.pings, traffic.hello, traffic.sent_bytes
         );
+        if traffic.pings == 0 {
+            println!("Ping 送信 0 件");
+        } else {
+            let loss = 100.0 * traffic.ping_timeouts as f64 / traffic.pings as f64;
+            println!(
+                "Ping 送信 {} 件、期限内 ({} ms) の応答 {} 件、未応答 {} 件 ({loss:.2}%、うち期限後に届いた応答 {} 件)",
+                traffic.pings,
+                args.ping_timeout_ms,
+                traffic.pongs_on_time,
+                traffic.ping_timeouts,
+                traffic.pongs_late
+            );
+        }
         println!(
             "受信 {} 件、{} バイト",
             traffic.received, traffic.received_bytes
@@ -229,7 +289,7 @@ impl Summary {
         );
 
         self.connected.sort_unstable();
-        for (bot, tick_hz) in self.connected {
+        for &(bot, tick_hz) in &self.connected {
             if u32::from(tick_hz) != args.tick_hz {
                 println!(
                     "警告 ボット {bot} のティックレートは {tick_hz} Hz (要求 {} Hz)",
@@ -237,12 +297,47 @@ impl Summary {
                 );
             }
         }
-        println!(
-            "接続成功 {connected} 体、接続失敗 {} 体、途中切断 {} 体",
-            args.players as usize - connected,
-            traffic.interrupted
-        );
+        let failed = args.players as usize - connected;
+        let interrupted = traffic.interrupted;
+        println!("接続成功 {connected} 体、接続失敗 {failed} 体、途中切断 {interrupted} 体");
+        if self.succeeded(args, traffic) {
+            println!("判定 成功 (全 {connected} 体が接続し、途中切断なし)");
+        } else {
+            let snapshots = if self.snapshots == 0 {
+                "、Snapshot 0 件"
+            } else {
+                ""
+            };
+            println!("判定 失敗 (接続失敗 {failed} 体、途中切断 {interrupted} 体{snapshots})");
+        }
         println!("CSV {}", args.out.display());
+    }
+
+    fn print_worst_bots(&self, tick_hz: u32, seconds: u64) {
+        let interval = self.worst_interval_p99.map_or_else(
+            || "—".into(),
+            |(bot, p99)| format!("{:.2} ms (ボット {bot})", ms(p99)),
+        );
+        let missing = if self.bots_without_intervals == 0 {
+            String::new()
+        } else {
+            format!(" (標本なし {} 体)", self.bots_without_intervals)
+        };
+        println!("ボットごとの受信間隔 p99 の最悪値 {interval}{missing}");
+
+        if let Some((bot, rate)) = self.worst_snapshot_rate(tick_hz, seconds) {
+            println!(
+                "ボットごとの Snapshot 受信率の最悪値 {rate:.2}% (ボット {bot}、ウォームアップ後、名目 {tick_hz} Hz × {seconds} 秒)"
+            );
+        } else {
+            println!("ボットごとの Snapshot 受信率の最悪値 —");
+        }
+    }
+
+    fn worst_snapshot_rate(&self, tick_hz: u32, seconds: u64) -> Option<(u32, f64)> {
+        let expected = u128::from(tick_hz) * u128::from(seconds);
+        let (bot, count) = self.fewest_snapshots.filter(|_| expected != 0)?;
+        Some((bot, 100.0 * count as f64 / expected as f64))
     }
 }
 
@@ -315,6 +410,118 @@ mod tests {
         assert_eq!(percentile(&values[..2], 50), Some(Duration::from_millis(1)));
     }
 
+    fn snapshot(bot: u32, t_ms: u64, interval_ms: u64, gap: u32) -> Timing {
+        Timing::Snapshot {
+            t: Duration::from_millis(t_ms),
+            bot,
+            gap: Some(gap),
+            interval: Some(Duration::from_millis(interval_ms)),
+            ack_delay: None,
+        }
+    }
+
+    #[test]
+    fn success_requires_all_connections_no_interruptions_and_a_snapshot() {
+        let args = Args::parse_from(["edge-bot", "--players", "2"]);
+        for (connected, interrupted, snapshots, expected) in [
+            (2, 0, 1, true),
+            (1, 0, 1, false),
+            (2, 1, 1, false),
+            (2, 0, 0, false),
+        ] {
+            let samples = Samples {
+                connected: (0..connected).map(|bot| (bot, 30)).collect(),
+                timings: (0..snapshots).map(|_| snapshot(0, 500, 33, 1)).collect(),
+            };
+            let traffic = Traffic {
+                interrupted,
+                ..Traffic::default()
+            };
+            let summary = Summary::new(samples, Duration::ZERO, &args);
+            assert_eq!(
+                summary.succeeded(&args, &traffic),
+                expected,
+                "接続 {connected} 体、途中切断 {interrupted} 体、Snapshot {snapshots} 件"
+            );
+        }
+    }
+
+    #[test]
+    fn worst_bots_use_only_connected_bots_and_post_warmup_samples() {
+        let args = Args::parse_from(["edge-bot"]);
+        let samples = Samples {
+            connected: vec![(0, 30), (1, 30)],
+            timings: vec![
+                snapshot(1, 900, 500, 1),
+                snapshot(0, 1000, 33, 1),
+                snapshot(1, 1100, 48, 1),
+                snapshot(0, 1200, 40, 1),
+                snapshot(2, 1300, 700, 1),
+            ],
+        };
+        let summary = Summary::new(samples, Duration::ZERO, &args);
+        assert_eq!(
+            summary.worst_interval_p99,
+            Some((1, Duration::from_millis(48)))
+        );
+        let (bot, rate) = summary
+            .worst_snapshot_rate(30, 9)
+            .expect("受信率の最悪値がある");
+        assert_eq!(bot, 1);
+        assert_eq!(format!("{rate:.2}%"), "0.37%");
+        assert_eq!(summary.worst_snapshot_rate(30, 0), None);
+        assert_eq!(summary.bots_without_intervals, 0);
+    }
+
+    #[test]
+    fn connected_bot_without_snapshots_has_zero_reception_and_no_percentile() {
+        let args = Args::parse_from(["edge-bot"]);
+        let samples = Samples {
+            connected: vec![(0, 30), (1, 30)],
+            timings: vec![snapshot(0, 1000, 33, 1), snapshot(1, 900, 500, 1)],
+        };
+        let summary = Summary::new(samples, Duration::ZERO, &args);
+        assert_eq!(summary.worst_snapshot_rate(30, 9), Some((1, 0.0)));
+        assert_eq!(
+            summary.worst_interval_p99,
+            Some((0, Duration::from_millis(33)))
+        );
+        assert_eq!(summary.bots_without_intervals, 1);
+    }
+
+    #[test]
+    fn worst_bots_with_equal_values_prefer_the_lower_number() {
+        let args = Args::parse_from(["edge-bot"]);
+        let samples = Samples {
+            connected: vec![(1, 30), (0, 30)],
+            timings: vec![snapshot(1, 1000, 33, 1), snapshot(0, 1000, 33, 1)],
+        };
+        let summary = Summary::new(samples, Duration::ZERO, &args);
+        assert_eq!(summary.fewest_snapshots, Some((0, 1)));
+        assert_eq!(
+            summary.worst_interval_p99,
+            Some((0, Duration::from_millis(33)))
+        );
+    }
+
+    #[test]
+    fn skipped_ticks_exclude_backward_ticks_and_warmup() {
+        let args = Args::parse_from(["edge-bot"]);
+        let samples = Samples {
+            timings: vec![
+                snapshot(0, 900, 33, 10),
+                snapshot(0, 1000, 33, 1),
+                snapshot(0, 1100, 33, 3),
+                snapshot(0, 1200, 33, 0),
+                snapshot(0, 1300, 33, u32::MAX),
+            ],
+            ..Samples::default()
+        };
+        let summary = Summary::new(samples, Duration::ZERO, &args);
+        assert_eq!(summary.tick_gaps, 3);
+        assert_eq!(summary.skipped_ticks, 2);
+    }
+
     #[test]
     fn summary_excludes_warmup_and_counts_only_intervals_above_stall_threshold() {
         let args = Args::parse_from(["edge-bot"]);
@@ -358,11 +565,12 @@ mod tests {
                     seq: 1,
                     bytes: 21,
                     server_time_ms: 0,
+                    late: false,
                 },
             });
         }
         let summary = Summary::new(samples, start, &args);
-        assert!(summary.succeeded());
+        assert!(!summary.succeeded(&args, &Traffic::default()));
         assert_eq!(summary.snapshots, 3);
         assert_eq!(summary.measured_snapshots, 2);
         assert_eq!(summary.tick_gaps, 1);
