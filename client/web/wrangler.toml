@@ -5,8 +5,8 @@ compatibility_date = "2026-12-10"
 
 [vars]
 # lobby.html、play.html と、build.sh で作った edge_client.js、edge_client_bg.wasm.gz を置いた
-# 配信用ブランチ web-dist のコミット。
-ASSET_BASE = "https://raw.githubusercontent.com/otomatty/edge-strike/43ce6b63291b3624b88fba48b4e2e60a4335f2b6"
+# 配信用ブランチ web-dist。
+ASSET_BASE = "https://raw.githubusercontent.com/otomatty/edge-strike/web-dist"
 
 [[services]]
 binding = "MATCH"

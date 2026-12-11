@@ -10,6 +10,10 @@
   #edge-strike { display: block; width: 100%; height: 100%; outline: none; }
   #status { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; pointer-events: none; }
   #status.hidden { display: none; }
+  #log { position: fixed; left: 12px; bottom: 12px; max-width: min(720px, 90vw); max-height: 40vh; overflow: auto; margin: 0; padding: 8px 10px; font: 12px/1.5 ui-monospace, monospace; color: #c9d6e3; background: rgba(8, 12, 18, 0.8); border-radius: 6px; white-space: pre-wrap; pointer-events: none; }
+  #log:empty { display: none; }
+  #log .error { color: #ff8a80; }
+  #log .warn { color: #f0b354; }
   #back { position: fixed; right: 16px; top: 14px; color: #8b9bb0; font-size: 13px; text-decoration: none; background: rgba(8, 12, 18, 0.7); padding: 4px 10px; border-radius: 6px; }
 </style>
 </head>
@@ -17,6 +21,29 @@
 <canvas id="edge-strike" tabindex="0"></canvas>
 <div id="status"><div id="message">読み込み中…（初回は数十秒かかります）</div></div>
 <a id="back" href="/">ロビーへ戻る</a>
+<pre id="log"></pre>
+<script>
+  // 検証用: 起動と通信のログ、エラーを画面の左下に出す。
+  (() => {
+    const log = document.getElementById("log");
+    const keep = /error|panic|warn|Welcome|接続|WebSocket|AdapterInfo|webgl|WebGL/i;
+    const add = (level, args) => {
+      const text = args.map((a) => (a instanceof Error ? `${a.message}` : typeof a === "string" ? a : JSON.stringify(a))).join(" ");
+      if (level === "log" && !keep.test(text)) return;
+      const line = document.createElement("div");
+      line.className = level;
+      line.textContent = text.replace(/%c/g, "").slice(0, 400);
+      log.append(line);
+      while (log.childElementCount > 14) log.firstElementChild.remove();
+    };
+    for (const level of ["log", "info", "warn", "error"]) {
+      const original = console[level].bind(console);
+      console[level] = (...args) => { add(level === "info" ? "log" : level, args); original(...args); };
+    }
+    addEventListener("error", (event) => add("error", [event.message]));
+    addEventListener("unhandledrejection", (event) => add("error", [String(event.reason?.message ?? event.reason)]));
+  })();
+</script>
 <script type="module">
   import init from "/pkg/edge_client.js";
   const status = document.getElementById("status");
