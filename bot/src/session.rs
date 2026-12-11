@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     fmt::Write as _,
     future::pending,
     ops::AddAssign,
@@ -41,6 +42,9 @@ pub(crate) struct Traffic {
     pub hello: u64,
     pub inputs: u64,
     pub pings: u64,
+    pub pongs_on_time: u64,
+    pub ping_timeouts: u64,
+    pub pongs_late: u64,
     pub received: u64,
     pub sent_bytes: u64,
     pub received_bytes: u64,
@@ -52,6 +56,9 @@ impl AddAssign for Traffic {
         self.hello += other.hello;
         self.inputs += other.inputs;
         self.pings += other.pings;
+        self.pongs_on_time += other.pongs_on_time;
+        self.ping_timeouts += other.ping_timeouts;
+        self.pongs_late += other.pongs_late;
         self.received += other.received;
         self.sent_bytes += other.sent_bytes;
         self.received_bytes += other.received_bytes;
@@ -106,6 +113,7 @@ pub(crate) async fn run(
         player_id: None,
         records,
         traffic: Traffic::default(),
+        pending_pings: VecDeque::new(),
     };
     time::sleep(Duration::from_millis(50 * u64::from(bot))).await;
     let socket = session.prepare(&url).await;
@@ -135,6 +143,9 @@ pub(crate) async fn run(
                 Ok(Err(end)) if now < window.deadline => (now, Err(end)),
                 _ => (window.deadline, Ok(())),
             };
+            while let Some((seq, _)) = session.pending_pings.pop_front() {
+                session.record_ping_timeout(ended_at, seq, args.ping_timeout_ms);
+            }
             let (tick, since) =
                 last_snapshot.map_or((None, window.start), |(tick, at)| (Some(tick), at));
             session.record(
@@ -166,6 +177,7 @@ struct Session {
     player_id: Option<PlayerId>,
     records: mpsc::UnboundedSender<RecordBatch>,
     traffic: Traffic,
+    pending_pings: VecDeque<(u32, Instant)>,
 }
 
 impl Session {
@@ -260,20 +272,36 @@ impl Session {
         last_snapshot: &mut Option<(u32, Instant)>,
     ) -> Result<(), Kind> {
         let mut input_tick = ticker(window.start, args.input_hz);
-        let mut ping_tick = (args.ping_hz != 0).then(|| ticker(window.start, args.ping_hz));
+        let ping_timeout = Duration::from_millis(args.ping_timeout_ms);
+        let mut ping_tick = (args.ping_hz != 0 && window.deadline - window.start > ping_timeout)
+            .then(|| ticker(window.start, args.ping_hz));
         let mut input = InputGenerator::new(args.seed.wrapping_add(u64::from(self.bot)));
         let mut ping_seq = 0_u32;
         let mut last_ack = 0;
-        while Instant::now() < window.deadline {
+        loop {
+            let now = Instant::now();
+            if now >= window.deadline {
+                break;
+            }
+            self.expire_pings(now, args.ping_timeout_ms);
             tokio::select! {
                 _ = input_tick.tick() => {
                     let message = input.next(self.client_time_us(), args.fire_every);
                     self.send(socket, message).await?;
                 }
                 _ = ping_timer(&mut ping_tick) => {
+                    let sent_at = Instant::now();
+                    if window.deadline.saturating_duration_since(sent_at) <= ping_timeout {
+                        ping_tick = None;
+                        continue;
+                    }
                     ping_seq = ping_seq.wrapping_add(1);
-                    let message = ClientMessage::Ping { seq: ping_seq, client_time_us: self.client_time_us() };
+                    let message = ClientMessage::Ping {
+                        seq: ping_seq,
+                        client_time_us: sent_at.duration_since(self.epoch).as_micros() as u64,
+                    };
                     self.send(socket, message).await?;
+                    self.pending_pings.push_back((ping_seq, sent_at));
                 }
                 result = self.receive(socket) => {
                     let Some(frame) = result? else { continue };
@@ -313,12 +341,24 @@ impl Session {
                                 server_time_ms: snapshot.server_time_ms,
                             }
                         }
-                        ServerMessage::Pong { seq, client_time_us, server_time_ms } => Kind::Pong {
-                            rtt: elapsed.checked_sub(Duration::from_micros(client_time_us)),
-                            seq,
-                            bytes: frame.bytes,
-                            server_time_ms,
-                        },
+                        ServerMessage::Pong { seq, client_time_us, server_time_ms } => {
+                            self.expire_pings(frame.at, args.ping_timeout_ms);
+                            let late = if let Some(index) = self.pending_pings.iter().position(|&(pending, _)| pending == seq) {
+                                self.pending_pings.remove(index);
+                                self.traffic.pongs_on_time += 1;
+                                false
+                            } else {
+                                self.traffic.pongs_late += 1;
+                                true
+                            };
+                            Kind::Pong {
+                                rtt: elapsed.checked_sub(Duration::from_micros(client_time_us)),
+                                seq,
+                                bytes: frame.bytes,
+                                server_time_ms,
+                                late,
+                            }
+                        }
                         ServerMessage::Welcome { .. } => return Err(error("Welcome が再度届きました")),
                     };
                     self.record_with_preceding(frame.at, kind, initial_gap);
@@ -326,6 +366,22 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    fn expire_pings(&mut self, now: Instant, timeout_ms: u64) {
+        let timeout = Duration::from_millis(timeout_ms);
+        while let Some(&(seq, sent_at)) = self.pending_pings.front() {
+            if now.duration_since(sent_at) < timeout {
+                break;
+            }
+            self.pending_pings.pop_front();
+            self.record_ping_timeout(now, seq, timeout_ms);
+        }
+    }
+
+    fn record_ping_timeout(&mut self, at: Instant, seq: u32, timeout_ms: u64) {
+        self.traffic.ping_timeouts += 1;
+        self.record(at, Kind::PingTimeout { seq, timeout_ms });
     }
 
     async fn send(&mut self, socket: &mut Socket, message: ClientMessage) -> Result<(), Kind> {
@@ -611,7 +667,13 @@ mod tests {
             }
         });
 
-        let args = Arc::new(Args::parse_from(["edge-bot", "--players", "1"]));
+        let args = Arc::new(Args::parse_from([
+            "edge-bot",
+            "--players",
+            "1",
+            "--ping-timeout-ms",
+            "250",
+        ]));
         let (records_tx, mut records_rx) = mpsc::unbounded_channel();
         let (ready_tx, mut ready_rx) = mpsc::channel(1);
         let (start_tx, start_rx) = watch::channel(None);
@@ -670,6 +732,7 @@ mod tests {
                     tick: Some(tick), ..
                 } => assert_eq!(u64::from(tick), snapshots),
                 Kind::Closed(_) => {}
+                Kind::PingTimeout { .. } => {}
                 _ => panic!("予期しない計測記録です"),
             }
         }
@@ -679,6 +742,136 @@ mod tests {
         assert_eq!(traffic.interrupted, 0);
         assert_eq!(traffic.hello, 1);
         assert_eq!(traffic.received, 1 + snapshots + pongs);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn session_counts_missing_and_late_pongs_and_stops_sending_before_deadline() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            stream.set_nodelay(true).unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            let mut bytes = Vec::new();
+            ServerMessage::Welcome {
+                protocol_version: PROTOCOL_VERSION,
+                player_id: PlayerId(7),
+                tick_hz: 30,
+                max_players: MAX_PLAYERS as u8,
+            }
+            .encode(&mut bytes);
+            socket.send(Message::Binary(bytes.into())).await.unwrap();
+
+            let mut pings = Vec::new();
+            while let Some(message) = socket.next().await {
+                let payload = match message.unwrap() {
+                    Message::Binary(payload) => payload,
+                    Message::Close(_) => {
+                        socket.flush().await.unwrap();
+                        break;
+                    }
+                    other => panic!("バイナリメッセージを期待しました ({other:?})"),
+                };
+                let ClientMessage::Ping {
+                    seq,
+                    client_time_us,
+                } = ClientMessage::decode(&payload).unwrap()
+                else {
+                    continue;
+                };
+                pings.push(client_time_us);
+                if seq == 2 {
+                    time::sleep(Duration::from_millis(180)).await;
+                } else if seq == 3 {
+                    continue;
+                }
+                let mut bytes = Vec::new();
+                ServerMessage::Pong {
+                    seq,
+                    client_time_us,
+                    server_time_ms: 0,
+                }
+                .encode(&mut bytes);
+                socket.send(Message::Binary(bytes.into())).await.unwrap();
+            }
+            pings
+        });
+
+        let args = Arc::new(Args::parse_from([
+            "edge-bot",
+            "--ping-hz",
+            "20",
+            "--ping-timeout-ms",
+            "100",
+        ]));
+        let timeout = Duration::from_millis(args.ping_timeout_ms);
+        let (records_tx, mut records_rx) = mpsc::unbounded_channel();
+        let (ready_tx, mut ready_rx) = mpsc::channel(1);
+        let (start_tx, start_rx) = watch::channel(None);
+        let epoch = Instant::now();
+        let task = tokio::spawn(run(
+            0,
+            epoch,
+            args,
+            format!("ws://{addr}").into(),
+            records_tx,
+            ready_tx,
+            start_rx,
+        ));
+        let (traffic, pings, cutoff) = time::timeout(Duration::from_secs(3), async {
+            ready_rx.recv().await;
+            let start = Instant::now();
+            let deadline = start + Duration::from_millis(800);
+            start_tx.send_replace(Some(Window { start, deadline }));
+            (
+                task.await.unwrap(),
+                server.await.unwrap(),
+                deadline - timeout,
+            )
+        })
+        .await
+        .expect("3 秒以内に計測を完了する");
+
+        assert_eq!(traffic.interrupted, 0);
+        assert_eq!(traffic.pings, pings.len() as u64);
+        assert_eq!(traffic.pings, traffic.pongs_on_time + traffic.ping_timeouts);
+        assert!(traffic.pongs_on_time > 0, "期限内の応答が必要です");
+        assert!(traffic.pongs_late > 0, "期限後の応答が必要です");
+        assert!(
+            pings
+                .into_iter()
+                .all(|time| epoch + Duration::from_micros(time) < cutoff),
+            "締め切りまでに応答期限を確保できない Ping が送られました"
+        );
+
+        let records: Vec<_> = std::iter::from_fn(|| records_rx.try_recv().ok())
+            .flat_map(RecordBatch::into_records)
+            .collect();
+        let expired: Vec<_> = records
+            .iter()
+            .filter_map(|record| match record.kind {
+                Kind::PingTimeout {
+                    seq,
+                    timeout_ms: 100,
+                } => Some(seq),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(expired.len() as u64, traffic.ping_timeouts);
+        assert!(
+            expired.contains(&2),
+            "期限後に応答した Ping も未応答に数える"
+        );
+        assert!(expired.contains(&3), "応答がない Ping を未応答に数える");
+        assert!(records.iter().any(|record| matches!(
+            record.kind,
+            Kind::Pong {
+                seq: 2,
+                late: true,
+                rtt: Some(_),
+                ..
+            }
+        )));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

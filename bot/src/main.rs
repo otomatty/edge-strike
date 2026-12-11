@@ -50,6 +50,8 @@ struct Args {
     hint: Option<String>,
     #[arg(long, default_value_t = 2, value_parser = value_parser!(u32).range(0..=20))]
     ping_hz: u32,
+    #[arg(long, default_value_t = 1000, value_parser = value_parser!(u64).range(1..=60000))]
+    ping_timeout_ms: u64,
     #[arg(long, default_value_t = 10)]
     fire_every: u32,
     #[arg(long, default_value_t = 200)]
@@ -139,7 +141,7 @@ async fn run(args: Args, epoch: Instant) -> Result<bool, Box<dyn Error>> {
     }
     let samples = writer.await??;
     let summary = stats::Summary::new(samples, start.duration_since(epoch), &args);
-    let succeeded = summary.succeeded();
+    let succeeded = summary.succeeded(&args, &traffic);
     summary.print(&args, &traffic);
     Ok(succeeded)
 }
@@ -172,6 +174,7 @@ mod tests {
             ("--rays", ["-1", "4097"]),
             ("--rewind", ["-1", "65"]),
             ("--ping-hz", ["-1", "21"]),
+            ("--ping-timeout-ms", ["0", "60001"]),
             ("--timer", ["invalid", "Interval"]),
         ] {
             for value in values {
@@ -190,5 +193,16 @@ mod tests {
             ])
             .is_ok()
         );
+    }
+
+    #[test]
+    fn ping_timeout_argument_defaults_and_accepts_bounds() {
+        let defaults = Args::parse_from(["edge-bot"]);
+        assert_eq!(defaults.ping_timeout_ms, 1000);
+        for ms in [1, 60000] {
+            let args = Args::try_parse_from(["edge-bot", "--ping-timeout-ms", &ms.to_string()])
+                .expect("期限の範囲の端を指定できる");
+            assert_eq!(args.ping_timeout_ms, ms);
+        }
     }
 }
