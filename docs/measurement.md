@@ -52,6 +52,30 @@ curl -i http://127.0.0.1:8787/room/bench/info
 
 プロキシの環境変数がある環境では `NO_PROXY=127.0.0.1,localhost` を付ける。ローカルの workerd では I/O がなくても時計が進むため、ローカルの数値は本番の代わりにならない。 [D](#出典)
 
+### Windows(PowerShell)で動かす
+
+2026-12-11、Windows 11、Windows PowerShell 5.1、Wrangler 4.173.1 で確かめた。Windows PowerShell 5.1 では `&&` が使えず、`curl` は `Invoke-WebRequest` の別名なので `curl.exe` と書く。環境変数は `export` の代わりに `$env:名前 = '値'` で設定する。
+
+```powershell
+rustup target add wasm32-unknown-unknown
+cargo install "worker-build@^0.9"
+$env:X_LOCAL_OBSERVABILITY = 'false'
+Set-Location server-do
+npx wrangler dev --port 8787
+```
+
+別のターミナルで、リポジトリのルートから実行する。
+
+```powershell
+cargo run --release -p edge-bot -- --players 2 --duration-secs 10 --out out/bot.csv
+curl.exe -i http://127.0.0.1:8787/room/bench/info
+```
+
+- Wrangler 4.173.1 の `wrangler dev` は、既定でリクエストのトレースをローカルに記録する。WebSocket のメッセージも 1 件ずつ `hibernatableWebSocket` のスパンとして記録する（ボット約 10 回の実行で 30,740 件）。8 体以上では 150〜520 ms の配信停止が出た。`X_LOCAL_OBSERVABILITY=false` で記録を切ると停止は出なくなった（数値は §10）。bash では `X_LOCAL_OBSERVABILITY=false npx wrangler dev --port 8787` とする。変数名は Wrangler 4.173.1 の `wrangler-dist/cli.js` で確認した。§10 のクラウドの計測（Wrangler 4.172.1）で記録が有効だったかは未確認。
+- Windows のローカル workerd では、タイマーが約 15.6 ms 刻みで発火するとみられる（トレースの記録なしの計測で、受信間隔が次の値に分かれた。刻みの出どころは未確認）。`timer=interval` の 33 ms は 31 ms か 47 ms、17 ms は 17〜18 ms か 31 ms になり、受信率が名目より大きく下がる。`timer=timeout` は絶対目標時刻に合わせ直すので、平均の間隔は名目どおりになる（30 Hz で受信率 100.00%）。Windows のローカルの `interval` の数値は、Linux のローカルとも本番とも比べられない。
+- 初回の `wrangler dev` は、WASM のリリースビルドで待ち受け開始まで約 8 分かかった。2 回目は約 1.5 分。
+- この手順書の bash のコードブロックは、Git for Windows の Git Bash ではそのまま動く。§3 の `export` と `curl -i`、§8 の `bench` 関数と #3 のループはローカルの URL で動作を確認した。§4 の `read -r -p` と `(cd … && …)`、#4 の `${MATCH_URL#wss://}` は構文だけ確認した。動かないのは #6 の `tc` だけ。
+
 ## 4. デプロイして測る（本人が実行）
 
 この検証は issue #2 の注意に従い Workers Paid を前提とする。`wrangler.toml` の `name` は `edge-strike-match`。`wrangler deploy` は本人が打つ。Claude は実行しない。 [issue #2](https://github.com/otomatty/edge-strike/issues/2)、[wrangler.toml](../server-do/wrangler.toml)
@@ -63,6 +87,18 @@ curl -i http://127.0.0.1:8787/room/bench/info
 read -r -p 'workers.dev のサブドメイン: ' subdomain
 MATCH_URL="wss://edge-strike-match.${subdomain}.workers.dev"
 cargo run --release -p edge-bot -- --url "$MATCH_URL" --players 2 --duration-secs 30
+```
+
+PowerShell では次のとおり。デプロイを伴うため、この PowerShell 版は未実行。
+
+```powershell
+Set-Location server-do
+npx wrangler login
+npx wrangler deploy
+Set-Location ..
+$subdomain = Read-Host 'workers.dev のサブドメイン'
+$MATCH_URL = "wss://edge-strike-match.$subdomain.workers.dev"
+cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 30
 ```
 
 ## 5. ボットの引数
@@ -220,6 +256,61 @@ done
 
 `rays` は毎ティック [hitscan](../shared/src/hit.rs) を追加実行する。`rewind` は履歴にある範囲で過去の位置を参照する。本番の DO 自身の時計では CPU 時間を測れない。ローカルの `wrangler dev` では時計が進むので CPU プロファイルを取れる。メモリ使用量を測る実装はなく、ダッシュボードでの確認は未確認。 [room.rs](../server-do/src/room.rs)、[D](#出典)
 
+### PowerShell で測る
+
+§4 の PowerShell 版で `$MATCH_URL` を設定したターミナルに貼る。`bench` 関数と #3 のループは、ローカルの `ws://127.0.0.1:8787` に向けて動作を確かめた（2026-12-11）。本番に向けた実行は未実施。
+
+```powershell
+$run_id = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+function bench {
+  $room = "$($args[0])-$run_id"
+  $rest = @($args | Select-Object -Skip 1)
+  cargo run --release -p edge-bot -- --url $MATCH_URL --room $room --out "out/$room.csv" @rest
+}
+```
+
+```powershell
+# #3
+foreach ($hz in 30, 60) {
+  foreach ($timer in 'interval', 'timeout') {
+    bench "tick-$hz-$timer" --tick-hz $hz --timer $timer --duration-secs 600
+  }
+}
+```
+
+```powershell
+# #4。家庭用回線とモバイル回線に接続した状態でそれぞれ実行
+$run_id = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+bench tokyo-default
+bench tokyo-apac-ne --hint apac-ne
+curl.exe -i "$($MATCH_URL -replace '^ws', 'http')/room/tokyo-apac-ne-$run_id/info"
+```
+
+```powershell
+# #5
+foreach ($players in 2, 4, 8, 12, 16) {
+  foreach ($hz in 30, 60) {
+    bench "players-$players-$hz" --players $players --tick-hz 30 --input-hz $hz
+  }
+}
+```
+
+```powershell
+# #7
+foreach ($rays in 0, 200, 1000, 4096) {
+  foreach ($rewind in 0, 6, 12) {
+    bench "cpu-$rays-$rewind" --players 8 --rays $rays --rewind $rewind
+  }
+}
+```
+
+```powershell
+# #8
+bench cost --duration-secs 600
+```
+
+#6 の `tc` は Linux のコマンドで、Windows にはない。Windows で損失 3%・遅延 20 ms を再現する方法は未確認。Linux か macOS の PC から測るか、Windows で使える手段を別途確かめる。
+
 ### #8 の試算
 
 | 項目 | 式・単価 |
@@ -259,6 +350,39 @@ t_ms,bot,player_id,kind,server_tick,tick_gap,interval_ms,rtt_ms,ack_delay_ms,byt
 127.363,1,1,snapshot,3,1,33.945,,33.985,74,2,0,3,1796893551699,
 ```
 
+### Windows のローカルで確かめた結果
+
+2026-12-11、Windows 11 のローカル PC（論理 16 コア）、Wrangler 4.173.1 のローカル workerd。ボットは `--release` で実行した。単位は ms。本番の数値ではない。同じ PC で Bevy のクライアントとブラウザーが動いていた（計測の合間に測った CPU 使用率は 7〜29%）。
+
+`X_LOCAL_OBSERVABILITY=false`（トレースの記録なし）。
+
+| 条件 | 受信間隔 中央値 / p95 / p99 / 最大 | 往復遅延 中央値 / p99 | 入力の反映 中央値 / p99 | Snapshot 受信率 |
+|---|---|---|---|---|
+| 2 体、30Hz、`timer=interval`、10 秒 | 45.46 / 48.08 / 48.59 / 51.96 | 2.35 / 4.41 | 16.82 / 33.90 | 78.89% |
+| 2 体、60Hz、`timer=interval`、5 秒 | 30.51 / 32.11 / 32.99 / 33.42 | 2.14 / 4.07 | 16.83 / 33.26 | 60.83% |
+| 8 体、60Hz、`timer=timeout`、`rays=500`、`rewind=6`、10 秒(1 回目) | 16.06 / 28.54 / 31.48 / 58.12 | 4.57 / 8.35 | 17.55 / 27.88 | 98.33% |
+| 同上(2 回目) | 16.03 / 28.04 / 30.36 / 71.08 | 4.47 / 9.82 | 17.56 / 21.30 | 99.63% |
+| 16 体、30Hz、`timer=interval`、10 秒 | 37.13 / 47.30 / 48.72 / 89.50 | 6.34 / 13.91 | 17.69 / 39.30 | 84.81% |
+
+4 条件とも接続成功は全数、途中切断は 0 体、200 ms を超えた停止は 0 回。2 体・30Hz・`timer=timeout`・10 秒では、受信間隔の中央値 31.79、p99 47.68、最大 48.29、受信率 100.00%。
+
+既定（トレースの記録あり）。
+
+| 条件 | 受信間隔 中央値 / p95 / p99 / 最大 | 往復遅延 中央値 / p99 | 入力の反映 中央値 / p99 | Snapshot 受信率 |
+|---|---|---|---|---|
+| 2 体、30Hz、`timer=interval`、10 秒 | 36.96 / 41.41 / 43.83 / 49.10 | 4.26 / 15.77 | 16.50 / 40.27 | 89.63% |
+| 2 体、60Hz、`timer=interval`、5 秒 | 21.86 / 32.35 / 33.28 / 33.53 | 3.92 / 13.33 | 19.63 / 33.48 | 73.33% |
+| 8 体、60Hz、`timer=timeout`、`rays=500`、`rewind=6`、10 秒(1 回目) | 17.03 / 29.21 / 81.88 / 315.08 | 12.84 / 133.88 | 18.30 / 71.60 | 85.93% |
+| 同上(2 回目) | 17.54 / 30.90 / 76.66 / 148.35 | 13.67 / 113.19 | 22.35 / 98.60 | 84.81% |
+| 同上(3 回目) | 17.38 / 40.90 / 154.01 / 444.74 | 21.22 / 264.10 | 22.81 / 117.60 | 72.22% |
+| 16 体、30Hz、`timer=interval`、10 秒 | 71.29 / 167.66 / 243.75 / 250.88 | 44.14 / 145.25 | 66.57 / 189.70 | 41.48% |
+
+記録ありでは、8 体の 3 回のうち 2 回と 16 体で 200 ms を超える停止が出た。`rays=0`・`rewind=0` の 8 体でも最大 446 ms の停止が出たので、原因はレイ判定の負荷ではない。途中切断はどの条件でも 0 体。
+
+記録ありの 2 体では `interval` の間隔が記録なしより短い。理由は未確認。クラウドの表との差のうち、`interval` の間隔と受信率は Windows のタイマーの刻み（§3）による。
+
+§6 の応答も同じ環境で確かめた。`/health` は `ok`、実行中の `/info` は 9 項目の JSON と `x-entry-colo: NRT` を返した。不正な部屋名・不正な `hint`・空の部屋への不正な設定値は 400、Upgrade のない `/ws` は 426、16 人の部屋への 17 本目は 503 だった。版の違う `Hello` は WS 4000、テキストと不正なバイナリは WS 4001 だった。参加者がいる部屋に別の設定で入ると、先の設定（`Welcome` の `tick_hz`）のままだった。全員が抜けると `/info` は初期値に戻った。
+
 ## 11. 未確認の点
 
 - 実際の Cloudflare 上での挙動すべて。ティックの揺れ、休止と復元、location hint と実際の DO の拠点、`x-entry-colo`、`overloaded` の出方、CPU・メモリのダッシュボード表示、課金の実測を含む。
@@ -266,6 +390,9 @@ t_ms,bot,player_id,kind,server_tick,tick_gap,interval_ms,rtt_ms,ack_delay_ms,byt
 - issue #5・#7 の「1 DO あたり毎秒約 1,000 リクエストが目安」「メモリ 128 MB」は再確認していない。 [F](#出典)
 - location hint の `wnam` など、アジア太平洋以外の値の一覧。
 - クラウドのセッションから `developers.cloudflare.com` に直接つなげなかったため、Cloudflare の資料は Web 検索結果の要約と引用で確認した。本人が各ページを開いて確かめ直す。
+- Windows での #6（損失 3%・遅延 20 ms）の再現方法。§4 と §8 の PowerShell 版のうち、デプロイと本番に向けた実行。
+- ローカルの `wrangler dev` では、426 の応答に `Upgrade: websocket` ヘッダーが付かなかった（[lib.rs](../server-do/src/lib.rs) では付けている）。本番で付くかは未確認。
+- Windows のボットで、入力の送信間隔がタイマーの刻みの影響を受けていないか（送信件数は名目どおりだった）。
 
 ## 12. 出典
 
