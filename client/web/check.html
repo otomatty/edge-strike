@@ -35,8 +35,11 @@
 <a href="/">ロビーへ戻る</a>
 <table id="players"><tr><th>プレイヤー</th><th>位置 (x, z)</th></tr></table>
 <script>
-  const SERVER = "wss://edge-strike-match.saedgewell.workers.dev";
-  const room = (new URLSearchParams(location.search).get("room") ?? "lobby").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "lobby";
+  const params = new URLSearchParams(location.search);
+  // ?server=ws://127.0.0.1:8787 でローカルの試合サーバーにつなぐ。
+  const requested = params.get("server") ?? "";
+  const SERVER = /^wss?:\/\/[A-Za-z0-9.:-]+$/.test(requested) ? requested : "wss://edge-strike-match.saedgewell.workers.dev";
+  const room = (params.get("room") ?? "lobby").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "lobby";
   const $ = (id) => document.getElementById(id);
   $("room").textContent = room;
   const ws = new WebSocket(`${SERVER}/room/${room}/ws`);

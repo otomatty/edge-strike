@@ -17,8 +17,8 @@ cargo run -p edge-client -- --preset low
 ロビーから部屋に入り、試合サーバー (`server-do`) と WebSocket でつないで、同じ部屋の相手と撃ち合えるかを確かめるための最小構成です。
 
 - 入口は `client/web/` の Worker (`edge-strike-web`) です。`/` がロビー、`/play?room=<部屋名>` がゲーム画面、`/api/room/<部屋名>/info` が部屋の人数 (試合サーバーへサービスバインディングで中継) です。
-- 画面のファイルは `client/web/lobby.html`、`client/web/play.html`、`client/web/check.html` と、`client/web/build.sh` で作る `pkg/edge_client.js`、`pkg/edge_client_bg.wasm` です。Worker は `ASSET_BASE` (配信用ブランチ `web-dist` のコミット) からこれらを取って返します。
-- `/check?room=<部屋>` は描画せずに通信だけを確かめるページです。ゲームと同じ形式で試合サーバーにつなぎ、部屋の人数、ティック、往復の時間、命中数を出します。WebGL2 が使えない環境（GPU の無いブラウザなど）で使います。wasm は `gzip -9` で圧縮した `edge_client_bg.wasm.gz` を置き、圧縮したまま返します。
+- 画面のファイルは `client/web/lobby.html`、`client/web/play.html`、`client/web/check.html` と、`client/web/build.sh` で作る `pkg/edge_client.js`、`pkg/edge_client_bg.wasm` です。Worker は `ASSET_BASE` (配信用ブランチ `web-dist` のコミット) からこれらを取って返します。wasm は `gzip -9` で圧縮した `edge_client_bg.wasm.gz` を置き、圧縮したまま返します。
+- `/check?room=<部屋>` は描画せずに通信だけを確かめるページです。ゲームと同じ形式で試合サーバーにつなぎ、部屋の人数、ティック、往復の時間、命中数を出します。WebGL2 が使えない環境（GPU の無いブラウザなど）で使います。`?server=ws://127.0.0.1:8787` で試合サーバーを差し替えられます。
 - 通信するときはサーバーの仮の部屋 (`server-do/src/room.rs` の `ARENA_LIMIT` と `BLOCKERS`) と同じ配置の広場 `MapDef::arena` を使います。
 - 自分と相手の位置はサーバーのスナップショットをそのまま使います (クライアント予測なし)。命中はサーバーが数えた数 (`SERVER HITS`) を出すだけで、体力・勝敗・ジャンプはまだありません。
 
@@ -28,6 +28,33 @@ cargo run -p edge-client -- --preset low
 # wrangler.toml の ASSET_BASE をそのコミットに合わせる
 cd client/web && npx wrangler deploy
 ```
+
+### ローカルで確かめる
+
+画面の確認はローカルの PC で行います（クラウドのブラウザには WebGL2 がなく、ゲーム画面を描けない）。bash（Windows では Git Bash）でターミナルを 3 つ使います。
+
+```sh
+# 1. 試合サーバー（初回のビルドは数分かかる。手順の詳細は docs/measurement.md の「ローカルで動かす」）
+cargo install "worker-build@^0.9"
+cd server-do && npx wrangler dev --port 8787
+
+# 2. ブラウザ版をローカルの試合サーバー向けにビルドする（初回だけ準備が要る）
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130   # Cargo.lock の wasm-bindgen と同じ版
+EDGE_SERVER_URL=ws://127.0.0.1:8787 ./client/web/build.sh
+
+# 3. 画面のファイルを配る
+python -m http.server 8000 --directory client/web
+```
+
+ブラウザで次を開いて確かめます。
+
+1. `http://localhost:8000/play.html?room=room-1` を開くと、広場が描かれ、左上に `ONLINE` と自分の番号 (`P0`) が出る。
+2. 同じ URL を 2 つ目のタブで開くと、`PLAYERS 2` になり、相手が赤いカプセルで見える。
+3. 相手を狙って撃つと、左上の `SERVER HITS` が増える。
+4. 描画が出ないときは、`http://localhost:8000/check.html?room=room-1&server=ws://127.0.0.1:8787` で通信だけを確かめられる。
+
+ロビー (`lobby.html`) の人数表示は Worker の中継を使うため、この手順では出ません。
 
 ## 操作
 
