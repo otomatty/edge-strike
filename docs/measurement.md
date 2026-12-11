@@ -21,6 +21,8 @@
 
 アラームは 1 DO に 1 つで、少なくとも 1 回実行され、失敗時は指数バックオフで再試行する。時刻は ms 精度で指定できるが、旧 KV ストレージの資料では通常は数 ms 以内、保守や障害で最大約 1 分遅れる場合がある。33 ms ごとに `setAlarm` をかけ直すと毎回ストレージに書くとみられ、間隔の保証もないため採用しなかった。 [A](#出典)
 
+`timer=timeout` が遅れて予定を飛ばしたときは、飛ばした数だけ部屋のティック番号を進める。次の Snapshot の番号は `前回 + 1 + 飛ばした数` になり、ボットの `tick_gap` と要約の「飛んだティック数の合計」で分かる。Snapshot の長さを変えずに済み、どの時点で飛んだかがボットの CSV に残るので、この方法にした。`/info` の `ticks_skipped` にも累計を出すが、全員が抜けると 0 に戻るので、読めるのは実行中だけ。飛ばした分のシミュレーションは進めない（移動は 1 ティック分のまま）。`timer=interval` には予定を飛ばす処理がなく、遅れは受信間隔の伸びとしてだけ見える。 [lib.rs](../server-do/src/lib.rs)、[room.rs](../server-do/src/room.rs)
+
 postcard / bincode は、可変長整数を使うと値でサイズが変わり、依存も増えるため採用しなかった。サイズの実測比較は未実施。
 
 | 方向 | メッセージ | バイト数 |
@@ -116,9 +118,10 @@ cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 
 | `--room` | 部屋名 | `bench` |
 | `--timer` | DO のタイマー（`interval` / `timeout`） | `interval` |
 | `--rays` | 1 ティックあたりの追加レイ判定数（0〜4096） | `0` |
-| `--rewind` | 当たり判定で参照する位置履歴の巻き戻し（0〜64 ティック） | `0` |
+| `--rewind` | ラグ補償を模した巻き戻し（0〜64 ティック）。0 では位置履歴を使わない。1 以上では射撃・負荷用レイごとに標的を過去の位置へ補間する（§8） | `0` |
 | `--hint` | DO の location hint | 指定なし |
 | `--ping-hz` | ボット 1 体あたりの Ping 送信レート（0〜20 Hz、0 で停止） | `2` |
+| `--ping-timeout-ms` | Pong を待つ期限（1〜60000 ms）。超えた Ping は未応答に数える。Ping は計測終了の期限ぶん前までしか送らない | `1000` |
 | `--fire-every` | Input 何件ごとに発砲するか（0 で停止） | `10` |
 | `--stall-ms` | 受信停止を数えるしきい値（ms、超過で計上） | `200` |
 | `--warmup-secs` | 計測開始後、要約の時間集計から外す秒数 | `1` |
@@ -130,7 +133,7 @@ cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 
 |---|---|
 | `/health` | `ok` |
 | `/room/{name}/ws` | WebSocket にアップグレードして `Welcome` を返す |
-| `/room/{name}/info` | JSON の `tick_hz`、`timer`、`rays`、`rewind`、`players`、`tick`、`server_time_ms`、`inputs_received`、`snapshots_sent`。入口で拠点情報が取れれば `x-entry-colo` ヘッダーも付く |
+| `/room/{name}/info` | JSON の `tick_hz`、`timer`、`rays`、`rewind`、`players`、`tick`、`server_time_ms`、`inputs_received`、`snapshots_sent`、`ticks_skipped`（`timer=timeout` が飛ばした予定の累計）。入口で拠点情報が取れれば `x-entry-colo` ヘッダーも付く |
 
 部屋名は英数字・`_`・`-` の 1〜64 文字。部屋の設定は空の部屋に最初に入る接続で決まり、参加者がいる間は後続の接続で変わらない。全員が抜けると設定とカウンターは初期値に戻る。
 
@@ -139,7 +142,7 @@ cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 
 | `tick_hz` | `/ws`。30 / 60 Hz | `30` |
 | `timer` | `/ws`。`interval` / `timeout` | `interval` |
 | `rays` | `/ws`。追加のレイ判定数、0〜4096 | `0` |
-| `rewind` | `/ws`。位置履歴の巻き戻し、0〜64 ティック | `0` |
+| `rewind` | `/ws`。ラグ補償を模した巻き戻し、0〜64 ティック | `0` |
 | `hint` | `/ws` と `/info`。入口の形式チェックは英小文字・`-` の 1〜16 文字。配置に効くのは DO への最初の `get()` だけ | 指定なし |
 
 | HTTP / 切断コード | 条件 |
@@ -159,24 +162,31 @@ cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 
 | `t_ms` | ボットプロセス起動時の基準からの経過（ms） | 全行 |
 | `bot` | ボット番号（0 始まり） | 全行 |
 | `player_id` | `Welcome` で割り当てられた ID | 全種別。割り当て前は空欄 |
-| `kind` | 記録の種類。`gap_at_start` は最初の `snapshot` の直前に同じ受信時刻で記録する。`gap_at_end` は直後の `closed` / `error` と同じ終了時刻で記録する | 全行 |
+| `kind` | 記録の種類。`gap_at_start` は最初の `snapshot` の直前に同じ受信時刻で記録する。`gap_at_end` は直後の `closed` / `error` と同じ終了時刻で記録する。`ping_timeout` は、Ping が `--ping-timeout-ms` 以内に返らなかったとき（検出した時刻）と、計測終了・切断の時点で未応答だったとき（終了時刻）に記録する | 全行 |
 | `server_tick` | 受信した Snapshot のティック番号。`gap_at_start` は最初、`gap_at_end` は最後に受信した番号（受信なしなら空欄） | `snapshot`、`gap_at_start`、`gap_at_end` |
-| `tick_gap` | 同じボットの前回受信からのティック番号差 | `snapshot`（初回は空欄） |
+| `tick_gap` | 同じボットの前回受信からのティック番号差。`timer=timeout` が予定を飛ばすと `1 + 飛ばした数` になる | `snapshot`（初回は空欄） |
 | `interval_ms` | 前回 Snapshot 受信からの間隔。`gap_at_start` は計測開始と準備中の最後の受信のうち遅い方から初回受信まで。`gap_at_end` は最後の受信から終了まで（受信なしなら計測開始から） | `snapshot`（初回は空欄）、`gap_at_start`、`gap_at_end` |
 | `rtt_ms` | 接続開始から Welcome 受信まで、または Ping から Pong まで | `connected`、`pong`（差を計算できたとき） |
 | `ack_delay_ms` | Input 送信から、その ack を含む Snapshot 受信まで | `snapshot`（ack の連番が増え、差を計算できたとき） |
 | `bytes` | 受信したバイナリメッセージのバイト数 | `snapshot`、`pong` |
 | `players` | Snapshot に含まれる人数 | `snapshot` |
 | `hits` | そのティックで命中と判定した数 | `snapshot` |
-| `seq` | ack の入力連番（未受信なら 0）、または Ping の連番 | `snapshot`、`pong` |
+| `seq` | ack の入力連番（未受信なら 0）、または Ping の連番 | `snapshot`、`pong`、`ping_timeout` |
 | `server_time_ms` | 診断用のサーバー壁時計（ms） | `snapshot`、`pong` |
-| `detail` | `tick_hz=…`、切断理由、またはエラー内容 | `connected`、`closed`、`error` |
+| `detail` | `tick_hz=…`、切断理由、エラー内容、`late`（期限後に届いた Pong）、または `timeout_ms=…`（未応答にした Ping の期限） | `connected`、`closed`、`error`、`pong`（期限後だけ）、`ping_timeout` |
 
 | 要約の指標 | 読み方 |
 |---|---|
 | 受信間隔 | 同じボットが連続して受け取った Snapshot の間隔 |
 | 往復遅延 | アプリの Ping 送信から Pong 受信まで。接続時の `rtt_ms` は含めない |
 | 入力の反映までの時間 | Input 送信から新しい ack を含む Snapshot の受信まで。ティック待ちも含む |
+| ボットごとの受信間隔 p99 の最悪値 | ボットごとにウォームアップ後の受信間隔の p99 を求めた中の最大。全体の p99 に埋もれる 1 体の不調を見る |
+| ボットごとの Snapshot 受信率の最悪値 | ボットごとの `ウォームアップ後の受信件数 ÷ (名目の --tick-hz × 対象秒数)` の最小。1 件も受け取っていない接続済みのボットは 0% |
+| 飛んだティック数の合計 | ウォームアップ後の Snapshot で、`tick_gap` が 2 以上のときの `tick_gap − 1` の総和。全ボットの合算なので、サーバーが 1 回飛ばすと接続数ぶん増える |
+| Ping の送信・期限内の応答・未応答 | 計測全体の件数。`送信 = 期限内の応答 + 未応答`。期限後に届いた応答は未応答の内訳で、往復遅延の分布には入る |
+| 判定 | 全ボットが接続に成功し、途中切断が 0 体で、Snapshot を 1 件以上受け取ったときだけ `成功`（終了コード 0）。それ以外は `失敗`（終了コード 1）。受信間隔や往復遅延の値は判定に使わない |
+
+往復遅延の送信時刻は送信処理の前に読むので、送信待ちの時間も含む。返らなかった Ping は分布に入らないので、未応答の件数と合わせて読む。
 
 要約の時間集計は記録時刻が `--warmup-secs` 経過後の行を対象にする。百分位は最近傍順位法で、昇順の `ceil(p × n / 100)` 番目（`p` は百分率）。Snapshot 期待件数は `名目の --tick-hz × 対象秒数 × 接続成功数`。ウォームアップ後の対象秒数は `max(0, duration-secs − warmup-secs)`。
 
@@ -201,11 +211,11 @@ bench() {
 
 | issue | 測るもの | コマンド例 | 見る値 |
 |---|---|---|---|
-| [#3](https://github.com/otomatty/edge-strike/issues/3) | 30 / 60 Hz × `interval` / `timeout`。各 600 秒 | 下の #3 | 受信間隔の中央値・p99・最大 |
-| [#4](https://github.com/otomatty/edge-strike/issues/4) | 東京の家庭用回線とモバイル回線で、それぞれ `--hint apac-ne` あり・なしを比較 | 下の #4 | 往復遅延の中央値・p99 |
-| [#5](https://github.com/otomatty/edge-strike/issues/5) | 2 / 4 / 8 / 12 / 16 人 × Input 30 / 60 Hz（配信 30 Hz） | 下の #5 | #3 の指標、途中切断数、CSV の `error` / `closed` の `detail` に `overloaded` が出るか |
-| [#6](https://github.com/otomatty/edge-strike/issues/6) | ボット側 PC で損失 3%・遅延 20 ms | 下の #6。macOS は Network Link Conditioner で同じ条件を適用し、`bench loss --stall-ms 200` を実行してから解除 | 最長の受信間隔、200 ms を超えた停止回数（どちらも `gap_at_start` と `gap_at_end` を含む）、終了まで 200 ms を超えて止まったボット数 |
-| [#7](https://github.com/otomatty/edge-strike/issues/7) | 8 人で `rays` 0 / 200 / 1000 / 4096 × `rewind` 0 / 6 / 12 | 下の #7 | 受信間隔の伸び、ダッシュボードの CPU 時間 |
+| [#3](https://github.com/otomatty/edge-strike/issues/3) | 30 / 60 Hz × `interval` / `timeout`。各 600 秒 | 下の #3 | 受信間隔の中央値・p99・最大、飛んだティック数の合計（`timeout`） |
+| [#4](https://github.com/otomatty/edge-strike/issues/4) | 東京の家庭用回線とモバイル回線で、それぞれ `--hint apac-ne` あり・なしを比較。各 600 秒、Ping 10 Hz | 下の #4 | 往復遅延の中央値・p99、Ping の未応答の件数 |
+| [#5](https://github.com/otomatty/edge-strike/issues/5) | 2 / 4 / 8 / 12 / 16 人 × Input 30 / 60 Hz（配信 30 Hz） | 下の #5 | #3 の指標、ボットごとの最悪値 2 つ、終了コード、途中切断数、CSV の `error` / `closed` の `detail` に `overloaded` が出るか |
+| [#6](https://github.com/otomatty/edge-strike/issues/6) | ボット側 PC で、送信と受信の両方向に損失 3%・遅延 20 ms | 下の #6。macOS は Network Link Conditioner で同じ条件を適用し、`bench loss --stall-ms 200` を実行してから解除 | 最長の受信間隔、200 ms を超えた停止回数（どちらも `gap_at_start` と `gap_at_end` を含む）、終了まで 200 ms を超えて止まったボット数 |
+| [#7](https://github.com/otomatty/edge-strike/issues/7) | 8 人で `rays` 0 / 200 / 1000 / 4096 × `rewind` 0 / 6 | 下の #7 | 受信間隔の伸び、飛んだティック数の合計、ダッシュボードの CPU 時間 |
 | [#8](https://github.com/otomatty/edge-strike/issues/8) | 600 秒を 1 回 | `bench cost --duration-secs 600` | 要約の「DO リクエスト数の見積もり」とダッシュボードのリクエスト数・duration |
 
 ```bash
@@ -220,10 +230,12 @@ done
 ```bash
 # #4。家庭用回線とモバイル回線に接続した状態でそれぞれ実行
 run_id=$(date -u +%Y%m%dT%H%M%SZ)
-bench tokyo-default
-bench tokyo-apac-ne --hint apac-ne
+bench tokyo-default --duration-secs 600 --ping-hz 10
+bench tokyo-apac-ne --hint apac-ne --duration-secs 600 --ping-hz 10
 curl -i "https://${MATCH_URL#wss://}/room/tokyo-apac-ne-${run_id}/info"
 ```
+
+既定（2 体、Ping 2 Hz、30 秒）のままだと往復遅延の標本は約 116 件で、p99 は上から 2 番目の 1 件で決まる。600 秒・10 Hz にすると、2 体で約 12,000 件になる。
 
 #4 は指定あり・なしで別々の未使用の部屋名を使い、ボットを先に接続する。`/info` も DO を取得するため、確認は接続後に行う。`apac-ne` は北東アジア太平洋で、`apac-se` とともに `apac` より細かい指定。hint は指定地域からの遅延が小さくなるように配置先を選ぶ目安で、指定地への配置は保証されない。指定なしなら最初のリクエストに近い場所に作られる。`x-entry-colo` は入口 Worker の拠点を示す。DO の拠点を直接返す実装はなく、ダッシュボードでの確認は未確認。 [G](#出典)
 
@@ -237,24 +249,47 @@ done
 ```
 
 ```bash
-# #6。Linux のボット側 PC で対象インターフェース名を入力
+# #6。Linux のボット側 PC で対象インターフェース名を入力（未実行）
 read -r -p 'ネットワークインターフェース名: ' net_if
-if sudo tc qdisc add dev "$net_if" root netem loss 3% delay 20ms; then
-  bench loss --stall-ms 200
-  sudo tc qdisc del dev "$net_if" root
-fi
+# 受信方向: ifb0 に折り返して netem をかける
+sudo modprobe ifb
+sudo ip link set ifb0 up
+sudo tc qdisc add dev ifb0 root netem loss 3% delay 20ms
+sudo tc qdisc add dev "$net_if" handle ffff: clsact
+sudo tc filter add dev "$net_if" ingress u32 match u32 0 0 action mirred egress redirect dev ifb0
+# 送信方向
+sudo tc qdisc add dev "$net_if" root netem loss 3% delay 20ms
+# 両方に netem が付いたことを確かめる
+tc qdisc show dev "$net_if"
+tc qdisc show dev ifb0
+
+bench loss --stall-ms 200
+
+# ifb0 の netem が受信パケットを数え、落としていることを確かめる
+tc -s qdisc show dev ifb0
+# 解除
+sudo tc qdisc del dev "$net_if" root
+sudo tc qdisc del dev "$net_if" clsact
+sudo tc qdisc del dev ifb0 root
+sudo ip link set ifb0 down
 ```
+
+`root` の qdisc は送信方向にだけ効く。`root` の netem だけだと、Snapshot が通る下りには損失がかからず、上りの入力と TCP の ACK だけが落ちる。受信方向には、受信パケットを `ifb0` に折り返し、その `root` に netem を付ける。遅延は両方向にかかるので、往復遅延は約 40 ms 増える。手順は tc-mirred(8) の例（受信を ifb に折り返して qdisc を通す）と tc-netem(8) の書式から組み立てた。検証に使った PC は Windows で、未実行。`clsact` の削除の書き方は、確認した man ページに例がなく、tc(8) の一般形からの推定。途中で失敗したら、解除の 4 行を実行して `tc qdisc show` で消えたことを確かめてからやり直す。issue #6 の 1%・5% は、2 か所の `loss 3%` を変えて繰り返す。 [H](#出典)
 
 ```bash
 # #7
 for rays in 0 200 1000 4096; do
-  for rewind in 0 6 12; do
+  for rewind in 0 6; do
     bench "cpu-${rays}-${rewind}" --players 8 --rays "$rays" --rewind "$rewind"
   done
 done
 ```
 
-`rays` は毎ティック [hitscan](../shared/src/hit.rs) を追加実行する。`rewind` は履歴にある範囲で過去の位置を参照する。本番の DO 自身の時計では CPU 時間を測れない。ローカルの `wrangler dev` では時計が進むので CPU プロファイルを取れる。メモリ使用量を測る実装はなく、ダッシュボードでの確認は未確認。 [room.rs](../server-do/src/room.rs)、[D](#出典)
+`rays` は毎ティック [hitscan](../shared/src/hit.rs) を追加実行する。本番の DO 自身の時計では CPU 時間を測れない。ローカルの `wrangler dev` では時計が進むので CPU プロファイルを取れる。メモリ使用量を測る実装はなく、ダッシュボードでの確認は未確認。 [room.rs](../server-do/src/room.rs)、[D](#出典)
+
+`rewind` が 1 以上のときは、ラグ補償の処理を模す。射撃 1 発ごと・負荷用レイ 1 本ごとに、標的全員について位置履歴の 2 ティック（`rewind` ティック前と `rewind − 1` ティック前）を引き、その間を補間した位置で判定する。補間の位置は射手の ID かレイの通し番号から決まる固定値で、乱数は使わない。`rewind` が 0 のときは履歴を記録も参照もせず、標的の配列をティックに 1 回だけ作る。模していないものは次のとおり。巻き戻し量は部屋で共通の固定値で、射手ごとの遅延からは決めない。発砲時刻の検証、射手の位置の巻き戻し、姿勢や当たり判定の形の巻き戻しはしない。 [room.rs](../server-do/src/room.rs)
+
+履歴の参照は深さによらず同じ手間なので、`rewind` は 0 と 6 の 2 通りにした。ホスト上で `Room::step` を直接回す計測（`cargo test -p edge-server-do --release -- --ignored --nocapture step_cost`、8 人、2,000 ティック）を 3 回行うと、`rays=4096` の 1 ティックは 3.5〜4.8 ms で、`rewind` 6・12 は `rewind=0` の 0.92〜1.09 倍だった（2026-12-11、Windows のネイティブ。WASM の数値ではない）。差は実行ごとのばらつきに収まり、補間つきの巻き戻しは判定本体に比べて小さい。
 
 ### PowerShell で測る
 
@@ -281,8 +316,8 @@ foreach ($hz in 30, 60) {
 ```powershell
 # #4。家庭用回線とモバイル回線に接続した状態でそれぞれ実行
 $run_id = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
-bench tokyo-default
-bench tokyo-apac-ne --hint apac-ne
+bench tokyo-default --duration-secs 600 --ping-hz 10
+bench tokyo-apac-ne --hint apac-ne --duration-secs 600 --ping-hz 10
 curl.exe -i "$($MATCH_URL -replace '^ws', 'http')/room/tokyo-apac-ne-$run_id/info"
 ```
 
@@ -298,7 +333,7 @@ foreach ($players in 2, 4, 8, 12, 16) {
 ```powershell
 # #7
 foreach ($rays in 0, 200, 1000, 4096) {
-  foreach ($rewind in 0, 6, 12) {
+  foreach ($rewind in 0, 6) {
     bench "cpu-$rays-$rewind" --players 8 --rays $rays --rewind $rewind
   }
 }
@@ -325,10 +360,12 @@ Workers Paid の月間込み枠を引き、超過 2 項目を足す概算。WebS
 
 | 合格ライン | 対応する要約の値 |
 |---|---|
-| 30 Hz 配信で受信間隔の p99 が 50 ms 以内 | #3 の「受信間隔」p99 |
-| 東京からの往復遅延が中央値 50 ms 以内・p99 120 ms 以内 | #4 の「往復遅延」中央値・p99 |
-| 8 人・30 Hz で余裕を持って動く | #5 の接続成功数・途中切断数、受信間隔の中央値・p99・最大、Snapshot 受信率。「余裕」の数値基準は未確認 |
-| 損失 3% で受信停止が 200 ms を超えない | #6 の「最長の受信間隔」が 200 ms 以下、「200 ms を超えた停止」が 0 回。途中切断も確認する |
+| 30 Hz 配信で受信間隔の p99 が 50 ms 以内 | #3 の「受信間隔」p99 と「ボットごとの受信間隔 p99 の最悪値」。p99 だけなら 25 Hz の等間隔（40 ms）でも満たせるので、「Snapshot 受信率」と「ボットごとの Snapshot 受信率の最悪値」が名目に近いことも見る。終了コード 0 |
+| 東京からの往復遅延が中央値 50 ms 以内・p99 120 ms 以内 | #4 の「往復遅延」中央値・p99 と、Ping の未応答の件数（未応答は分布に入らない） |
+| 8 人・30 Hz で余裕を持って動く | #5 の終了コード 0（全ボットが接続し、途中切断なし）、受信間隔の中央値・p99・最大、ボットごとの最悪値 2 つ、Snapshot 受信率。「余裕」の数値基準は未確認 |
+| 損失 3% で受信停止が 200 ms を超えない | #6 の「最長の受信間隔」が 200 ms 以下、「200 ms を超えた停止」が 0 回、終了コード 0。損失を両方向にかけた手順で測る |
+
+終了コードは、全ボットの接続、途中切断の有無、Snapshot を 1 件以上受け取ったかどうかだけで決まる。受信間隔や往復遅延のしきい値は入っていないので、数値の合否は要約を読んで決める。
 
 ## 10. ローカルで確かめた結果
 
@@ -383,6 +420,18 @@ t_ms,bot,player_id,kind,server_tick,tick_gap,interval_ms,rtt_ms,ack_delay_ms,byt
 
 §6 の応答も同じ環境で確かめた。`/health` は `ok`、実行中の `/info` は 9 項目の JSON と `x-entry-colo: NRT` を返した。不正な部屋名・不正な `hint`・空の部屋への不正な設定値は 400、Upgrade のない `/ws` は 426、16 人の部屋への 17 本目は 503 だった。版の違う `Hello` は WS 4000、テキストと不正なバイナリは WS 4001 だった。参加者がいる部屋に別の設定で入ると、先の設定（`Welcome` の `tick_hz`）のままだった。全員が抜けると `/info` は初期値に戻った。
 
+### 修正後の確認
+
+2026-12-11、上と同じ Windows の環境、`X_LOCAL_OBSERVABILITY=false`。ボットの判定・Ping の台帳、サーバーの `rewind` とティック番号を直した後の確認。この節より上の表は、修正前のコードでの値。
+
+- 2 体・30Hz・`timer=interval`・10 秒。終了コード 0。受信率 83.33%、ボットごとの受信間隔 p99 の最悪値 49.04、ボットごとの受信率の最悪値 83.33%。Ping は送信 36 件、期限内の応答 36 件、未応答 0 件。
+- 8 体・60Hz・`timer=timeout`・`rays=500`・`rewind=6`・10 秒。終了コード 0。受信間隔は 16.25 / 30.48 / 32.28 / 34.77、受信率 96.48%。飛んだティック数の合計は 144（8 体の合算。1 体あたり 18）で、受信できなかった分とほぼ一致する。実行中の `/info` は `ticks_skipped` を含む 10 項目を返した。
+- 存在しないポートに向けると、接続失敗 2 体で終了コード 1。
+- 3 体のうち 1 体を TCP の中継で 4 秒後に切ると、途中切断 1 体で終了コード 1。ボットごとの受信率の最悪値は切れたボットの 36.19% だった。
+- 16 人で満員の部屋に 2 体を足すと、503 で接続失敗 2 体、終了コード 1。
+- `--ping-timeout-ms 1` では、送信 100 件、期限内の応答 4 件、未応答 96 件（すべて期限後に届いた）で、終了コードは 0。CSV には `ping_timeout` が 96 行、`detail` が `late` の `pong` が 96 行残った。
+- 8 体・60Hz・`timer=timeout`・`rays=4096` で `rewind` 0 / 6 / 12 を各 8 秒。受信率は 80〜88% で、`rewind` による差は実行ごとのばらつきに埋もれた（§8 のホスト上の計測と同じ結論）。
+
 ## 11. 未確認の点
 
 - 実際の Cloudflare 上での挙動すべて。ティックの揺れ、休止と復元、location hint と実際の DO の拠点、`x-entry-colo`、`overloaded` の出方、CPU・メモリのダッシュボード表示、課金の実測を含む。
@@ -393,12 +442,15 @@ t_ms,bot,player_id,kind,server_tick,tick_gap,interval_ms,rtt_ms,ack_delay_ms,byt
 - Windows での #6（損失 3%・遅延 20 ms）の再現方法。§4 と §8 の PowerShell 版のうち、デプロイと本番に向けた実行。
 - ローカルの `wrangler dev` では、426 の応答に `Upgrade: websocket` ヘッダーが付かなかった（[lib.rs](../server-do/src/lib.rs) では付けている）。本番で付くかは未確認。
 - Windows のボットで、入力の送信間隔がタイマーの刻みの影響を受けていないか（送信件数は名目どおりだった）。
+- #6 の `tc` と `ifb` の手順は未実行。`clsact` の削除の書き方は man ページで確認できていない。
+- WASM 上での `rewind` の負荷の差。ホストのネイティブでしか比べていない。
+- 本番で `timer=timeout` が予定を飛ばす頻度。
 
 ## 12. 出典
 
 <a id="出典"></a>
 
-確認日 2026-12-10。F の制限値は未確認。issue の計測条件とローカル結果は依頼時の記録による。
+確認日 2026-12-10。H は 2026-12-11。F の制限値は未確認。issue の計測条件とローカル結果は依頼時の記録による。
 
 | 参照 | URL |
 |---|---|
@@ -408,5 +460,6 @@ t_ms,bot,player_id,kind,server_tick,tick_gap,interval_ms,rtt_ms,ack_delay_ms,byt
 | E 料金 | [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) |
 | F 制限（未確認） | [Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/limits/) |
 | G 配置 | [Data location](https://developers.cloudflare.com/durable-objects/reference/data-location/)、[新しい Asia-Pacific location hints](https://developers.cloudflare.com/changelog/post/2026-06-19-apac-ne-apac-se-location-hints/) |
+| H tc | [tc(8)](https://man7.org/linux/man-pages/man8/tc.8.html)、[tc-netem(8)](https://man7.org/linux/man-pages/man8/tc-netem.8.html)、[tc-mirred(8)](https://man7.org/linux/man-pages/man8/tc-mirred.8.html) |
 | workers-rs | [workers-rs](https://github.com/cloudflare/workers-rs)（手元の `worker-0.9.0` と `worker-macros-0.9.0` を確認） |
-| 計測条件 | [issue #2](https://github.com/otomatty/edge-strike/issues/2)、[issue #9](https://github.com/otomatty/edge-strike/issues/9) |
+| 計測条件 | [issue #2](https://github.com/otomatty/edge-strike/issues/2)、[issue #9](https://github.com/otomatty/edge-strike/issues/9)、[issue #6](https://github.com/otomatty/edge-strike/issues/6)、[issue #7](https://github.com/otomatty/edge-strike/issues/7) |
