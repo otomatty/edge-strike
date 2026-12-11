@@ -2649,8 +2649,11 @@ dependencies = [
  "bevy",
  "clap",
  "edge-shared",
+ "js-sys",
  "ron",
  "serde",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
