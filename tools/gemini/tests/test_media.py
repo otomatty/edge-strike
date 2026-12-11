@@ -124,8 +124,8 @@ class GalleryTest(unittest.TestCase):
                     "duration_seconds": 30.0,
                 }), encoding="utf-8")
             self.assertEqual(build_gallery.main([], root=root), 0)
-            images = (root / "assets/concept/README.md").read_text()
-            sounds = (root / "assets/audio/README.md").read_text()
+            images = (root / "assets/concept/README.md").read_text(encoding="utf-8")
+            sounds = (root / "assets/audio/README.md").read_text(encoding="utf-8")
             for markdown in (images, sounds):
                 self.assertTrue(markdown.startswith(build_gallery.NOTICE))
                 self.assertIn("記録モデル", markdown)
