@@ -3,6 +3,7 @@
 const FILES = {
   "/": ["lobby.html", "text/html; charset=utf-8"],
   "/play": ["play.html", "text/html; charset=utf-8"],
+  "/check": ["check.html", "text/html; charset=utf-8"],
   "/pkg/edge_client.js": ["edge_client.js", "application/javascript; charset=utf-8"],
   // wasm は gzip で置き、圧縮したままブラウザへ渡す。
   "/pkg/edge_client_bg.wasm": ["edge_client_bg.wasm.gz", "application/wasm", "gzip"],

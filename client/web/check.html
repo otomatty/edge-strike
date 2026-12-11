@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>edge-strike 通信の確認</title>
+<style>
+  body { margin: 0; padding: 24px; background: #0b0f14; color: #e6edf3; font: 15px/1.6 system-ui, sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p { margin: 4px 0 16px; color: #9fb0c0; }
+  #state { font-size: 18px; margin: 12px 0; }
+  .ok { color: #7ee2a8; } .ng { color: #ff8a80; }
+  table { border-collapse: collapse; margin: 12px 0; }
+  td, th { padding: 4px 12px; border-bottom: 1px solid #223; text-align: left; font-variant-numeric: tabular-nums; }
+  button { font: inherit; padding: 8px 16px; margin-right: 8px; border-radius: 6px; border: 0; background: #2f81f7; color: #fff; cursor: pointer; }
+  button:disabled { background: #39424d; cursor: default; }
+  a { color: #7cb7ff; }
+</style>
+</head>
+<body>
+<h1>通信の確認</h1>
+<p>ゲームと同じ形式で試合サーバーにつなぎ、部屋の参加と命中の判定だけを確かめます。描画はしません。同じ部屋を 2 つのタブで開いてください。</p>
+<div id="state">接続中…</div>
+<table>
+  <tr><th>部屋</th><td id="room"></td></tr>
+  <tr><th>自分</th><td id="me">-</td></tr>
+  <tr><th>部屋の人数</th><td id="count">-</td></tr>
+  <tr><th>ティック</th><td id="tick">-</td></tr>
+  <tr><th>往復の時間</th><td id="rtt">-</td></tr>
+  <tr><th>撃った数</th><td id="shots">0</td></tr>
+  <tr><th>サーバーの命中数（合計）</th><td id="hits">0</td></tr>
+</table>
+<button id="fire" disabled>相手を狙って 10 発撃つ</button>
+<button id="second" type="button">同じ部屋をもう 1 つのタブで開く</button>
+<a href="/">ロビーへ戻る</a>
+<table id="players"><tr><th>プレイヤー</th><th>位置 (x, z)</th></tr></table>
+<script>
+  const SERVER = "wss://edge-strike-match.saedgewell.workers.dev";
+  const room = (new URLSearchParams(location.search).get("room") ?? "lobby").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "lobby";
+  const $ = (id) => document.getElementById(id);
+  $("room").textContent = room;
+  const ws = new WebSocket(`${SERVER}/room/${room}/ws`);
+  ws.binaryType = "arraybuffer";
+  let myId = null, tickHz = 30, seq = 0, pingSeq = 0, shots = 0, hits = 0, pendingShots = 0;
+  let players = [];
+  const now = () => BigInt(Math.round(performance.now() * 1000));
+
+  function send(bytes) { if (ws.readyState === WebSocket.OPEN) ws.send(bytes); }
+  function hello() { const b = new DataView(new ArrayBuffer(3)); b.setUint8(0, 1); b.setUint16(1, 0, true); send(b.buffer); }
+  function input(yaw, pitch, fire) {
+    const b = new DataView(new ArrayBuffer(30));
+    b.setUint8(0, 2); b.setUint32(1, ++seq, true); b.setBigUint64(5, now(), true);
+    b.setFloat32(13, 0, true); b.setFloat32(17, 0, true); b.setFloat32(21, yaw, true); b.setFloat32(25, pitch, true);
+    b.setUint8(29, fire ? 4 : 0);
+    send(b.buffer);
+  }
+  function ping() { const b = new DataView(new ArrayBuffer(13)); b.setUint8(0, 3); b.setUint32(1, ++pingSeq, true); b.setBigUint64(5, now(), true); send(b.buffer); }
+
+  ws.onopen = () => { $("state").textContent = "つながりました。参加を待っています…"; hello(); };
+  ws.onclose = (e) => { $("state").innerHTML = `<span class="ng">切断されました（${e.code} ${e.reason}）</span>`; $("fire").disabled = true; };
+  ws.onerror = () => { $("state").innerHTML = `<span class="ng">接続できませんでした</span>`; };
+  ws.onmessage = (event) => {
+    const v = new DataView(event.data);
+    const tag = v.getUint8(0);
+    if (tag === 0x81) {
+      myId = v.getUint16(3, true); tickHz = v.getUint8(5);
+      $("me").textContent = `P${myId}`;
+      $("state").innerHTML = `<span class="ok">部屋に参加しました（P${myId}）</span>`;
+      setInterval(tickInput, 1000 / tickHz);
+      setInterval(ping, 1000);
+    } else if (tag === 0x82) {
+      const tick = v.getUint32(1, true);
+      hits += v.getUint16(25, true);
+      const count = v.getUint8(27);
+      players = [];
+      for (let i = 0, o = 28; i < count; i++, o += 23) {
+        players.push({ id: v.getUint16(o, true), x: v.getFloat32(o + 2, true), y: v.getFloat32(o + 6, true), z: v.getFloat32(o + 10, true), flags: v.getUint8(o + 22) });
+      }
+      $("tick").textContent = tick; $("count").textContent = `${count} 人`; $("hits").textContent = hits;
+      $("fire").disabled = myId === null || players.length < 2;
+      const rows = players.map((p) => `<tr><td>P${p.id}${p.id === myId ? "（自分）" : ""}${p.flags & 1 ? " 発砲" : ""}</td><td>${p.x.toFixed(1)}, ${p.z.toFixed(1)}</td></tr>`);
+      $("players").innerHTML = `<tr><th>プレイヤー</th><th>位置 (x, z)</th></tr>${rows.join("")}`;
+    } else if (tag === 0x83) {
+      const sent = v.getBigUint64(5, true);
+      $("rtt").textContent = `${(Number(now() - sent) / 1000).toFixed(0)} ms`;
+    }
+  };
+
+  function aim() {
+    const me = players.find((p) => p.id === myId);
+    const other = players.find((p) => p.id !== myId);
+    if (!me || !other) return [0, 0];
+    const dx = other.x - me.x, dz = other.z - me.z, dy = other.y - me.y;
+    // サーバーの向き: dir = (-sin(yaw)cos(pitch), sin(pitch), -cos(yaw)cos(pitch))
+    return [Math.atan2(-dx, -dz), Math.atan2(dy, Math.hypot(dx, dz))];
+  }
+  function tickInput() {
+    const [yaw, pitch] = aim();
+    const fire = pendingShots > 0 && players.length >= 2;
+    if (fire) { pendingShots--; shots++; $("shots").textContent = shots; }
+    input(yaw, pitch, fire);
+  }
+  $("fire").onclick = () => { pendingShots += 10; };
+  $("second").onclick = () => window.open(location.href, "_blank");
+</script>
+</body>
+</html>
