@@ -4,8 +4,9 @@ main = "worker.js"
 compatibility_date = "2026-12-10"
 
 [vars]
-# lobby.html、play.html と、build.sh で作った pkg/ の 2 つのファイルを置いた GitHub リリース。
-RELEASE_BASE = "https://github.com/otomatty/edge-strike/releases/download/web-verify-1"
+# lobby.html、play.html と、build.sh で作った edge_client.js、edge_client_bg.wasm.gz を置いた
+# 配信用ブランチ web-dist のコミット。
+ASSET_BASE = "https://raw.githubusercontent.com/otomatty/edge-strike/43ce6b63291b3624b88fba48b4e2e60a4335f2b6"
 
 [[services]]
 binding = "MATCH"

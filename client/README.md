@@ -17,13 +17,14 @@ cargo run -p edge-client -- --preset low
 ロビーから部屋に入り、試合サーバー (`server-do`) と WebSocket でつないで、同じ部屋の相手と撃ち合えるかを確かめるための最小構成です。
 
 - 入口は `client/web/` の Worker (`edge-strike-web`) です。`/` がロビー、`/play?room=<部屋名>` がゲーム画面、`/api/room/<部屋名>/info` が部屋の人数 (試合サーバーへサービスバインディングで中継) です。
-- 画面のファイルは `client/web/lobby.html`、`client/web/play.html` と、`client/web/build.sh` で作る `pkg/edge_client.js`、`pkg/edge_client_bg.wasm` です。Worker は `RELEASE_BASE` の GitHub リリースからこの 4 つを取って返します。
+- 画面のファイルは `client/web/lobby.html`、`client/web/play.html` と、`client/web/build.sh` で作る `pkg/edge_client.js`、`pkg/edge_client_bg.wasm` です。Worker は `ASSET_BASE` (配信用ブランチ `web-dist` のコミット) からこの 4 つを取って返します。wasm は `gzip -9` で圧縮した `edge_client_bg.wasm.gz` を置き、圧縮したまま返します。
 - 通信するときはサーバーの仮の部屋 (`server-do/src/room.rs` の `ARENA_LIMIT` と `BLOCKERS`) と同じ配置の広場 `MapDef::arena` を使います。
 - 自分と相手の位置はサーバーのスナップショットをそのまま使います (クライアント予測なし)。命中はサーバーが数えた数 (`SERVER HITS`) を出すだけで、体力・勝敗・ジャンプはまだありません。
 
 ```sh
 ./client/web/build.sh      # pkg/ を作る
-# lobby.html、play.html、pkg/ の 2 つを GitHub リリースに上げ、wrangler.toml の RELEASE_BASE を合わせる
+# lobby.html、play.html、edge_client.js、edge_client_bg.wasm.gz を web-dist ブランチに置き、
+# wrangler.toml の ASSET_BASE をそのコミットに合わせる
 cd client/web && npx wrangler deploy
 ```
 
