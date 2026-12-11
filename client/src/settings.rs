@@ -509,7 +509,7 @@ mod tests {
 
     #[test]
     fn readme_ron_example_loads() {
-        let (_, example) = include_str!("../README.md").split_once("```ron\n").unwrap();
+        let (_, example) = include_str!("../README.md").split_once("```ron").unwrap();
         let (example, _) = example.split_once("```").unwrap();
         let cli = Cli::parse_from(["edge-strike"]);
         let settings = compose_settings(Some(example), &cli).unwrap();
