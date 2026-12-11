@@ -1,9 +1,9 @@
 //! 既定値、RON、起動時の引数を合成する。
 
+use std::{fs, io, path::PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
-    fs, hint, io,
-    path::PathBuf,
-    thread,
+    hint, thread,
     time::{Duration, Instant},
 };
 
@@ -344,8 +344,10 @@ impl Plugin for GraphicsApplyPlugin {
                 apply_shadows.after(spawn_map_meshes),
             ),
         )
-        .add_systems(Update, resize_scene_image)
-        .add_systems(Last, limit_frame_rate);
+        .add_systems(Update, resize_scene_image);
+        // ブラウザでは描画の間隔をブラウザに任せる（std の時計と sleep が使えない）。
+        #[cfg(not(target_arch = "wasm32"))]
+        app.add_systems(Last, limit_frame_rate);
     }
 }
 
@@ -462,6 +464,7 @@ fn resize_scene_image(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn frame_wait(fps_limit: u32, elapsed: Duration) -> Duration {
     if fps_limit == 0 {
         return Duration::ZERO;
@@ -469,6 +472,7 @@ fn frame_wait(fps_limit: u32, elapsed: Duration) -> Duration {
     Duration::from_secs_f64(1.0 / f64::from(fps_limit)).saturating_sub(elapsed)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn limit_frame_rate(settings: Res<Settings>, mut previous: Local<Option<Instant>>) {
     let fps_limit = settings.graphics.fps_limit;
     if fps_limit == 0 {

@@ -6,10 +6,12 @@ pub mod hit;
 pub mod hud;
 pub mod input;
 pub mod map;
+pub mod net;
 pub mod player;
 pub mod settings;
 pub mod target;
 pub mod weapon;
+pub mod web;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ClientSet {

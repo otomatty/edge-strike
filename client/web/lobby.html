@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>edge-strike 検証版 ロビー</title>
+<style>
+  :root { color-scheme: dark; --bg: #0b0f14; --panel: #151c25; --line: #263241; --text: #e6edf3; --muted: #8b9bb0; --accent: #4fd18b; --warn: #f0b354; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 48px; }
+  h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: 0.04em; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .badge { display: inline-block; font-size: 12px; padding: 2px 8px; border: 1px solid var(--warn); color: var(--warn); border-radius: 999px; margin-left: 8px; vertical-align: middle; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .rooms { display: grid; gap: 10px; }
+  .room { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; }
+  .room .name { font-weight: 600; }
+  .room .count { color: var(--muted); font-size: 14px; }
+  a.join, button { background: var(--accent); color: #062312; border: 0; border-radius: 8px; padding: 8px 16px; font-weight: 700; font-size: 14px; cursor: pointer; text-decoration: none; }
+  form { display: flex; gap: 10px; }
+  input { flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: 14px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  td { padding: 4px 0; border-bottom: 1px solid var(--line); }
+  td:first-child { color: var(--muted); width: 40%; }
+  ol { margin: 0; padding-left: 20px; line-height: 1.8; }
+  .note { color: var(--muted); font-size: 13px; line-height: 1.7; }
+</style>
+</head>
+<body>
+<main>
+  <h1>edge-strike<span class="badge">検証版</span></h1>
+  <p class="sub">ロビー → 部屋に参加 → 同じ部屋の相手と対戦、の流れを確かめるためのビルドです。</p>
+
+  <section>
+    <h2>部屋を選ぶ</h2>
+    <div class="rooms" id="rooms"></div>
+  </section>
+
+  <section>
+    <h2>部屋名を入れて参加</h2>
+    <form id="custom">
+      <input id="room-name" maxlength="64" pattern="[A-Za-z0-9_-]+" placeholder="英数字・_・- (例: test-1)" required>
+      <button type="submit">参加</button>
+    </form>
+  </section>
+
+  <section>
+    <h2>2 人で試す手順</h2>
+    <ol>
+      <li>同じ部屋に、2 つのタブ（または 2 台の PC）から参加します。</li>
+      <li>画面をクリックすると操作が始まります。Esc でマウスを解放します。</li>
+      <li>相手は赤いカプセルで見えます。撃つと右上の SERVER HITS が増えます。</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>操作</h2>
+    <table>
+      <tr><td>移動</td><td>W / A / S / D（Shift でダッシュ）</td></tr>
+      <tr><td>視点</td><td>マウス</td></tr>
+      <tr><td>射撃</td><td>左クリック（押し続けで連射）</td></tr>
+      <tr><td>リロード</td><td>R</td></tr>
+    </table>
+    <p class="note">位置と命中はサーバー（Cloudflare Durable Objects）が決めます。体力・勝敗・ジャンプはまだありません。</p>
+  </section>
+</main>
+<script type="module">
+  const ROOMS = ["room-1", "room-2", "room-3"];
+  const list = document.getElementById("rooms");
+  for (const room of ROOMS) {
+    const row = document.createElement("div");
+    row.className = "room";
+    row.innerHTML = `<div><div class="name"></div><div class="count">人数を確認中…</div></div><a class="join">参加</a>`;
+    row.querySelector(".name").textContent = room;
+    row.querySelector("a").href = `/play?room=${encodeURIComponent(room)}`;
+    list.append(row);
+    refresh(room, row.querySelector(".count"));
+  }
+  async function refresh(room, label) {
+    try {
+      const response = await fetch(`/api/room/${room}/info`, { cache: "no-store" });
+      const info = await response.json();
+      label.textContent = `${info.players} / 16 人`;
+    } catch {
+      label.textContent = "人数を取得できません";
+    }
+  }
+  document.getElementById("custom").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const room = document.getElementById("room-name").value.trim();
+    location.href = `/play?room=${encodeURIComponent(room)}`;
+  });
+</script>
+</body>
+</html>

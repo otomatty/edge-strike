@@ -180,6 +180,38 @@ impl MapDef {
         }
     }
 
+    /// 試合サーバーの仮の部屋に合わせた広場。サーバーの `room.rs` の `ARENA_LIMIT` と `BLOCKERS` を写している。
+    pub fn arena() -> Self {
+        use SolidLook::{Block, Floor, Wall};
+
+        const LIMIT: f32 = 40.0;
+        const BLOCKERS: [([f32; 3], [f32; 3]); 4] = [
+            ([-2.0, 0.0, -1.0], [2.0, 2.5, 1.0]),
+            ([-7.0, 0.0, -5.0], [-5.0, 2.0, -2.0]),
+            ([4.0, 0.0, 3.0], [5.0, 3.0, 7.0]),
+            ([-4.0, 0.0, 6.0], [-1.0, 2.0, 7.0]),
+        ];
+        let edge = LIMIT + 0.4;
+        let mut solids = vec![
+            solid(Floor, [-edge, -0.2, -edge], [edge, 0.0, edge]),
+            solid(Wall, [-edge, 0.0, -edge], [-LIMIT, 3.0, edge]),
+            solid(Wall, [LIMIT, 0.0, -edge], [edge, 3.0, edge]),
+            solid(Wall, [-LIMIT, 0.0, -edge], [LIMIT, 3.0, -LIMIT]),
+            solid(Wall, [-LIMIT, 0.0, LIMIT], [LIMIT, 3.0, edge]),
+        ];
+        solids.extend(BLOCKERS.iter().map(|&(min, max)| solid(Block, min, max)));
+        Self {
+            name: "Server Arena",
+            spawn: SpawnPoint {
+                position: Vec3::new(0.0, 0.0, 8.0),
+                yaw: 0.0,
+            },
+            solids,
+            props: Vec::new(),
+            targets: Vec::new(),
+        }
+    }
+
     pub fn collision(&self) -> MapCollision {
         let mut floor_y = 0.0;
         let mut boxes = Vec::new();
@@ -206,7 +238,12 @@ pub struct MapPlugin;
 
 impl Plugin for MapPlugin {
     fn build(&self, app: &mut App) {
-        let map = MapDef::practice();
+        // 通信するときは、サーバーの部屋と同じ配置を使う。
+        let map = if app.world().contains_resource::<crate::net::NetConfig>() {
+            MapDef::arena()
+        } else {
+            MapDef::practice()
+        };
         app.insert_resource(map.collision())
             .insert_resource(map.spawn)
             .insert_resource(map);

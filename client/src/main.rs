@@ -1,8 +1,9 @@
-use bevy::prelude::*;
-use clap::Parser;
-use edge_client::{ClientPlugins, settings::Cli};
-
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::io::Result<()> {
+    use bevy::prelude::*;
+    use clap::Parser;
+    use edge_client::{ClientPlugins, settings::Cli};
+
     let cli = Cli::parse();
     let settings = cli.load_settings();
     let window = settings.graphics.window();
@@ -21,4 +22,9 @@ fn main() -> std::io::Result<()> {
         .add_plugins(ClientPlugins)
         .run();
     Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    edge_client::web::run();
 }

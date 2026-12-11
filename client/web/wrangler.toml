@@ -1,0 +1,12 @@
+# ブラウザ版の検証用の入口 (ロビーとゲーム画面)。試合サーバーとは別の Worker にする。
+name = "edge-strike-web"
+main = "worker.js"
+compatibility_date = "2026-12-10"
+
+[vars]
+# lobby.html、play.html と、build.sh で作った pkg/ の 2 つのファイルを置いた GitHub リリース。
+RELEASE_BASE = "https://github.com/otomatty/edge-strike/releases/download/web-verify-1"
+
+[[services]]
+binding = "MATCH"
+service = "edge-strike-match"
