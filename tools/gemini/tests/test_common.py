@@ -110,7 +110,9 @@ class DefinitionsTest(unittest.TestCase):
         ]
         with TemporaryDirectory() as directory:
             path = Path(directory) / "definitions.json"
-            path.write_text(common.json_text({"defaults": defaults, "items": overrides}))
+            path.write_text(
+                common.json_text({"defaults": defaults, "items": overrides}), encoding="utf-8"
+            )
             one, two = common.load_definitions(path, "music", Path(directory))
             self.assertEqual(common.full_prompt(one), "曲\n\n共通の指定")
             self.assertEqual(common.full_prompt(two), "別の曲")
@@ -118,7 +120,9 @@ class DefinitionsTest(unittest.TestCase):
             self.assertEqual(two["cost_usd_per_call"], 0.08)
             self.assertEqual(two["status"], "pending")
             overrides[1]["id"] = "one"
-            path.write_text(common.json_text({"defaults": defaults, "items": overrides}))
+            path.write_text(
+                common.json_text({"defaults": defaults, "items": overrides}), encoding="utf-8"
+            )
             with self.assertRaisesRegex(common.ToolError, "id が重複"):
                 common.load_definitions(path, "music", Path(directory))
 
@@ -210,7 +214,7 @@ class CliTest(unittest.TestCase):
         with patch.dict(os.environ, environment, clear=True), redirect_stdout(stdout):
             with patch.object(common, "check_dependencies"), patch.object(generate_images, "convert", convert):
                 status = generate_images.main(list(args), root=self.root, send=self.attempts, pause=self.pause)
-        log = self.log.read_text() if self.log.exists() else ""
+        log = self.log.read_text(encoding="utf-8") if self.log.exists() else ""
         self.assertNotIn(KEY, stdout.getvalue() + log)
         return status, stdout.getvalue(), [json.loads(line) for line in log.splitlines()]
 
@@ -222,7 +226,7 @@ class CliTest(unittest.TestCase):
         self.pause.assert_called_once_with(5)
         self.assertEqual([row["result"] for row in log], ["http_429", "ok"])
         self.assertEqual([row["estimated_cost_usd"] for row in log], [0, 0.06])
-        meta = common.meta_path(self.target).read_text()
+        meta = common.meta_path(self.target).read_text(encoding="utf-8")
         self.assertNotIn(KEY, meta)
         record = json.loads(meta)
         self.assertEqual(record["attempts"], 2)
