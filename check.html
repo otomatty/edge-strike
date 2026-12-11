@@ -31,6 +31,7 @@
   <tr><th>サーバーの命中数（合計）</th><td id="hits">0</td></tr>
 </table>
 <button id="fire" disabled>相手を狙って 10 発撃つ</button>
+<button id="second" type="button">同じ部屋をもう 1 つのタブで開く</button>
 <a href="/">ロビーへ戻る</a>
 <table id="players"><tr><th>プレイヤー</th><th>位置 (x, z)</th></tr></table>
 <script>
@@ -100,6 +101,7 @@
     input(yaw, pitch, fire);
   }
   $("fire").onclick = () => { pendingShots += 10; };
+  $("second").onclick = () => window.open(location.href, "_blank");
 </script>
 </body>
 </html>
