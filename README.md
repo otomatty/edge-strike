@@ -13,6 +13,7 @@ Rust + Bevy のクライアントと Cloudflare Durable Objects の試合サー�
 | `server-do/` | 試合サーバー(Durable Object) | レーン A |
 | `bot/` | 計測ボット | レーン A |
 | `docs/measurement.md` | 計測手順 | レーン A |
+| `.github/workflows/`、`docs/deploy.md` | CI とデプロイの設定・手順 | 土台 |
 | `client/` | Bevy クライアント | レーン C |
 | `tools/props/`、`tools/weapons/`、`assets/props/`、`assets/weapons/` | 小物・武器のコード生成と GLB | レーン B |
 | `tools/gemini/`、`assets/concept/`、`assets/textures/`、`assets/audio/` | Gemini での素材生成 | レーン D |
@@ -30,3 +31,5 @@ cargo check -p edge-client
 ```
 
 ビルドの前提(Rust のバージョン、Linux のシステムライブラリ)と作業ルールは [CLAUDE.md](CLAUDE.md) にある。
+
+GitHub Actions の CI と試合サーバーのデプロイについては [デプロイ手順](docs/deploy.md) を参照。

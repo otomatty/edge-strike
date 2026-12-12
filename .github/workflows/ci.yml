@@ -1,0 +1,46 @@
+name: CI
+
+'on':
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: リポジトリを取得する
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Bevy のビルドに必要なライブラリを入れる
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
+      - name: Rust と WASM ターゲットを準備する
+        run: rustup toolchain install
+      - name: Rust のキャッシュを設定する
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Rust の書式を確かめる
+        run: cargo fmt --all --check
+      - name: ネイティブ向けの lint を実行する
+        run: cargo clippy --locked --workspace --exclude edge-server-do --all-targets -- -D warnings
+      - name: 共通ライブラリと計測ボットをテストする
+        run: cargo test --locked
+      - name: 試合サーバーの WASM 向けビルドを確かめる
+        run: cargo check --locked -p edge-server-do --target wasm32-unknown-unknown
+      - name: 試合サーバーの WASM 向け lint を実行する
+        run: cargo clippy --locked -p edge-server-do --target wasm32-unknown-unknown -- -D warnings

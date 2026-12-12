@@ -1,0 +1,56 @@
+# 試合サーバーのデプロイ
+
+```text
+┌────────────────────────────────────────────┐
+│               PR のチェック                │
+│            CI          dry-run             │
+└────────────────────────────────────────────┘
+                      ↓
+┌────────────────────────────────────────────┐
+│               main へマージ                │
+└────────────────────────────────────────────┘
+                      ↓
+┌────────────────────────────────────────────┐
+│               deploy ジョブ                │
+│     テスト → wrangler deploy → /health     │
+└────────────────────────────────────────────┘
+                      ↓
+┌────────────────────────────────────────────┐
+│             ローカル PC で検証             │
+│          計測ボット、Bevy の画面           │
+└────────────────────────────────────────────┘
+```
+
+| ワークフロー | きっかけ | すること |
+|---|---|---|
+| CI | PR、`main` への push | 書式、lint、テスト、WASM ビルドを確認する |
+| 試合サーバーのデプロイ | 対象パスを変更する PR | テスト後、`wrangler deploy --dry-run` でデプロイ用ビルドを確認する |
+| 試合サーバーのデプロイ | 対象パスを変更する `main` への push、または `main` を指定した手動実行 | テスト後、本番にデプロイし、取得した URL の `/health` が `ok` を返すことを確認する。URL を取得できない場合も失敗になる |
+
+対象パスは `server-do/**`、`shared/**`、`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`.github/workflows/deploy.yml`。
+
+## 初回の設定
+
+1. Cloudflare のダッシュボードで **Account API tokens** を開く。テンプレート **Edit Cloudflare Workers** からトークンを作り、対象をデプロイ先の 1 アカウントに絞る。
+2. GitHub の **Settings > Environments > production** または **Settings > Secrets and variables > Actions** に、`CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID` を登録する。`production` は初回実行で自動作成される。環境にシークレットを登録する場合は先に作成してよい。環境への登録例は `gh secret set CLOUDFLARE_API_TOKEN --env production`。
+3. 承認を挟みたい場合は `production` に **Required reviewers** を設定する。
+
+## 手動実行と切り戻し
+
+- 手動実行は **Actions > 試合サーバーのデプロイ > Run workflow** で `main` を選ぶか、`gh workflow run deploy.yml --ref main` を実行する。
+- デプロイ先の URL と `/health` の結果は、Actions の実行結果の要約で確認できる。
+- 切り戻すには、該当コミットを revert して `main` に入れる。Durable Object のマイグレーションを含む変更は、戻す前に内容を確認する。
+
+## ローカル PC での検証
+
+計測ボットは [計測手順](measurement.md#4-デプロイ後に測る) に沿って実行し、Bevy の画面は `cargo run -p edge-client` で確認する。CI は書式・lint・テスト・ビルドだけを確認する。
+
+Wrangler を更新するときは [deploy.yml](../.github/workflows/deploy.yml) の `WRANGLER_VERSION` を変更する。ブラウザ版の検証ビルドに使う `client/web/` は `main` にないため、このワークフローの対象外。
+
+## 出典（確認日 2026-12-11）
+
+- シークレット名とトークンのテンプレート。 [Cloudflare「GitHub Actions」](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/)
+- Wrangler 4.173.1 は Node.js 22.19.0 以上が必要。 [npm レジストリ](https://registry.npmjs.org/wrangler/latest) [4.173.1 のパッケージ定義](https://github.com/cloudflare/workers-sdk/blob/wrangler%404.173.1/packages/wrangler/package.json)
+- `actions/checkout` v7.0.1 は `3d3c42e5aac5ba805825da76410c181273ba90b1`。 [actions/checkout](https://github.com/actions/checkout)
+- `actions/setup-node` v7.2.0 は `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`。 [actions/setup-node](https://github.com/actions/setup-node)
+- `Swatinem/rust-cache` v2.9.3 は `d1527c8f67ef9af357290475d4af4b0fab8f12e0`。 [Swatinem/rust-cache](https://github.com/Swatinem/rust-cache)

@@ -78,26 +78,21 @@ curl.exe -i http://127.0.0.1:8787/room/bench/info
 - 初回の `wrangler dev` は、WASM のリリースビルドで待ち受け開始まで約 8 分かかった。2 回目は約 1.5 分。
 - この手順書の bash のコードブロックは、Git for Windows の Git Bash ではそのまま動く。§3 の `export` と `curl -i`、§8 の `bench` 関数と #3 のループはローカルの URL で動作を確認した。§4 の `read -r -p` と `(cd … && …)`、#4 の `${MATCH_URL#wss://}` は構文だけ確認した。動かないのは #6 の `tc` だけ。
 
-## 4. デプロイして測る（本人が実行）
+## 4. デプロイ後に測る
 
-この検証は issue #2 の注意に従い Workers Paid を前提とする。`wrangler.toml` の `name` は `edge-strike-match`。`wrangler deploy` は本人が打つ。Claude は実行しない。 [issue #2](https://github.com/otomatty/edge-strike/issues/2)、[wrangler.toml](../server-do/wrangler.toml)
+この検証は issue #2 の注意に従い Workers Paid を前提とする。`wrangler.toml` の `name` は `edge-strike-match`。対象の変更を main にマージすると GitHub Actions が自動でデプロイする。 [issue #2](https://github.com/otomatty/edge-strike/issues/2)、[wrangler.toml](../server-do/wrangler.toml)、[デプロイ手順](deploy.md)
 
-リポジトリのルートで実行し、デプロイ後に表示された `workers.dev` のサブドメインを入力する。
+Actions の実行結果の要約に表示された `https://edge-strike-match.<サブドメイン>.workers.dev` からサブドメインを確認する。ローカル PC でリポジトリのルートから実行し、そのサブドメインを入力する。
 
 ```bash
-(cd server-do && npx wrangler login && npx wrangler deploy)
 read -r -p 'workers.dev のサブドメイン: ' subdomain
 MATCH_URL="wss://edge-strike-match.${subdomain}.workers.dev"
 cargo run --release -p edge-bot -- --url "$MATCH_URL" --players 2 --duration-secs 30
 ```
 
-PowerShell では次のとおり。デプロイを伴うため、この PowerShell 版は未実行。
+PowerShell では次のとおり。本番 URL を使うこの手順は未実行。
 
 ```powershell
-Set-Location server-do
-npx wrangler login
-npx wrangler deploy
-Set-Location ..
 $subdomain = Read-Host 'workers.dev のサブドメイン'
 $MATCH_URL = "wss://edge-strike-match.$subdomain.workers.dev"
 cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 30
