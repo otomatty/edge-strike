@@ -25,10 +25,47 @@ use crate::{
     player::{PlayerCamera, spawn_camera},
 };
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioSettings {
+    pub volume: u8,
+}
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self { volume: 60 }
+    }
+}
+
+#[derive(Resource)]
+pub struct Preferences(pub PathBuf);
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Choices {
+    pub fov: Option<f32>,
+    pub sensitivity: Option<f32>,
+    pub volume: Option<u8>,
+    pub fps: Option<u32>,
+    pub invert: Option<bool>,
+}
+
+impl Choices {
+    fn apply(&self, settings: &mut Settings) {
+        let g = &mut settings.graphics;
+        g.fov_degrees = self.fov.unwrap_or(g.fov_degrees);
+        g.fps_limit = self.fps.unwrap_or(g.fps_limit);
+        let c = &mut settings.controls;
+        c.mouse_sensitivity = self.sensitivity.unwrap_or(c.mouse_sensitivity);
+        c.invert_y = self.invert.unwrap_or(c.invert_y);
+        settings.audio.volume = self.volume.unwrap_or(settings.audio.volume).min(100);
+    }
+}
+
 #[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub graphics: GraphicsSettings,
     pub controls: ControlSettings,
+    #[serde(default)]
+    pub audio: AudioSettings,
     #[serde(default)]
     pub debug: DebugSettings,
 }
@@ -223,16 +260,45 @@ struct FileSettings {
 }
 
 impl Cli {
+    pub fn preferences(&self) -> Preferences {
+        Preferences(self.config.with_extension("local.ron"))
+    }
+
     pub fn load_settings(&self) -> Settings {
-        match fs::read_to_string(&self.config) {
+        let mut settings = match fs::read_to_string(&self.config) {
             Ok(contents) => match compose_settings(Some(&contents), self) {
-                Ok(settings) => return settings,
-                Err(error) => eprintln!("Warning: {}: {error}", self.config.display()),
+                Ok(settings) => Some(settings),
+                Err(error) => {
+                    eprintln!("Warning: {}: {error}", self.config.display());
+                    None
+                }
             },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => eprintln!("Warning: {}: {error}", self.config.display()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => {
+                eprintln!("Warning: {}: {error}", self.config.display());
+                None
+            }
         }
-        merge_settings(FileSettings::default(), self)
+        .unwrap_or_else(|| merge_settings(FileSettings::default(), self));
+        if let Ok(data) = fs::read_to_string(self.preferences().0)
+            && let Ok(mut choices) = ron::from_str::<Choices>(&data)
+        {
+            if self.graphics.fov_degrees.is_some() {
+                choices.fov = None;
+            }
+            if self.graphics.fps_limit.is_some() || self.graphics.preset.is_some() {
+                choices.fps = None;
+            }
+            if self.sensitivity.is_some() {
+                choices.sensitivity = None;
+            }
+            if self.invert_y.is_some() {
+                choices.invert = None;
+            }
+            choices.apply(&mut settings);
+            settings.sanitize();
+        }
+        settings
     }
 
     pub fn asset_plugin(&self) -> io::Result<AssetPlugin> {
@@ -240,6 +306,12 @@ impl Cli {
         // Bevy の範囲制限は、ここで指定したルートからの読み込みに掛かる。
         let path = match &self.assets {
             Some(path) => std::path::absolute(path)?,
+            None if std::env::current_exe()?
+                .with_file_name("assets/desktop/port.png")
+                .is_file() =>
+            {
+                std::env::current_exe()?.with_file_name("assets")
+            }
             None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets"),
         };
         let file_path = path.into_os_string().into_string().map_err(|_| {

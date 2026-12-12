@@ -48,16 +48,21 @@ impl Plugin for ClientInputPlugin {
 
 fn collect_input(
     (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
-    motion: Res<AccumulatedMouseMotion>,
-    settings: Res<Settings>,
+    (motion, settings): (Res<AccumulatedMouseMotion>, Res<Settings>),
     mut grab: ResMut<CursorGrab>,
     mut look: ResMut<LookAngles>,
     mut intent: ResMut<PlayerIntent>,
     mut suppress_fire: Local<bool>,
+    round: Option<Res<crate::round::Round>>,
 ) {
     if keys.just_pressed(KeyCode::Escape) {
         grab.0 = false;
         *intent = PlayerIntent::default();
+        return;
+    }
+    if round.is_some() && grab.is_changed() && grab.0 {
+        *suppress_fire = true;
+        *intent = default();
         return;
     }
     let was_grabbed = grab.0;
@@ -126,7 +131,7 @@ impl Plugin for CursorWindowPlugin {
     }
 }
 
-fn sync_cursor_window(
+pub(crate) fn sync_cursor_window(
     grab: Res<CursorGrab>,
     mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
 ) {

@@ -9,3 +9,5 @@ out/
 __pycache__/
 *.pyc
 .DS_Store
+
+/edge-strike.local.ron
