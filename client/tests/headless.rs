@@ -707,6 +707,29 @@ fn fighters(app: &App) -> &[edge_shared::duel::Fighter; 2] {
 }
 
 #[test]
+fn second_player_can_move_with_logical_arrows_without_physical_codes() {
+    use bevy::input::keyboard::NativeKeyCode;
+    use edge_client::duel::Opponent;
+    let mut app = start_duel(Opponent::Local);
+    let dt = timestep(&app);
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::Unidentified(NativeKeyCode::Unidentified),
+            logical_key: Key::ArrowRight,
+            state,
+            window: Entity::PLACEHOLDER,
+            text: None,
+            repeat: false,
+        });
+        frames(&mut app, dt * 6, 3);
+    }
+    let [one, two] = fighters(&app);
+    assert_eq!(one.body.position.x, 0.);
+    assert!(two.body.position.x < -0.5);
+    assert!(two.body.velocity.x.abs() < 0.01);
+}
+
+#[test]
 fn local_duel_accepts_both_inputs_pauses_respawns_and_returns_to_practice() {
     use edge_client::{
         duel::Opponent,
