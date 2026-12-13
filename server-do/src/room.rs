@@ -4,7 +4,9 @@ use std::{f32::consts::TAU, mem};
 
 use edge_shared::{
     constants::{DEFAULT_TICK_HZ, MAX_PLAYERS, TICK_RATES_HZ},
+    duel::{basin, body_contact},
     hit::{self, Aabb, Ray},
+    movement::{self, CollisionWorld, MoveTuning},
     protocol::{
         InputFrame, PLAYER_STATE_LEN, PlayerId, PlayerState, SNAPSHOT_HEADER_LEN, ServerMessage,
         Snapshot,
@@ -40,8 +42,32 @@ impl TimerMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum Layout {
+    #[default]
+    Benchmark,
+    Basin,
+}
+
+impl Layout {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Benchmark => "benchmark",
+            Self::Basin => "basin",
+        }
+    }
+
+    pub(super) fn capacity(self) -> usize {
+        match self {
+            Self::Benchmark => MAX_PLAYERS,
+            Self::Basin => basin::SPAWNS.len(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Settings {
+    pub layout: Layout,
     pub tick_hz: u32,
     pub timer: TimerMode,
     pub rays: u16,
@@ -51,6 +77,7 @@ pub(super) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            layout: Layout::default(),
             tick_hz: DEFAULT_TICK_HZ,
             timer: TimerMode::default(),
             rays: 0,
@@ -62,6 +89,8 @@ impl Default for Settings {
 impl Settings {
     pub(super) fn valid(self) -> bool {
         TICK_RATES_HZ.contains(&self.tick_hz) && self.rays <= MAX_RAYS && self.rewind <= MAX_REWIND
+            // 負荷計測は従来の配置だけで行い、部屋間で条件が変わらないようにする。
+            && (self.layout == Layout::Benchmark || (self.rays == 0 && self.rewind == 0))
     }
 }
 
@@ -104,6 +133,7 @@ fn rewind_fraction(index: usize) -> f32 {
 
 struct Player {
     state: PlayerState,
+    body: Option<movement::PlayerState>,
     history: Option<PositionHistory>,
     latest: Option<InputFrame>,
     pending_shot: Option<InputFrame>,
@@ -111,11 +141,26 @@ struct Player {
 }
 
 impl Player {
-    fn new(id: PlayerId, record_history: bool) -> Self {
-        let angle = f32::from(id.0) * TAU / 16.0;
-        let (sin, cos) = angle.sin_cos();
-        let position = [8.0 * sin, 0.0, 8.0 * cos];
+    fn new(id: PlayerId, settings: Settings) -> Self {
+        let (angle, position, body) = match settings.layout {
+            Layout::Benchmark => {
+                let angle = f32::from(id.0) * TAU / 16.0;
+                let (sin, cos) = angle.sin_cos();
+                (angle, [8.0 * sin, 0.0, 8.0 * cos], None)
+            }
+            Layout::Basin => {
+                let spawn = basin::SPAWNS[usize::from(id.0)];
+                let body = movement::PlayerState {
+                    position: spawn.position,
+                    on_ground: true,
+                    eye_height: MoveTuning::DEFAULT.standing_eye_height,
+                    ..movement::PlayerState::default()
+                };
+                (spawn.yaw, spawn.position.to_array(), Some(body))
+            }
+        };
         Self {
+            body,
             state: PlayerState {
                 id,
                 position: position.into(),
@@ -123,17 +168,28 @@ impl Player {
                 pitch: 0.0,
                 flags: 0,
             },
-            history: record_history.then(|| PositionHistory::new(position)),
+            history: (settings.rewind > 0).then(|| PositionHistory::new(position)),
             latest: None,
             pending_shot: None,
             last_shot_seq: None,
         }
     }
 
-    fn advance(&mut self, dt: f32) {
+    fn advance(&mut self, dt: f32, world: Option<&CollisionWorld>) {
         self.state.flags = 0;
-        if let Some(frame) = self.latest {
-            // 仮の移動。後でレーン C の shared::movement に置き換える。
+        if let (Some(body), Some(world)) = (&mut self.body, world) {
+            if let Some(frame) = &mut self.latest {
+                *body = movement::step(body, &frame.input, dt, world, &MoveTuning::DEFAULT);
+                self.state.position = body.position;
+                self.state.yaw = frame.input.yaw;
+                self.state.pitch = frame
+                    .input
+                    .pitch
+                    .clamp(-89_f32.to_radians(), 89_f32.to_radians());
+                frame.input.jump = false;
+            }
+        } else if let Some(frame) = self.latest {
+            // 計測マップの移動条件は既存の結果と比較できるように維持する。
             let input = frame.input;
             let speed = if input.sprint { 8.0 } else { 5.0 };
             let (sin, cos) = input.yaw.sin_cos();
@@ -156,10 +212,18 @@ impl Player {
         let frame = self.pending_shot.take()?;
         self.last_shot_seq = Some(frame.seq);
         self.state.flags = 1;
+        let (origin, limit) = match self.body {
+            Some(body) => {
+                let mut eye = body.position;
+                eye.y += body.eye_height;
+                (eye, 89_f32.to_radians())
+            }
+            None => (hit::eye_position(self.state.position), 1.5),
+        };
         Some(Ray::from_yaw_pitch(
-            hit::eye_position(self.state.position),
+            origin,
             frame.input.yaw,
-            frame.input.pitch.clamp(-1.5, 1.5),
+            frame.input.pitch.clamp(-limit, limit),
         ))
     }
 }
@@ -173,6 +237,7 @@ pub(super) struct Room {
     pub ticks_skipped: u64,
     rng: u32,
     blockers: [Aabb; 4],
+    basin: Option<CollisionWorld>,
     snapshot: Snapshot,
     encoded: Vec<u8>,
 }
@@ -187,6 +252,7 @@ impl Default for Room {
             snapshots_sent: 0,
             ticks_skipped: 0,
             rng: RANDOM_SEED,
+            basin: None,
             blockers: BLOCKERS.map(|(min, max)| Aabb {
                 min: min.into(),
                 max: max.into(),
@@ -221,13 +287,18 @@ impl Room {
 
     pub(super) fn restore_player(&mut self, id: PlayerId, settings: Settings) -> bool {
         let empty = self.player_count() == 0;
+        let active = if empty { settings } else { self.settings };
+        if !active.valid() || usize::from(id.0) >= active.layout.capacity() {
+            return false;
+        }
         let Some(slot @ None) = self.players.get_mut(usize::from(id.0)) else {
             return false;
         };
         if empty {
             self.settings = settings;
+            self.basin = (settings.layout == Layout::Basin).then(basin::collision);
         }
-        *slot = Some(Player::new(id, self.settings.rewind > 0));
+        *slot = Some(Player::new(id, self.settings));
         true
     }
 
@@ -235,6 +306,7 @@ impl Room {
         self.players[usize::from(id.0)] = None;
         if self.player_count() == 0 {
             self.settings = Settings::default();
+            self.basin = None;
             self.tick = 0;
             self.inputs_received = 0;
             self.snapshots_sent = 0;
@@ -276,7 +348,7 @@ impl Room {
         let mut acks = [None; MAX_PLAYERS];
         self.snapshot.players.clear();
         for (index, player) in self.players.iter_mut().flatten().enumerate() {
-            player.advance(dt);
+            player.advance(dt, self.basin.as_ref());
             let id = player.state.id;
             if rewind == 0 {
                 targets[index] = (id, player.state.position);
@@ -291,6 +363,14 @@ impl Room {
         }
         let targets = &mut targets[..self.snapshot.players.len()];
         let mut hitscan = |room: &Self, ray: &Ray, shooter, index| {
+            if let Some(world) = &room.basin {
+                return u16::from(room.players.iter().flatten().any(|player| {
+                    player.state.id != shooter
+                        && player.body.as_ref().is_some_and(|body| {
+                            body_contact(ray, body, world, &MoveTuning::DEFAULT).is_some()
+                        })
+                }));
+            }
             if rewind > 0 {
                 let fraction = rewind_fraction(index);
                 for (target, player) in targets.iter_mut().zip(room.players.iter().flatten()) {
@@ -432,6 +512,57 @@ mod tests {
             snapshot(room.step(311).bytes).players[0].position.z,
             -ARENA_LIMIT
         );
+    }
+
+    #[test]
+    fn basin_matches_local_positions_cover_and_capacity_then_resets() {
+        let settings = Settings {
+            tick_hz: 60,
+            layout: Layout::Basin,
+            ..Settings::default()
+        };
+        let mut room = Room::default();
+        let first = room.join(settings).unwrap();
+        let second = room.join(settings).unwrap();
+        assert_eq!(room.join(settings), None);
+        let world = basin::collision();
+        let tuning = MoveTuning::DEFAULT;
+        let mut local = edge_shared::duel::Duel::new(basin::SPAWNS, &world, &tuning);
+        for tick in 1..=56 {
+            let inputs = std::array::from_fn(|i| {
+                let movement = MoveInput {
+                    yaw: basin::SPAWNS[i].yaw,
+                    right: match (tick, i) {
+                        (2..=41, 0) => 1.0,
+                        (2..=41, 1) => -1.0,
+                        _ => 0.0,
+                    },
+                    ..MoveInput::default()
+                };
+                let fire = i == 0 && (tick == 1 || tick == 56);
+                room.receive_input([first, second][i], frame(tick, movement, fire));
+                edge_shared::duel::Input {
+                    movement,
+                    weapon: edge_shared::weapon::WeaponInput {
+                        trigger_pressed: fire,
+                        ..Default::default()
+                    },
+                }
+            });
+            let events = local.tick(inputs, &world, &tuning);
+            let data = snapshot(room.step(u64::from(tick)).bytes);
+            for (remote, fighter) in data.players.iter().zip(local.fighters()) {
+                assert_eq!(remote.position, fighter.body.position);
+            }
+            assert_eq!(data.hits, u16::from(events.hits[0].is_some()));
+            assert_eq!(data.hits, u16::from(tick == 56));
+        }
+        room.leave(first);
+        room.leave(second);
+        assert!(room.basin.is_none());
+        assert_eq!(room.settings, Settings::default());
+        assert!(room.join(Settings::default()).is_some());
+        assert_eq!(snapshot(room.step(57).bytes).players[0].position.z, 8.0);
     }
 
     #[test]
