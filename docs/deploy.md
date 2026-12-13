@@ -54,3 +54,7 @@ Wrangler を更新するときは [deploy.yml](../.github/workflows/deploy.yml) 
 - `actions/checkout` v7.0.1 は `3d3c42e5aac5ba805825da76410c181273ba90b1`。 [actions/checkout](https://github.com/actions/checkout)
 - `actions/setup-node` v7.2.0 は `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`。 [actions/setup-node](https://github.com/actions/setup-node)
 - `Swatinem/rust-cache` v2.9.3 は `d1527c8f67ef9af357290475d4af4b0fab8f12e0`。 [Swatinem/rust-cache](https://github.com/Swatinem/rust-cache)
+
+## デスクトップ版の配布物（確認日 2026-12-13）
+
+[actions/upload-artifact v7.0.2 の入力定義](https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/action.yml) に従い、Desktop では OS ごとに作成した ZIP を `archive: false` でそのまま保存する。この指定ではファイル名が成果物の名前になる。実行方法は [クライアントの配布手順](../client/README.md#配布ファイルと素材の再作成) を参照。
