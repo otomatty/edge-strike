@@ -109,6 +109,7 @@ cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 
 | `--tick-hz` | 要求する配信レート（30 / 60 Hz） | `30` |
 | `--input-hz` | ボット 1 体あたりの Input 送信レート（1〜240 Hz） | `60` |
 | `--duration-secs` | ウォームアップを含む計測時間（秒） | `30` |
+| `--estimate-cost` | 成功した計測1回を1試合として、月1,000・10,000試合の DO 費用を表示する | 無効 |
 | `--out` | CSV の出力先（既存ファイルは上書き） | `out/bot.csv` |
 | `--room` | 部屋名 | `bench` |
 | `--timer` | DO のタイマー（`interval` / `timeout`） | `interval` |
@@ -211,7 +212,7 @@ bench() {
 | [#5](https://github.com/otomatty/edge-strike/issues/5) | 2 / 4 / 8 / 12 / 16 人 × Input 30 / 60 Hz（配信 30 Hz） | 下の #5 | #3 の指標、ボットごとの最悪値 2 つ、終了コード、途中切断数、CSV の `error` / `closed` の `detail` に `overloaded` が出るか |
 | [#6](https://github.com/otomatty/edge-strike/issues/6) | ボット側 PC で、送信と受信の両方向に損失 3%・遅延 20 ms | 下の #6。macOS は Network Link Conditioner で同じ条件を適用し、`bench loss --stall-ms 200` を実行してから解除 | 最長の受信間隔、200 ms を超えた停止回数（どちらも `gap_at_start` と `gap_at_end` を含む）、終了まで 200 ms を超えて止まったボット数 |
 | [#7](https://github.com/otomatty/edge-strike/issues/7) | 8 人で `rays` 0 / 200 / 1000 / 4096 × `rewind` 0 / 6 | 下の #7 | 受信間隔の伸び、飛んだティック数の合計、ダッシュボードの CPU 時間 |
-| [#8](https://github.com/otomatty/edge-strike/issues/8) | 600 秒を 1 回 | `bench cost --duration-secs 600` | 要約の「DO リクエスト数の見積もり」とダッシュボードのリクエスト数・duration |
+| [#8](https://github.com/otomatty/edge-strike/issues/8) | 8 体、600 秒を 1 回 | `bench cost --players 8 --duration-secs 600 --estimate-cost` | ボットの観測値とダッシュボードのリクエスト数・duration |
 
 ```bash
 # #3
@@ -336,7 +337,7 @@ foreach ($rays in 0, 200, 1000, 4096) {
 
 ```powershell
 # #8
-bench cost --duration-secs 600
+bench cost --players 8 --duration-secs 600 --estimate-cost
 ```
 
 #6 の `tc` は Linux のコマンドで、Windows にはない。Windows で損失 3%・遅延 20 ms を再現する方法は未確認。Linux か macOS の PC から測るか、Windows で使える手段を別途確かめる。
@@ -346,10 +347,15 @@ bench cost --duration-secs 600
 | 項目 | 式・単価 |
 |---|---|
 | ボットの DO リクエスト見積もり | `接続成功数 + (送信 Hello + Input + Ping) / 20` |
-| DO リクエスト超過分 | `max(0, 月間の課金換算リクエスト数 − 1,000,000) / 1,000,000 × $0.15` |
-| DO duration 超過分 | `max(0, 月間 duration [GB-s] − 400,000) / 1,000,000 × $12.50` |
+| 1 試合の推定 duration | `(計測終了 − 最初の Welcome 受信) [秒] × 0.128 GB` |
+| DO リクエスト超過分 | `ceil(max(0, 月間の課金換算リクエスト数 − 1,000,000) / 1,000,000) × $0.15` |
+| DO duration 超過分 | `ceil(max(0, 月間 duration [GB-s] − 400,000) / 1,000,000) × $12.50` |
 
-Workers Paid の月間込み枠を引き、超過 2 項目を足す概算。WebSocket は接続作成を 1 リクエスト、DO の受信メッセージ 20 件を課金上の 1 リクエストと数え、DO からの送信は無料。ダッシュボードの実測はこの 20:1 換算前。 [E](#出典)、[stats.rs](../bot/src/stats.rs)
+アカウントがこの試合だけで Workers Paid を使う場合を仮定する。各項目をひと月分合算し、込み枠を 1 回引いてから、残った使用量をそれぞれ 100 万単位で切り上げる。基本料は月 $5 を 1 回だけ加える。既に契約済みなら、他の利用が消費する枠も含めて超過分の差を計算する。入口の Worker、ストレージ、税、その他サービスの費用は含まない。 [E](#出典)、[cost.rs](../bot/src/cost.rs)
+
+WebSocket 接続作成は 1 件、DO の受信メッセージは 20 件を課金上の 1 件とし、DO からの送信は無料。ボットの Ping はアプリのメッセージなので換算に含める。WebSocket の制御フレームの Ping は無料。送信完了を受信の近似に使う。接続失敗・途中切断・Snapshot が全体で 0 件の計測では月額を出さない。
+
+全員が 1 つの部屋で共通の終了時刻まで遊ぶ。最初の Welcome から最後の退出予定時刻までには全員の準備待ちとウォームアップを含み、人数分を足さない。DO の課金時間には接続準備、退出処理、休止までの時間などの差があり得る。実際の請求を照合する際は、対象期間・部屋以外の利用と `/info` などの HTTP リクエストを区別し、ダッシュボードの WebSocket 受信メッセージ数だけに 20:1 を適用する。duration はダッシュボードの GB-s を使う。
 
 ## 9. #9 の仮の合格ラインとの対応
 
@@ -452,7 +458,7 @@ t_ms,bot,player_id,kind,server_tick,tick_gap,interval_ms,rtt_ms,ack_delay_ms,byt
 | A アラーム | [Alarms](https://developers.cloudflare.com/durable-objects/api/alarms/)、[Rules of Durable Objects](https://developers.cloudflare.com/durable-objects/best-practices/rules-of-durable-objects/)、[旧 KV ストレージ API](https://developers.cloudflare.com/durable-objects/api/legacy-kv-storage-api/) |
 | B 休止 | [Durable Object lifecycle](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/)、[Use WebSockets](https://developers.cloudflare.com/durable-objects/best-practices/websockets/) |
 | D 時計 | [Performance](https://developers.cloudflare.com/workers/runtime-apis/performance/)、[Security model](https://developers.cloudflare.com/workers/reference/security-model/) |
-| E 料金 | [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) |
+| E 料金 | [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)、[公式の単価・切り上げ規則](https://github.com/cloudflare/cloudflare-docs/blob/fdfea8bce2d2279c4429b97e8927fe03c7201000/src/content/partials/durable-objects/durable-objects-pricing.mdx)、[公式の計算例](https://github.com/cloudflare/cloudflare-docs/blob/fdfea8bce2d2279c4429b97e8927fe03c7201000/src/content/docs/durable-objects/platform/pricing.mdx)（2026-12-13 確認） |
 | F 制限（未確認） | [Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/limits/) |
 | G 配置 | [Data location](https://developers.cloudflare.com/durable-objects/reference/data-location/)、[新しい Asia-Pacific location hints](https://developers.cloudflare.com/changelog/post/2026-06-19-apac-ne-apac-se-location-hints/) |
 | H tc | [tc(8)](https://man7.org/linux/man-pages/man8/tc.8.html)、[tc-netem(8)](https://man7.org/linux/man-pages/man8/tc-netem.8.html)、[tc-mirred(8)](https://man7.org/linux/man-pages/man8/tc-mirred.8.html) |

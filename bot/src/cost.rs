@@ -1,0 +1,158 @@
+//! 1部屋を1試合使ったときの Workers Paid の概算。単価と出典は docs/measurement.md §8。
+
+use crate::session::Traffic;
+use std::time::Duration;
+
+const MESSAGES_PER_REQUEST: u128 = 20;
+const MB_PER_OBJECT: u128 = 128;
+const MB_NS_PER_GB_SECOND: u128 = 1_000 * 1_000_000_000;
+const MILLION: u128 = 1_000_000;
+const PLAN_CENTS: u128 = 500;
+
+pub(crate) struct Usage {
+    // 1/20 リクエスト単位のまま月単位に集計し、端数の切り上げは最後に行う。
+    request_units: u128,
+    room_time: Duration,
+}
+
+#[derive(Debug, PartialEq)]
+struct Overage {
+    requests_cents: u128,
+    duration_cents: u128,
+}
+
+impl Usage {
+    pub(crate) fn new(connections: usize, traffic: &Traffic) -> Self {
+        // アプリの Ping もバイナリメッセージ。WebSocket 制御フレームとは別。
+        let messages =
+            u128::from(traffic.hello) + u128::from(traffic.inputs) + u128::from(traffic.pings);
+        Self {
+            request_units: connections as u128 * MESSAGES_PER_REQUEST + messages,
+            room_time: traffic.room_time,
+        }
+    }
+
+    pub(crate) fn requests(&self) -> f64 {
+        self.request_units as f64 / MESSAGES_PER_REQUEST as f64
+    }
+
+    fn monthly_overage(&self, matches: u16) -> Overage {
+        let requests = self.request_units * u128::from(matches);
+        let mb_ns = self.room_time.as_nanos() * MB_PER_OBJECT * u128::from(matches);
+        // リクエストと稼働時間にはそれぞれ月間の込み枠と課金単位がある。
+        Overage {
+            requests_cents: requests
+                .saturating_sub(MILLION * MESSAGES_PER_REQUEST)
+                .div_ceil(MILLION * MESSAGES_PER_REQUEST)
+                * 15,
+            duration_cents: mb_ns
+                .saturating_sub(400_000 * MB_NS_PER_GB_SECOND)
+                .div_ceil(MILLION * MB_NS_PER_GB_SECOND)
+                * 1_250,
+        }
+    }
+
+    pub(crate) fn print_estimate(&self) {
+        let seconds = self.room_time.as_secs_f64();
+        let gb_seconds = seconds * MB_PER_OBJECT as f64 / 1_000.0;
+        println!(
+            "1試合の観測時間 {seconds:.3} 秒 (最初の Welcome から計測終了まで)、DO 推定 {gb_seconds:.3} GB-s"
+        );
+        println!(
+            "Workers Paid の概算 (USD、他の利用なし、基本料月5ドル、出典は docs/measurement.md)"
+        );
+        for matches in [1_000, 10_000] {
+            let Overage {
+                requests_cents,
+                duration_cents,
+            } = self.monthly_overage(matches);
+            let overage = requests_cents + duration_cents;
+            println!(
+                "月 {matches} 試合 リクエスト超過 ${:.2}、稼働時間超過 ${:.2}、超過計 ${:.2}、基本料込み ${:.2}",
+                requests_cents as f64 / 100.0,
+                duration_cents as f64 / 100.0,
+                overage as f64 / 100.0,
+                (PLAN_CENTS + overage) as f64 / 100.0,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_room_uses_the_longest_session_and_all_inbound_messages() {
+        let mut room = Traffic::default();
+        for bot in 0..8 {
+            room += Traffic {
+                room_time: Duration::from_millis(600_000 - 50 * bot),
+                hello: 1,
+                inputs: 36_000,
+                pings: 1_200,
+                received: 18_000,
+                ..Traffic::default()
+            };
+        }
+        let usage = Usage::new(8, &room);
+        assert_eq!(usage.room_time, Duration::from_secs(600));
+        assert_eq!(usage.requests(), 14_888.4);
+        assert_eq!(
+            usage.monthly_overage(1_000),
+            Overage {
+                requests_cents: 210,
+                duration_cents: 0,
+            }
+        );
+        assert_eq!(
+            usage.monthly_overage(10_000),
+            Overage {
+                requests_cents: 2_220,
+                duration_cents: 1_250,
+            }
+        );
+    }
+
+    #[test]
+    fn exact_allowances_are_free_and_one_more_message_or_nanosecond_rounds_up() {
+        let mut traffic = Traffic {
+            inputs: 19_980,
+            room_time: Duration::from_secs(3_125),
+            ..Traffic::default()
+        };
+        assert_eq!(
+            Usage::new(1, &traffic).monthly_overage(1_000),
+            Overage {
+                requests_cents: 0,
+                duration_cents: 0,
+            }
+        );
+        traffic.inputs += 1;
+        traffic.room_time += Duration::from_nanos(1);
+        assert_eq!(
+            Usage::new(1, &traffic).monthly_overage(1_000),
+            Overage {
+                requests_cents: 15,
+                duration_cents: 1_250,
+            }
+        );
+    }
+
+    #[test]
+    fn cloudflare_websocket_example_rounds_each_dimension_independently() {
+        // 公式の計算例2。1か月分をまとめて1回として渡す。
+        let traffic = Traffic {
+            inputs: 72_000_000,
+            room_time: Duration::from_secs(86_400_000),
+            ..Traffic::default()
+        };
+        assert_eq!(
+            Usage::new(150_000, &traffic).monthly_overage(1),
+            Overage {
+                requests_cents: 45,
+                duration_cents: 13_750,
+            }
+        );
+    }
+}
