@@ -2,13 +2,12 @@
 use crate::{
     ClientSet, SimSet,
     input::{CursorGrab, LookAngles, PlayerIntent},
-    map::{MapDef, SpawnPoint},
-    player::{MoveTuningRes, SIM_HZ, SimState, SimTick, ViewKick},
-    target::{Target, TargetHit},
+    map::{MapCollision, SpawnPoint},
+    player::{MoveTuningRes, Player, SIM_HZ, SimState, SimTick, ViewKick},
+    target::{Target, TargetHit, TargetHome},
     weapon::Weapon,
 };
 use bevy::prelude::*;
-use edge_shared::movement::{PlayerState, target_eye_height};
 
 pub const GOAL: u32 = 12;
 const LIMIT: u32 = 60 * SIM_HZ as u32;
@@ -110,11 +109,12 @@ fn pause(
     }
 }
 
-pub fn begin(
+pub(crate) fn begin(
     mut starts: MessageReader<Start>,
     mut round: ResMut<Round>,
-    (spawn, tuning): (Res<SpawnPoint>, Res<MoveTuningRes>),
-    (mut player, mut targets): (Single<&mut SimState>, Query<&mut Target>),
+    (spawn, collision, tuning): (Res<SpawnPoint>, Res<MapCollision>, Res<MoveTuningRes>),
+    mut player: Single<&mut SimState, With<Player>>,
+    mut targets: Query<(&mut Target, &TargetHome)>,
     (mut look, mut kick, mut tick): (ResMut<LookAngles>, ResMut<ViewKick>, ResMut<SimTick>),
     (mut grab, mut intent, mut weapon): (ResMut<CursorGrab>, ResMut<PlayerIntent>, ResMut<Weapon>),
 ) {
@@ -137,31 +137,21 @@ pub fn begin(
         yaw: spawn.yaw,
         pitch: 0.0,
     };
-    let state = PlayerState {
-        position: spawn.position,
-        on_ground: true,
-        eye_height: target_eye_height(false, &tuning.0),
-        ..default()
-    };
-    **player = SimState {
-        previous: state,
-        current: state,
-    };
-    for mut target in &mut targets {
+    **player = SimState::at_spawn(&spawn, &collision, &tuning);
+    for (mut target, home) in &mut targets {
+        target.aabb = home.0;
         target.health = target.max_health;
         target.down_remaining = None;
     }
 }
 
-fn move_targets(round: Res<Round>, map: Res<MapDef>, mut targets: Query<&mut Target>) {
+fn move_targets(round: Res<Round>, mut targets: Query<(&mut Target, &TargetHome)>) {
     let t = round.ticks as f32 / SIM_HZ as f32;
-    for mut target in &mut targets {
-        let def = &map.targets[target.id as usize];
+    for (mut target, home) in &mut targets {
         let speed = 0.65 + target.id as f32 * 0.17;
         let offset = (speed * t).sin() * (0.65 + t / 70.);
-        let center = def.position + Vec3::X * offset;
-        target.aabb.min = center - def.size * 0.5;
-        target.aabb.max = center + def.size * 0.5;
+        target.aabb.min = home.0.min + Vec3::X * offset;
+        target.aabb.max = home.0.max + Vec3::X * offset;
     }
 }
 
