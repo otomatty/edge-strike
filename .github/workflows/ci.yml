@@ -36,6 +36,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Rust の書式を確かめる
         run: cargo fmt --all --check
+      - name: 試合の負荷を比較する WASM の実行例と集計を検査する
+        run: |
+          node --test tools/measurement/room-profile.test.mjs
+          cargo clippy --locked -p edge-server-do --target wasm32-unknown-unknown --example room_profile -- -D warnings
       - name: ネイティブ向けの lint を実行する
         run: cargo clippy --locked --workspace --exclude edge-server-do --all-targets -- -D warnings
       - name: 共通ライブラリと計測ボットをテストする
