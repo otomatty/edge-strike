@@ -147,7 +147,7 @@ fn configure(
         invert: Some(settings.controls.invert_y),
         volume: Some(settings.audio.volume),
     };
-    failed.0 = ron::to_string(&choices).map_or(true, |data| std::fs::write(&path.0, data).is_err());
+    failed.0 = path.save(&choices).is_err();
 }
 
 fn label(text: impl Into<String>, size: f32, color: Color) -> impl Bundle {

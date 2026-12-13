@@ -60,13 +60,14 @@ fn collect_input(
         *intent = PlayerIntent::default();
         return;
     }
-    if round.is_some() && grab.is_changed() && grab.0 {
-        *suppress_fire = true;
-        *intent = default();
-        return;
-    }
     let was_grabbed = grab.0;
+    let just_grabbed = round.is_some() && grab.is_changed() && was_grabbed;
     let left_pressed = mouse.just_pressed(MouseButton::Left);
+    let left_held = mouse.pressed(MouseButton::Left);
+    if just_grabbed {
+        // メニューから押し続けている場合だけ抑制し、開始後の新しい押下は通す。
+        *suppress_fire = left_held && !left_pressed;
+    }
     if left_pressed {
         *suppress_fire = !was_grabbed;
         if !was_grabbed {
@@ -86,7 +87,6 @@ fn collect_input(
     intent.reload_pressed |= keys.just_pressed(KeyCode::KeyR);
 
     // 捕捉に使った押下は、ボタンを離すまで射撃に使わない。
-    let left_held = mouse.pressed(MouseButton::Left);
     if !left_held {
         *suppress_fire = false;
     }
@@ -95,7 +95,7 @@ fn collect_input(
     intent.fire_pressed |= was_grabbed && left_pressed;
 
     // 捕捉前にたまったマウス移動で視点が跳ねるのを防ぐ。
-    if was_grabbed {
+    if was_grabbed && !just_grabbed {
         apply_mouse_look(&mut look, &settings.controls, motion.delta);
     }
 }

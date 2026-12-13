@@ -28,7 +28,10 @@ fn volume(
 ) {
     if settings.is_changed() {
         global.volume = Volume::Linear(settings.audio.volume as f32 / 100.);
-        for (mut sink, spec) in &mut sinks {
+    }
+    // Bevy が同じフレームの処理後に追加した音源にも次回の実行で反映する。
+    for (mut sink, spec) in &mut sinks {
+        if global.is_changed() || sink.is_added() {
             sink.set_volume(spec.volume * global.volume);
         }
     }
@@ -165,5 +168,50 @@ fn effects(
             *step = 0.;
             play(&mut commands, &assets, "desktop/step.ogg", 0.36);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_sink_observes_mute_and_preserves_track_gain() {
+        let mut app = App::new();
+        app.init_resource::<Settings>()
+            .init_resource::<GlobalVolume>()
+            .add_systems(PostUpdate, volume);
+        app.update();
+        app.world_mut().resource_mut::<Settings>().audio.volume = 0;
+        app.update();
+
+        // 同じフレームの音量処理後に Commands が反映された状態を再現する。
+        let (player, _output) = rodio::Player::new();
+        let id = app
+            .world_mut()
+            .spawn((
+                AudioSink::new(player),
+                PlaybackSettings::LOOP.with_volume(Volume::Linear(0.25)),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<AudioSink>(id)
+                .unwrap()
+                .volume()
+                .to_linear(),
+            0.
+        );
+        app.world_mut().resource_mut::<Settings>().audio.volume = 50;
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<AudioSink>(id)
+                .unwrap()
+                .volume()
+                .to_linear(),
+            0.125
+        );
     }
 }
