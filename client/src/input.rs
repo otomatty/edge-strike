@@ -10,7 +10,7 @@ use bevy::{
 
 use crate::{
     ClientSet,
-    settings::{ControlSettings, Settings},
+    settings::{Control, ControlSettings, Settings},
 };
 
 #[derive(Resource, Debug, Default)]
@@ -79,12 +79,15 @@ fn collect_input(
         return;
     }
 
-    intent.forward = key_axis(&keys, KeyCode::KeyW, KeyCode::KeyS);
-    intent.right = key_axis(&keys, KeyCode::KeyD, KeyCode::KeyA);
-    intent.sprint = keys.pressed(KeyCode::ShiftLeft);
-    intent.crouch = keys.any_pressed([KeyCode::ControlLeft, KeyCode::KeyC]);
-    intent.jump_pressed |= keys.just_pressed(KeyCode::Space);
-    intent.reload_pressed |= keys.just_pressed(KeyCode::KeyR);
+    use Control::*;
+    let binding = &settings.controls.bindings;
+    intent.forward = key_axis(&keys, binding.key(Forward), binding.key(Back));
+    intent.right = key_axis(&keys, binding.key(Right), binding.key(Left));
+    intent.sprint = keys.pressed(binding.key(Sprint));
+    intent.crouch = keys.pressed(binding.key(Crouch))
+        || (binding.use_crouch_alias() && keys.pressed(KeyCode::KeyC));
+    intent.jump_pressed |= keys.just_pressed(binding.key(Jump));
+    intent.reload_pressed |= keys.just_pressed(binding.key(Reload));
 
     // 捕捉に使った押下は、ボタンを離すまで射撃に使わない。
     if !left_held {

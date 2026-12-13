@@ -1,5 +1,8 @@
 //! 既定値、RON、起動時の引数を合成する。
 
+mod bindings;
+pub use bindings::{Bindings, Control};
+
 use std::{
     fs, hint, io,
     io::Write,
@@ -21,10 +24,7 @@ use clap::{Args, Parser, ValueEnum};
 use ron::{Options, error::SpannedError, extensions::Extensions};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    map::spawn_map_meshes,
-    player::{PlayerCamera, spawn_camera},
-};
+use crate::player::{PlayerCamera, spawn_camera};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AudioSettings {
@@ -40,7 +40,49 @@ impl Default for AudioSettings {
 pub struct Preferences(pub PathBuf);
 
 impl Preferences {
-    pub(crate) fn save(&self, choices: &Choices) -> io::Result<()> {
+    fn read(&self) -> io::Result<Choices> {
+        match fs::read_to_string(&self.0) {
+            Ok(data) => ron::from_str(&data)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Choices::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    // 起動引数や設定ファイルだけで指定した項目を、画面での変更に混ぜない。
+    pub(crate) fn save_changes(&self, before: &Settings, after: &Settings) -> io::Result<()> {
+        let mut choices = self.read()?;
+        if before.graphics.fov_degrees != after.graphics.fov_degrees {
+            choices.fov = Some(after.graphics.fov_degrees);
+        }
+        if before.graphics.fps_limit != after.graphics.fps_limit {
+            choices.fps = Some(after.graphics.fps_limit);
+        }
+        if before.graphics.vsync != after.graphics.vsync {
+            choices.vsync = Some(after.graphics.vsync);
+        }
+        if before.graphics.fullscreen != after.graphics.fullscreen {
+            choices.fullscreen = Some(after.graphics.fullscreen);
+        }
+        if before.graphics.shadow_quality != after.graphics.shadow_quality {
+            choices.shadows = Some(after.graphics.shadow_quality);
+        }
+        if before.controls.bindings != after.controls.bindings {
+            choices.bindings = Some(after.controls.bindings);
+        }
+        if before.controls.mouse_sensitivity != after.controls.mouse_sensitivity {
+            choices.sensitivity = Some(after.controls.mouse_sensitivity);
+        }
+        if before.controls.invert_y != after.controls.invert_y {
+            choices.invert = Some(after.controls.invert_y);
+        }
+        if before.audio.volume != after.audio.volume {
+            choices.volume = Some(after.audio.volume);
+        }
+        self.save(&choices)
+    }
+
+    fn save(&self, choices: &Choices) -> io::Result<()> {
         let data = ron::to_string(choices).map_err(io::Error::other)?;
         self.replace(|file| file.write_all(data.as_bytes()))
     }
@@ -61,13 +103,17 @@ impl Preferences {
 }
 
 #[derive(Default, Deserialize, Serialize)]
-#[serde(default)]
-pub struct Choices {
+#[serde(default, deny_unknown_fields)]
+struct Choices {
     pub fov: Option<f32>,
     pub sensitivity: Option<f32>,
     pub volume: Option<u8>,
     pub fps: Option<u32>,
     pub invert: Option<bool>,
+    pub vsync: Option<bool>,
+    pub fullscreen: Option<bool>,
+    pub shadows: Option<ShadowQuality>,
+    pub bindings: Option<Bindings>,
 }
 
 impl Choices {
@@ -75,7 +121,11 @@ impl Choices {
         let g = &mut settings.graphics;
         g.fov_degrees = self.fov.unwrap_or(g.fov_degrees);
         g.fps_limit = self.fps.unwrap_or(g.fps_limit);
+        g.vsync = self.vsync.unwrap_or(g.vsync);
+        g.fullscreen = self.fullscreen.unwrap_or(g.fullscreen);
+        g.shadow_quality = self.shadows.unwrap_or(g.shadow_quality);
         let c = &mut settings.controls;
+        c.bindings = self.bindings.unwrap_or(c.bindings);
         c.mouse_sensitivity = self.sensitivity.unwrap_or(c.mouse_sensitivity);
         c.invert_y = self.invert.unwrap_or(c.invert_y);
         settings.audio.volume = self.volume.unwrap_or(settings.audio.volume).min(100);
@@ -148,20 +198,28 @@ impl GraphicsSettings {
         }
     }
 
+    fn present_mode(&self) -> PresentMode {
+        if self.vsync {
+            PresentMode::AutoVsync
+        } else {
+            PresentMode::AutoNoVsync
+        }
+    }
+
+    fn window_mode(&self) -> WindowMode {
+        if self.fullscreen {
+            WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+        } else {
+            WindowMode::Windowed
+        }
+    }
+
     pub fn window(&self) -> Window {
         Window {
             title: "edge-strike".into(),
             resolution: WindowResolution::new(self.window_width, self.window_height),
-            present_mode: if self.vsync {
-                PresentMode::AutoVsync
-            } else {
-                PresentMode::AutoNoVsync
-            },
-            mode: if self.fullscreen {
-                WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-            } else {
-                WindowMode::Windowed
-            },
+            present_mode: self.present_mode(),
+            mode: self.window_mode(),
             ..default()
         }
     }
@@ -179,6 +237,8 @@ pub struct ControlSettings {
     pub mouse_sensitivity: f32,
     pub invert_y: bool,
     pub pitch_limit: f32,
+    #[serde(default)]
+    pub bindings: Bindings,
 }
 
 impl Default for ControlSettings {
@@ -187,6 +247,7 @@ impl Default for ControlSettings {
             mouse_sensitivity: 0.0022,
             invert_y: false,
             pitch_limit: 89.0_f32.to_radians(),
+            bindings: default(),
         }
     }
 }
@@ -264,6 +325,7 @@ struct ControlOverrides {
     mouse_sensitivity: Option<f32>,
     invert_y: Option<bool>,
     pitch_limit: Option<f32>,
+    bindings: Option<Bindings>,
 }
 
 impl ControlOverrides {
@@ -271,6 +333,7 @@ impl ControlOverrides {
         controls.mouse_sensitivity = self.mouse_sensitivity.unwrap_or(controls.mouse_sensitivity);
         controls.invert_y = self.invert_y.unwrap_or(controls.invert_y);
         controls.pitch_limit = self.pitch_limit.unwrap_or(controls.pitch_limit);
+        controls.bindings = self.bindings.unwrap_or(controls.bindings);
     }
 }
 
@@ -287,9 +350,9 @@ impl Cli {
     }
 
     pub fn load_settings(&self) -> Settings {
-        let mut settings = match fs::read_to_string(&self.config) {
-            Ok(contents) => match compose_settings(Some(&contents), self) {
-                Ok(settings) => Some(settings),
+        let file = match fs::read_to_string(&self.config) {
+            Ok(contents) => match parse_file(&contents) {
+                Ok(file) => Some(file),
                 Err(error) => {
                     eprintln!("Warning: {}: {error}", self.config.display());
                     None
@@ -301,26 +364,13 @@ impl Cli {
                 None
             }
         }
-        .unwrap_or_else(|| merge_settings(FileSettings::default(), self));
-        if let Ok(data) = fs::read_to_string(self.preferences().0)
-            && let Ok(mut choices) = ron::from_str::<Choices>(&data)
-        {
-            if self.graphics.fov_degrees.is_some() {
-                choices.fov = None;
-            }
-            if self.graphics.fps_limit.is_some() || self.graphics.preset.is_some() {
-                choices.fps = None;
-            }
-            if self.sensitivity.is_some() {
-                choices.sensitivity = None;
-            }
-            if self.invert_y.is_some() {
-                choices.invert = None;
-            }
-            choices.apply(&mut settings);
-            settings.sanitize();
-        }
-        settings
+        .unwrap_or_default();
+        let path = self.preferences();
+        let choices = path.read().unwrap_or_else(|error| {
+            eprintln!("Warning: {}: {error}", path.0.display());
+            Choices::default()
+        });
+        merge_settings(file, choices, self)
     }
 
     pub fn asset_plugin(&self) -> io::Result<AssetPlugin> {
@@ -351,19 +401,21 @@ impl Cli {
 
 /// ファイルの内容と引数から、入出力を伴わずに設定を作る。
 pub fn compose_settings(contents: Option<&str>, cli: &Cli) -> Result<Settings, SpannedError> {
-    let file = match contents {
-        Some(contents) => Options::default()
-            .with_default_extension(Extensions::IMPLICIT_SOME)
-            .from_str(contents)?,
-        None => FileSettings::default(),
-    };
-    Ok(merge_settings(file, cli))
+    let file = contents.map(parse_file).transpose()?.unwrap_or_default();
+    Ok(merge_settings(file, Choices::default(), cli))
 }
 
-fn merge_settings(file: FileSettings, cli: &Cli) -> Settings {
+fn parse_file(contents: &str) -> Result<FileSettings, SpannedError> {
+    Options::default()
+        .with_default_extension(Extensions::IMPLICIT_SOME)
+        .from_str(contents)
+}
+
+fn merge_settings(file: FileSettings, choices: Choices, cli: &Cli) -> Settings {
     let mut settings = Settings::default();
     file.graphics.apply(&mut settings.graphics);
     file.controls.apply(&mut settings.controls);
+    choices.apply(&mut settings);
     cli.graphics.apply(&mut settings.graphics);
     ControlOverrides {
         mouse_sensitivity: cli.sensitivity,
@@ -431,15 +483,23 @@ pub struct GraphicsApplyPlugin;
 
 impl Plugin for GraphicsApplyPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Startup,
-            (
-                apply_camera_graphics.after(spawn_camera),
-                apply_shadows.after(spawn_map_meshes),
-            ),
-        )
-        .add_systems(Update, resize_scene_image)
-        .add_systems(Last, limit_frame_rate);
+        app.add_systems(Startup, apply_camera_graphics.after(spawn_camera))
+            .add_systems(Update, resize_scene_image)
+            .add_systems(
+                Update,
+                (apply_window, apply_shadows).run_if(resource_changed::<Settings>),
+            )
+            .add_systems(Last, limit_frame_rate);
+    }
+}
+
+fn apply_window(settings: Res<Settings>, mut window: Single<&mut Window, With<PrimaryWindow>>) {
+    let graphics = &settings.graphics;
+    if window.present_mode != graphics.present_mode() {
+        window.present_mode = graphics.present_mode();
+    }
+    if window.mode != graphics.window_mode() {
+        window.mode = graphics.window_mode();
     }
 }
 
@@ -447,9 +507,15 @@ fn apply_shadows(
     mut commands: Commands,
     settings: Res<Settings>,
     sun: Single<(Entity, &mut DirectionalLight)>,
+    mut previous: Local<Option<(ShadowQuality, f32)>>,
 ) {
-    let (entity, mut light) = sun.into_inner();
     let graphics = &settings.graphics;
+    let current = (graphics.shadow_quality, graphics.view_distance);
+    if *previous == Some(current) {
+        return;
+    }
+    *previous = Some(current);
+    let (entity, mut light) = sun.into_inner();
     let (size, num_cascades, max_distance) = match graphics.shadow_quality {
         ShadowQuality::Off => (0, 0, 0.0),
         ShadowQuality::Low => (1024, 1, 24.0),
@@ -584,6 +650,142 @@ fn limit_frame_rate(settings: Res<Settings>, mut previous: Local<Option<Instant>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_change_keeps_saved_choices_and_does_not_persist_cli_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("range.ron");
+        fs::write(&config, "(graphics: (fov_degrees: 85.0, fps_limit: 90))").unwrap();
+        let path = config.to_str().unwrap();
+        let normal = Cli::parse_from(["game", "--config", path]);
+        let prefs = normal.preferences();
+        prefs
+            .save(&Choices {
+                fov: Some(95.0),
+                ..default()
+            })
+            .unwrap();
+        let temporary = Cli::parse_from([
+            "game",
+            "--config",
+            path,
+            "--fov",
+            "110",
+            "--preset",
+            "low",
+            "--sensitivity",
+            "0.006",
+            "--invert-y",
+        ]);
+        let before = temporary.load_settings();
+        assert_eq!(before.graphics.fov_degrees, 110.0);
+        assert_eq!(before.graphics.fps_limit, 60);
+        assert!(before.controls.invert_y);
+        let mut after = before.clone();
+        after.audio.volume = 30;
+        prefs.save_changes(&before, &after).unwrap();
+        let next = normal.load_settings();
+        assert_eq!(next.graphics.fov_degrees, 95.0);
+        assert_eq!(next.graphics.fps_limit, 90);
+        assert_eq!(next.audio.volume, 30);
+        assert_eq!(next.controls, ControlSettings::default());
+        fs::write(&config, "(graphics: (fps_limit: 75))").unwrap();
+        assert_eq!(normal.load_settings().graphics.fps_limit, 75);
+    }
+
+    #[test]
+    fn video_and_binding_changes_survive_restart_but_cli_still_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("desktop.ron");
+        let path = config.to_str().unwrap();
+        fs::write(&config, r#"(controls: (bindings: {Jump: "F"}))"#).unwrap();
+        let normal = Cli::parse_from(["game", "--config", path]);
+        let prefs = normal.preferences();
+        let before = normal.load_settings();
+        assert_eq!(before.controls.bindings.key(Control::Jump), KeyCode::KeyF);
+        let mut after = before.clone();
+        after.graphics.vsync = false;
+        after.graphics.fullscreen = true;
+        after.graphics.shadow_quality = ShadowQuality::High;
+        after.controls.bindings.assign(Control::Jump, KeyCode::KeyR);
+        prefs.save_changes(&before, &after).unwrap();
+        assert_eq!(normal.load_settings(), after);
+        let cli = Cli::parse_from([
+            "game",
+            "--config",
+            path,
+            "--vsync",
+            "true",
+            "--fullscreen=false",
+            "--preset",
+            "low",
+        ]);
+        let current = cli.load_settings();
+        assert!(current.graphics.vsync);
+        assert!(!current.graphics.fullscreen);
+        assert_eq!(current.graphics.shadow_quality, ShadowQuality::Off);
+        let mut next = current.clone();
+        next.audio.volume = 10;
+        prefs.save_changes(&current, &next).unwrap();
+        after.audio.volume = 10;
+        assert_eq!(normal.load_settings(), after);
+    }
+
+    #[test]
+    fn changing_display_options_updates_the_window_and_light() {
+        let mut app = App::new();
+        app.init_resource::<Settings>()
+            .add_systems(Update, (apply_window, apply_shadows));
+        let screen = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let sun = app.world_mut().spawn(DirectionalLight::default()).id();
+        app.update();
+        let mut settings = app.world_mut().resource_mut::<Settings>();
+        settings.graphics.vsync = false;
+        settings.graphics.fullscreen = true;
+        settings.graphics.shadow_quality = ShadowQuality::Off;
+        app.update();
+        let window = app.world().get::<Window>(screen).unwrap();
+        assert_eq!(window.present_mode, PresentMode::AutoNoVsync);
+        assert!(matches!(window.mode, WindowMode::BorderlessFullscreen(_)));
+        assert!(
+            !app.world()
+                .get::<DirectionalLight>(sun)
+                .unwrap()
+                .shadow_maps_enabled
+        );
+        app.world_mut()
+            .resource_mut::<Settings>()
+            .graphics
+            .shadow_quality = ShadowQuality::High;
+        app.update();
+        assert!(
+            app.world()
+                .get::<DirectionalLight>(sun)
+                .unwrap()
+                .shadow_maps_enabled
+        );
+        assert_eq!(
+            app.world().resource::<DirectionalLightShadowMap>().size,
+            2048
+        );
+    }
+
+    #[test]
+    fn a_save_does_not_overwrite_an_unreadable_or_newer_preferences_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = Preferences(dir.path().join("range.local.ron"));
+        let before = Settings::default();
+        let mut after = before.clone();
+        after.controls.invert_y = true;
+        for invalid in ["(", "(future_option: true)"] {
+            fs::write(&prefs.0, invalid).unwrap();
+            assert!(prefs.save_changes(&before, &after).is_err());
+            assert_eq!(fs::read_to_string(&prefs.0).unwrap(), invalid);
+        }
+    }
 
     #[test]
     fn interrupted_save_preserves_previous_file_and_cleans_up() {
