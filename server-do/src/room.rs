@@ -247,22 +247,19 @@ impl Room {
     }
 
     pub(super) fn receive_input(&mut self, id: PlayerId, frame: InputFrame) {
-        let Some(Some(player)) = self.players.get_mut(usize::from(id.0)) else {
-            return;
-        };
-        // 計測用の受信数には、再送も含める。
-        self.inputs_received += 1;
-        // 周回を考慮し、前回から半周未満だけ進んだ連番を新しい入力とする。
-        if let Some(latest) = player.latest {
-            let delta = frame.seq.wrapping_sub(latest.seq);
-            if delta == 0 || delta >= 1 << 31 {
-                return;
+        if let Some(Some(player)) = self.players.get_mut(usize::from(id.0)) {
+            // 計測用の受信数には再送も含める。連番は周回を考慮し、半周未満だけ進んだものを受理する。
+            self.inputs_received += 1;
+            if player.latest.is_none_or(|latest| {
+                let delta = frame.seq.wrapping_sub(latest.seq);
+                delta != 0 && delta < 1 << 31
+            }) {
+                player.latest = Some(frame);
+                // 入力頻度に比例してティックの負荷が増えないよう、最新の射撃 1 発だけを残す。
+                if frame.fire {
+                    player.pending_shot = Some(frame);
+                }
             }
-        }
-        player.latest = Some(frame);
-        // 最新の射撃は、その後に移動だけが届いても次のティックまで保持する。
-        if frame.fire {
-            player.pending_shot = Some(frame);
         }
     }
 
