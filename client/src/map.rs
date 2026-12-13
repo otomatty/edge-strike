@@ -317,12 +317,22 @@ fn spawn_props(mut commands: Commands, map: Res<MapDef>, assets: Res<AssetServer
 }
 
 fn cull_props(
+    round: Option<Res<crate::round::Round>>,
     settings: Res<Settings>,
     camera: Single<&Transform, With<PlayerCamera>>,
     mut props: Query<(&PropScene, &Transform, &mut Visibility)>,
 ) {
+    // 画面分割では近い方のカメラに合わせ、2人目の周辺も表示する。
+    let other = round
+        .as_ref()
+        .and_then(|round| round.duel())
+        .filter(|session| session.opponent == crate::duel::Opponent::Local)
+        .map(|session| session.game.fighters()[1].eye());
     for (level, prop, mut visibility) in &mut props {
-        let d = camera.translation.distance(prop.translation);
+        let mut d = camera.translation.distance(prop.translation);
+        if let Some(eye) = other {
+            d = d.min(eye.distance(prop.translation));
+        }
         let selected = u8::from(d >= 12.) + u8::from(d >= 24.);
         visibility.set_if_neq(
             if d <= settings.graphics.view_distance && selected == level.0 {
@@ -359,8 +369,11 @@ fn spawn_collision_lines(
     });
 }
 
+#[derive(Component)]
+pub(crate) struct ViewModel;
+
 /// 外壁より外側の港のシルエット。プレイ領域の衝突には影響しない。
-fn harbor(
+pub(crate) fn harbor(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -380,6 +393,7 @@ fn harbor(
             ..default()
         })
         .with_child((
+            ViewModel,
             WorldAssetRoot(
                 assets.load(GltfAssetLabel::Scene(0).from_asset("weapons/ar_kite_lod0.glb")),
             ),

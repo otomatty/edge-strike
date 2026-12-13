@@ -1,0 +1,178 @@
+//! 対戦中の得点、残り時間、体力、復活待ちの表示。
+use super::{DIM, INK, MINT, Overlay, label};
+use crate::{
+    duel::{DuelSession, Opponent},
+    round::Round,
+};
+use bevy::{prelude::*, ui::GlobalZIndex};
+use edge_shared::duel::{SCORE_LIMIT, TICKS_PER_SECOND};
+
+#[derive(Component)]
+pub(super) enum Display {
+    Score,
+    Feedback,
+    Vitals(usize),
+    Aim(usize),
+}
+
+pub(super) fn scores(duel: &DuelSession) -> String {
+    let [one, two] = duel.game.fighters();
+    let (left, right) = match duel.opponent {
+        Opponent::Cpu => ("YOU", "CPU"),
+        Opponent::Local => ("P1", "P2"),
+    };
+    format!("{left}   {}    -    {}   {right}", one.score, two.score)
+}
+
+pub(super) fn spawn(commands: &mut Commands, duel: &DuelSession) {
+    let local = duel.opponent == Opponent::Local;
+    let panel = BackgroundColor(Color::srgba(0.01, 0.05, 0.09, 0.90));
+    let fill = Node {
+        position_type: PositionType::Absolute,
+        width: percent(100),
+        height: percent(100),
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        ..default()
+    };
+    commands
+        .spawn((Overlay, GlobalZIndex(5), fill.clone(), Pickable::IGNORE))
+        .with_children(|root| {
+            if local {
+                root.spawn((
+                    Node {
+                        width: px(3),
+                        height: percent(100),
+                        ..default()
+                    },
+                    BackgroundColor(INK),
+                ));
+            }
+            root.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: vh(3),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    padding: UiRect::axes(vmin(2.5), vmin(1.0)),
+                    row_gap: vmin(0.5),
+                    ..default()
+                },
+                BackgroundColor(INK),
+            ))
+            .with_children(|score| {
+                score.spawn((Display::Score, label("", 2.8, Color::WHITE)));
+                score.spawn((Display::Feedback, label("", 1.95, MINT)));
+            });
+            for i in 0..if local { 2 } else { 1 } {
+                let w = if local { 50. } else { 100. };
+                root.spawn(Node {
+                    left: percent(w * i as f32),
+                    width: percent(w),
+                    ..fill.clone()
+                })
+                .with_children(|screen| {
+                    screen.spawn((
+                        Display::Aim(i),
+                        BackgroundColor::default(),
+                        label("+", 3.8, Color::WHITE),
+                    ));
+                    screen.spawn((
+                        Display::Vitals(i),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            bottom: vh(4),
+                            padding: UiRect::axes(vmin(2), vmin(1)),
+                            ..default()
+                        },
+                        panel,
+                        label("", 2.45, DIM),
+                    ));
+                });
+            }
+        });
+}
+
+pub(super) fn update(
+    round: Res<Round>,
+    mut labels: Query<(
+        &Display,
+        &mut Text,
+        &mut TextColor,
+        Option<&mut BackgroundColor>,
+    )>,
+) {
+    let Some(duel) = round.duel() else { return };
+    let players = duel.game.fighters();
+    let local = duel.opponent == Opponent::Local;
+    for (kind, mut text, mut color, background) in &mut labels {
+        let mut ink = Color::WHITE;
+        let next = match *kind {
+            Display::Score => {
+                let seconds = round.seconds();
+                format!(
+                    "{}      /      {}:{:02}",
+                    scores(duel),
+                    seconds / 60,
+                    seconds % 60
+                )
+            }
+            Display::Feedback => {
+                ink = MINT;
+                if !duel.feedback.is_empty() {
+                    duel.feedback.to_string()
+                } else if local && round.seconds() > 54 {
+                    "P2    ARROWS   /   IJKL   /   U   FIRE".into()
+                } else {
+                    format!("FIRST TO {SCORE_LIMIT}     /     PORT DUEL")
+                }
+            }
+            Display::Vitals(i) => {
+                let pilot = &players[i];
+                let status = if pilot.shield_ticks > 0 {
+                    "SHIELD"
+                } else if pilot.weapon.reload_remaining.is_some() {
+                    "RELOADING"
+                } else if pilot.weapon.magazine == 0 && pilot.weapon.reserve == 0 {
+                    "EMPTY"
+                } else {
+                    ""
+                };
+                ink = if duel.hit_ticks[i] > 0 || pilot.health <= 32 {
+                    Color::srgb(1., 0.38, 0.22)
+                } else {
+                    DIM
+                };
+                format!(
+                    "HP {:03}     /     {}  +  {}   {status}",
+                    pilot.health, pilot.weapon.magazine, pilot.weapon.reserve
+                )
+            }
+            Display::Aim(i) => {
+                if let Some(mut fill) = background {
+                    fill.set_if_neq(if players[i].alive() {
+                        BackgroundColor::default()
+                    } else {
+                        BackgroundColor(INK)
+                    });
+                }
+                if !players[i].alive() {
+                    ink = MINT;
+                    format!(
+                        "  RETURN IN {}  ",
+                        players[i].respawn_ticks.div_ceil(TICKS_PER_SECOND)
+                    )
+                } else if duel.hit_ticks[1 - i] > 0 {
+                    ink = Color::srgb(1., 0.45, 0.1);
+                    "x".into()
+                } else {
+                    "+".into()
+                }
+            }
+        };
+        if text.0 != next {
+            text.0 = next;
+        }
+        color.set_if_neq(TextColor(ink));
+    }
+}

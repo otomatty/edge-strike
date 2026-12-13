@@ -496,7 +496,17 @@ fn apply_camera_graphics(
     if let Projection::Perspective(perspective) = &mut *projection {
         perspective.far = graphics.view_distance;
     }
+    camera.order = -2;
     if graphics.resolution_scale >= 1.0 {
+        // 画面分割時もメニューと HUD はウィンドウ全体を使用する。
+        commands.spawn((
+            Camera2d,
+            IsDefaultUiCamera,
+            Camera {
+                clear_color: bevy::camera::ClearColorConfig::None,
+                ..default()
+            },
+        ));
         return;
     }
 
@@ -506,7 +516,6 @@ fn apply_camera_graphics(
     image.copy_on_resize = false;
     let image = images.add(image);
     *target = RenderTarget::Image(image.clone().into());
-    camera.order = -1;
     commands.spawn((Camera2d, IsDefaultUiCamera));
     commands.spawn((
         Node {

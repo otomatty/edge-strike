@@ -1,0 +1,245 @@
+//! 1対1の港湾作業ロボットと、同時プレイ用の左右の視点。
+use super::Opponent;
+use crate::{
+    ClientSet,
+    map::{ViewModel, harbor},
+    player::PlayerCamera,
+    round::Round,
+};
+use bevy::{
+    camera::{CameraUpdateSystems, RenderTarget, Viewport, visibility::RenderLayers},
+    prelude::*,
+    window::PrimaryWindow,
+};
+
+pub(crate) struct DuelViewPlugin;
+
+impl Plugin for DuelViewPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(PostStartup, (spawn_cameras.after(harbor), spawn_robots))
+            .add_systems(
+                PostUpdate,
+                (
+                    split_view.before(CameraUpdateSystems),
+                    position_robots,
+                    color_robots,
+                )
+                    .in_set(ClientSet::Present),
+            );
+    }
+}
+
+#[derive(Component)]
+struct SecondCamera;
+
+fn spawn_cameras(
+    mut commands: Commands,
+    primary: Single<(Entity, &RenderTarget, &Projection, &DistanceFog), With<PlayerCamera>>,
+) {
+    let (main, target, projection, fog) = primary.into_inner();
+    commands
+        .entity(main)
+        .insert(RenderLayers::from_layers(&[0, 2]));
+    commands.spawn((
+        SecondCamera,
+        Camera3d::default(),
+        Camera {
+            order: -1,
+            is_active: false,
+            ..default()
+        },
+        target.clone(),
+        projection.clone(),
+        fog.clone(),
+        RenderLayers::from_layers(&[0, 1]),
+    ));
+}
+
+fn viewport(camera: &mut Camera, x: u32, width: u32, height: u32) {
+    let size = UVec2::new(width, height);
+    let position = UVec2::new(x, 0);
+    if camera
+        .viewport
+        .as_ref()
+        .is_some_and(|v| v.physical_size == size && v.physical_position == position)
+    {
+        return;
+    }
+    camera.viewport = Some(Viewport {
+        physical_size: size,
+        physical_position: position,
+        ..default()
+    });
+}
+
+type SecondaryView = (With<SecondCamera>, Without<PlayerCamera>);
+
+fn split_view(
+    round: Res<Round>,
+    time: Res<Time<Fixed>>,
+    main: Single<(&mut Camera, Ref<Projection>, &RenderTarget), With<PlayerCamera>>,
+    second: Single<(&mut Camera, &mut Projection, &mut Transform), SecondaryView>,
+    image: Res<Assets<Image>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut model: Single<&mut Visibility, With<ViewModel>>,
+) {
+    let (mut left, projection, target) = main.into_inner();
+    let (mut right, mut right_projection, mut eye) = second.into_inner();
+    let Some(session) = round.duel().filter(|s| s.opponent == Opponent::Local) else {
+        if left.viewport.is_some() {
+            left.viewport = None;
+        }
+        if right.is_active {
+            right.is_active = false;
+        }
+        let down = round.duel().is_some_and(|s| !s.game.fighters()[0].alive());
+        model.set_if_neq(if down {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+        return;
+    };
+    let size = match target {
+        RenderTarget::Image(target) => image.get(&target.handle).map_or(UVec2::ZERO, Image::size),
+        _ => window.physical_size(),
+    };
+    if size.x < 2 || size.y == 0 {
+        right.is_active = false;
+        return;
+    }
+    model.set_if_neq(Visibility::Hidden);
+    let split = size.x / 2;
+    viewport(&mut left, 0, split, size.y);
+    viewport(&mut right, split, size.x - split, size.y);
+    if !right.is_active || projection.is_changed() {
+        *right_projection = (*projection).clone();
+    }
+    if !right.is_active {
+        right.is_active = true;
+    }
+    let rival = &session.game.fighters()[1];
+    let previous = &session.previous[1];
+    let previous_eye = previous.position + Vec3::Y * previous.eye_height;
+    eye.translation = previous_eye.lerp(rival.eye(), time.overstep_fraction());
+    eye.rotation = Quat::from_euler(
+        EulerRot::YXZ,
+        rival.yaw + rival.recoil.yaw,
+        rival.pitch + rival.recoil.pitch,
+        0.,
+    );
+}
+
+#[derive(Component)]
+struct Robot(usize);
+
+#[derive(Component)]
+struct Panel(usize);
+
+#[derive(Resource)]
+struct Paint {
+    sides: [Handle<StandardMaterial>; 2],
+    flash: Handle<StandardMaterial>,
+    shield: Handle<StandardMaterial>,
+    pulse: Handle<StandardMaterial>,
+}
+
+fn spawn_robots(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let cube = meshes.add(Cuboid::default());
+    let joint = materials.add(Color::srgb(0.08, 0.15, 0.19));
+    let mut paint = |r, g, b| {
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(r, g, b),
+            emissive: LinearRgba::rgb(r * 0.4, g * 0.4, b * 0.4),
+            perceptual_roughness: 0.5,
+            ..default()
+        })
+    };
+    let visor = paint(0.24, 0.98, 1.);
+    let colors = Paint {
+        sides: [paint(0.03, 0.55, 0.99), paint(0.98, 0.24, 0.04)],
+        flash: paint(1., 1., 1.),
+        shield: paint(0.20, 0.99, 0.65),
+        pulse: paint(1., 0.85, 0.13),
+    };
+    for (side, shell) in colors.sides.iter().enumerate() {
+        let layer = RenderLayers::layer(side + 1);
+        commands
+            .spawn((Robot(side), Transform::default(), Visibility::Hidden))
+            .with_children(|root| {
+                // 港湾用の小型運搬機。上部のバイザーを正面に向ける。
+                let mut part =
+                    |position: [f32; 3], size: [f32; 3], material: &Handle<StandardMaterial>| {
+                        let mut child = root.spawn((
+                            Mesh3d(cube.clone()),
+                            MeshMaterial3d(material.clone()),
+                            layer.clone(),
+                            Transform::from_translation(position.into()).with_scale(size.into()),
+                        ));
+                        if material == shell {
+                            child.insert(Panel(side));
+                        }
+                    };
+                part([0., 1.07, 0.], [0.48, 0.54, 0.42], shell);
+                part([0., 1.36, 0.], [0.26, 0.12, 0.26], &joint);
+                part([0., 1.60, 0.], [0.58, 0.39, 0.50], shell);
+                part([0., 1.59, -0.254], [0.51, 0.20, 0.03], &joint);
+                part([0., 1.60, -0.271], [0.40, 0.07, 0.02], &visor);
+                part([0., 0.74, 0.], [0.45, 0.15, 0.38], &joint);
+                for sign in [-1., 1.] {
+                    part([0.29 * sign, 1.12, 0.], [0.12, 0.33, 0.37], &joint);
+                    part([0.29 * sign, 0.92, -0.12], [0.13, 0.24, 0.4], shell);
+                    part([0.14 * sign, 0.48, 0.], [0.17, 0.43, 0.20], &joint);
+                    part([0.14 * sign, 0.23, 0.], [0.23, 0.28, 0.27], shell);
+                    part([0.14 * sign, 0.065, -0.05], [0.23, 0.13, 0.40], &joint);
+                }
+            });
+    }
+    commands.insert_resource(colors);
+}
+
+fn position_robots(
+    round: Res<Round>,
+    time: Res<Time<Fixed>>,
+    mut robots: Query<(&Robot, &mut Transform, &mut Visibility)>,
+) {
+    for (&Robot(i), mut transform, mut visibility) in &mut robots {
+        let Some(session) = round.duel().filter(|s| s.game.fighters()[i].alive()) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        let fighter = &session.game.fighters()[i];
+        visibility.set_if_neq(Visibility::Inherited);
+        transform.translation = session.previous[i]
+            .position
+            .lerp(fighter.body.position, time.overstep_fraction());
+        transform.rotation = Quat::from_rotation_y(fighter.yaw);
+        transform.scale.y = if fighter.body.crouching { 2. / 3. } else { 1. };
+    }
+}
+
+fn color_robots(
+    round: Res<Round>,
+    paint: Res<Paint>,
+    mut panels: Query<(&Panel, &mut MeshMaterial3d<StandardMaterial>)>,
+) {
+    let Some(session) = round.duel() else { return };
+    for (&Panel(i), mut material) in &mut panels {
+        let color = if session.game.fighters()[i].shield_ticks > 0 {
+            &paint.shield
+        } else if session.hit_ticks[i] > 0 {
+            &paint.flash
+        } else if session.firing_ticks[i] > 0 {
+            &paint.pulse
+        } else {
+            &paint.sides[i]
+        };
+        if material.0 != *color {
+            material.0 = color.clone();
+        }
+    }
+}

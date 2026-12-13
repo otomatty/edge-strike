@@ -1,5 +1,6 @@
 //! メニュー、試合、結果に合わせて音源を切り替える。
 use crate::{
+    duel::{DuelCue, Opponent},
     player::SimState,
     round::{GOAL, Round, Screen},
     settings::Settings,
@@ -108,7 +109,14 @@ fn soundtrack(
             "desktop/play.ogg"
         }
         Results => {
-            let end = if round.versus || round.score >= GOAL {
+            let won = round.duel().map_or_else(
+                || round.turns() || round.score >= GOAL,
+                |duel| {
+                    duel.opponent == Opponent::Local
+                        || duel.game.outcome() == Some(edge_shared::duel::Outcome::First)
+                },
+            );
+            let end = if won {
                 "audio/music/jingle_victory.ogg"
             } else {
                 "audio/music/jingle_defeat.ogg"
@@ -133,29 +141,53 @@ fn effects(
     mut commands: Commands,
     assets: Res<AssetServer>,
     round: Res<Round>,
-    (mut shots, mut hits): (MessageReader<ShotFired>, MessageReader<TargetHit>),
+    (mut shots, mut hits, mut duel): (
+        MessageReader<ShotFired>,
+        MessageReader<TargetHit>,
+        MessageReader<DuelCue>,
+    ),
     (weapon, player): (Res<Weapon>, Single<&SimState>),
     time: Res<Time>,
     (mut step, mut reloading): (Local<f32>, Local<bool>),
 ) {
     if round.screen != Screen::Playing {
+        if round.screen != Screen::Pause {
+            *step = 0.;
+            *reloading = false;
+        }
         return;
     }
     // フレームが遅れても同じ音を一度に重ねない。
-    if shots.read().last().is_some() {
+    let mut fired = shots.read().last().is_some();
+    let mut hit = hits.read().last().map(|hit| hit.destroyed);
+    for cue in duel.read() {
+        fired |= cue.fired.contains(&true);
+        if cue.hit.contains(&true) {
+            hit = Some(hit.unwrap_or(false) || cue.defeated.contains(&true));
+        }
+    }
+    if fired {
         play(&mut commands, &assets, "desktop/pulse.ogg", 0.5);
     }
-    if let Some(hit) = hits.read().last() {
+    if let Some(destroyed) = hit {
         play(
             &mut commands,
             &assets,
-            if hit.destroyed {
+            if destroyed {
                 "desktop/point.ogg"
             } else {
                 "desktop/hit.ogg"
             },
             0.55,
         );
+    }
+    if round
+        .duel()
+        .is_some_and(|duel| !duel.game.fighters()[0].alive())
+    {
+        *step = 0.;
+        *reloading = false;
+        return;
     }
     let reload = weapon.state.reload_remaining.is_some();
     if !*reloading && reload {

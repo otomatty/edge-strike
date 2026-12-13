@@ -21,6 +21,23 @@ cargo run -p edge-client --release
 cargo run -p edge-client -- --preset low
 ```
 
+## 1対1で遊ぶ
+
+- **DUEL / VS CPU** はオレンジの港湾ロボットとの対戦です。相手が見えていない間は物陰を使って位置を変えられます。
+- **DUEL / SPLIT SCREEN** は1台の PC での同時対戦です。左画面が P1（青）、右画面が P2（オレンジ）です。P1 は通常のキーボードとマウス、P2 は次のキーかゲームパッドで操作します。キーボードの同時押し数に制限がある場合はゲームパッドを使ってください。
+
+先に5点取るか、60秒後に得点の高い方が勝ちます。HP が0になると相手に1点が入り、3秒後に復活します。緑色の機体と **SHIELD** 表示は復活直後の保護を示します。同点なら引き分けです。Esc で2人とも一時停止します。
+
+| P2 の操作 | キーボード | ゲームパッド |
+| --- | --- | --- |
+| 移動 | 矢印キー | 左スティック |
+| 視点 | I / K で上下、J / L で左右 | 右スティック |
+| 射撃 | U | 右トリガー |
+| リロード | O | 左のボタン（X / □） |
+| ジャンプ | N | 下のボタン（A / ×） |
+| しゃがむ | M | 右のボタン（B / ○） |
+| ダッシュ | 右 Shift | 左スティック押し込み |
+
 ## 操作
 
 | 操作 | 入力 |
@@ -97,6 +114,7 @@ cargo run -p edge-client -- --preset low
 | 的 | `TargetPlugin`、`TargetRenderPlugin` |
 | マップ | `MapPlugin`、`MapRenderPlugin` |
 | HUD | `HudPlugin` |
+| 試合進行・対戦 | `RoundPlugin`、`DuelViewPlugin` |
 
 ```text
 PreUpdate    入力を集める → PlayerIntent、LookAngles
@@ -106,7 +124,7 @@ FixedUpdate  60 Hz で移動、的、武器・命中判定を進める → SimSt
 PostUpdate   足元の位置と目の高さを補間し、カメラ、的と HUD を表示する
 ```
 
-`HeadlessClientPlugins` は入力とシミュレーションを組み立てます。`ClientPlugins` はこれに描画とウィンドウ向けの処理を足します。通信の追加時は固定刻みごとに `PlayerIntent` を送り、サーバーの結果で `SimState` を補正し、クライアントの `hit::hitscan` を `edge_shared::hit` に置き換える想定です。
+`HeadlessClientPlugins` は入力とシミュレーションを組み立てます。`ClientPlugins` はこれに描画とウィンドウ向けの処理を足します。1対1では `edge_shared::duel` が両方の入力を受けて結果を計算します。通信の追加時は固定刻みごとに `PlayerIntent` を送り、サーバーの結果で `SimState` を補正し、クライアントの `hit::hitscan` を `edge_shared::hit` に置き換える想定です。
 
 ## 調整する数値の場所
 
@@ -121,6 +139,8 @@ PostUpdate   足元の位置と目の高さを補間し、カメラ、的と HUD
 
 ## GPU のある PC での確認項目
 
+- [ ] CPU 戦と画面分割で得点と復活を確認する。分割中のウィンドウのリサイズ、左右の照準、ポーズ、リトライ、ソロへの切り替えも試す。
+- [ ] P2 のキーとゲームパッドで移動・視点・射撃を確認する。
 - [ ] タイトル、ソロ、結果、再挑戦、交代戦と設定の保存が動く。起動時の値は `settings.rs`、初期位置は `map.rs` の `MapDef::practice`。
 - [ ] 小物の GLB が表示され、向きと大きさが正しい。`map.rs` のパス表と配置を参照。
 - [ ] `--debug-collision` で箱の線と見た目が合う。`map.rs` の `PropKind::local_bounds`、`PropDef::aabb`、`spawn_collision_lines`。
@@ -153,5 +173,5 @@ python3 tools/desktop/package.py target/release/edge-client edge-strike-linux.zi
 ## 既知の制限
 
 - 段差を自動で乗り越える処理はありません。小物は Y 軸の 90 度単位で配置でき、当たり判定は軸に平行な箱です。
-- オフライン専用です。プレイヤー同士の同時対戦と通信は未実装です。
+- オフライン専用です。同時対戦は画面分割で遊べます。ネットワーク対戦には対応していません。
 - 小物は 12 m・24 m で LOD を切り替えます。当たり判定の外部定義、ライトのベイク、動的解像度は未実装です。

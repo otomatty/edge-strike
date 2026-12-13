@@ -1,6 +1,7 @@
-//! オフラインのタイムアタック。交代戦では同じ条件でもう一度開始する。
+//! オフラインの練習、交代戦、1対1の開始と画面遷移。
 use crate::{
     ClientSet, SimSet,
+    duel::{DuelCue, DuelSession, Opponent, SecondInput, advance_duel, collect_second},
     input::{CursorGrab, LookAngles, PlayerIntent},
     map::{MapCollision, SpawnPoint},
     player::{MoveTuningRes, Player, SIM_HZ, SimState, SimTick, ViewKick},
@@ -23,11 +24,18 @@ pub enum Screen {
     Results,
 }
 
+#[derive(Default)]
+enum Game {
+    #[default]
+    Solo,
+    Turns(Option<u32>),
+    Duel(Box<DuelSession>),
+}
+
 #[derive(Default, Resource)]
 pub struct Round {
     pub screen: Screen,
-    pub versus: bool,
-    pub first: Option<u32>,
+    game: Game,
     pub score: u32,
     pub hits: u32,
     ticks: u32,
@@ -38,12 +46,43 @@ pub struct Round {
 }
 
 impl Round {
+    pub fn duel(&self) -> Option<&DuelSession> {
+        match &self.game {
+            Game::Duel(duel) => Some(duel),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn duel_mut(&mut self) -> Option<&mut DuelSession> {
+        match &mut self.game {
+            Game::Duel(duel) => Some(duel),
+            _ => None,
+        }
+    }
+
+    pub fn turns(&self) -> bool {
+        matches!(self.game, Game::Turns(_))
+    }
+
+    pub fn first(&self) -> Option<u32> {
+        match self.game {
+            Game::Turns(first) => first,
+            _ => None,
+        }
+    }
+
     pub fn seconds(&self) -> u32 {
+        if let Some(duel) = self.duel() {
+            return duel.game.seconds();
+        }
         (LIMIT - self.ticks).div_ceil(SIM_HZ as u32)
     }
 
     pub fn outcome(&self) -> &'static str {
-        match self.first {
+        if let Some(duel) = self.duel() {
+            return duel.outcome();
+        }
+        match self.first() {
             Some(first) if first == self.score => "DRAW",
             Some(first) if first > self.score => "P1 WINS",
             Some(_) => "P2 WINS",
@@ -53,9 +92,16 @@ impl Round {
         }
     }
 
+    pub(crate) fn return_home(&mut self) {
+        *self = Self {
+            best: self.best,
+            ..default()
+        };
+    }
+
     fn finish(&mut self) {
         self.best = self.best.max(self.score);
-        self.screen = if self.versus && self.first.is_none() {
+        self.screen = if matches!(self.game, Game::Turns(None)) {
             Screen::Handoff
         } else {
             Screen::Results
@@ -68,6 +114,7 @@ pub enum Start {
     Solo,
     Versus,
     Next,
+    Duel(Opponent),
 }
 
 pub struct RoundPlugin;
@@ -75,8 +122,11 @@ impl Plugin for RoundPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Round>()
             .add_message::<Start>()
+            .add_message::<DuelCue>()
+            .init_resource::<SecondInput>()
+            .add_systems(PreUpdate, collect_second.after(pause))
             .configure_sets(PreUpdate, ClientSet::CollectInput.run_if(playing))
-            .configure_sets(FixedUpdate, SimSet::Advance.run_if(playing))
+            .configure_sets(FixedUpdate, SimSet::Advance.run_if(practice))
             .add_systems(
                 PreUpdate,
                 pause
@@ -86,10 +136,15 @@ impl Plugin for RoundPlugin {
             .add_systems(Update, begin)
             .add_systems(
                 FixedUpdate,
-                move_targets.before(SimSet::Advance).run_if(playing),
+                move_targets.before(SimSet::Advance).run_if(practice),
             )
-            .add_systems(FixedUpdate, score.after(SimSet::Advance).run_if(playing));
+            .add_systems(FixedUpdate, score.after(SimSet::Advance).run_if(practice))
+            .add_systems(FixedUpdate, advance_duel.run_if(playing));
     }
+}
+
+fn practice(round: Res<Round>) -> bool {
+    round.screen == Screen::Playing && round.duel().is_none()
 }
 
 fn playing(round: Res<Round>) -> bool {
@@ -123,8 +178,14 @@ pub(crate) fn begin(
     };
     *round = Round {
         screen: Screen::Playing,
-        versus: !matches!(start, Start::Solo),
-        first: matches!(start, Start::Next).then_some(round.score),
+        game: match start {
+            Start::Solo => Game::Solo,
+            Start::Versus => Game::Turns(None),
+            Start::Next => Game::Turns(Some(round.score)),
+            Start::Duel(opponent) => Game::Duel(Box::new(DuelSession::new(
+                *opponent, &spawn, &collision, &tuning,
+            ))),
+        },
         best: round.best,
         ..default()
     };
@@ -189,13 +250,13 @@ mod tests {
     #[test]
     fn handoff_then_win_or_draw() {
         let mut game = Round {
-            versus: true,
+            game: Game::Turns(None),
             score: 3,
             ..default()
         };
         game.finish();
         assert_eq!(game.screen, Screen::Handoff);
-        game.first = Some(3);
+        game.game = Game::Turns(Some(3));
         game.finish();
         assert_eq!(game.screen, Screen::Results);
         assert_eq!(game.outcome(), "DRAW");

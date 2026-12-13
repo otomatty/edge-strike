@@ -2,6 +2,7 @@
 
 use bevy::{app::PluginGroupBuilder, input::InputSystems, prelude::*, transform::TransformSystems};
 
+pub mod duel;
 pub mod hit;
 pub mod hud;
 pub mod input;
@@ -67,6 +68,7 @@ impl PluginGroup for ClientPlugins {
             .add(target::TargetRenderPlugin)
             .add(hud::HudPlugin)
             .add(round::RoundPlugin)
+            .add(duel::DuelViewPlugin)
             .add(menu::MenuPlugin)
             .add(sound::SoundPlugin)
             .add(settings::GraphicsApplyPlugin)

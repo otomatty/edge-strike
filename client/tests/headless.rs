@@ -633,7 +633,7 @@ fn desktop_match_pauses_counts_hits_and_resets_for_next_player() {
     app.world_mut().write_message(Start::Next);
     frames(&mut app, dt, 1);
     let game = app.world().resource::<Round>();
-    assert_eq!(game.first, Some(1));
+    assert_eq!(game.first(), Some(1));
     assert_eq!(game.score, 0);
     assert_eq!(game.seconds(), 60);
     assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 0);
@@ -685,4 +685,106 @@ fn holding_menu_click_until_release_does_not_fire() {
     click(&mut app, ButtonState::Pressed);
     frames(&mut app, dt, 1);
     assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 1);
+}
+
+fn start_duel(opponent: edge_client::duel::Opponent) -> App {
+    use edge_client::round::{RoundPlugin, Start};
+    let mut app = configured_headless(false, None);
+    app.add_plugins(RoundPlugin);
+    app.update();
+    app.world_mut().write_message(Start::Duel(opponent));
+    app.update();
+    app
+}
+
+fn fighters(app: &App) -> &[edge_shared::duel::Fighter; 2] {
+    app.world()
+        .resource::<edge_client::round::Round>()
+        .duel()
+        .unwrap()
+        .game
+        .fighters()
+}
+
+#[test]
+fn local_duel_accepts_both_inputs_pauses_respawns_and_returns_to_practice() {
+    use edge_client::{
+        duel::Opponent,
+        round::{Round, Screen, Start},
+    };
+    use edge_shared::duel::{MAX_HEALTH, RESPAWN_TICKS};
+    let mut app = start_duel(Opponent::Local);
+    let dt = timestep(&app);
+    let before = target(&mut app, 0);
+    key(&mut app, KeyCode::KeyU, ButtonState::Pressed);
+    frames(&mut app, dt, 11);
+    key(&mut app, KeyCode::KeyU, ButtonState::Released);
+    assert_eq!(fighters(&app)[1].score, 1);
+    assert_eq!(fighters(&app)[0].respawn_ticks, RESPAWN_TICKS);
+    assert_eq!(target(&mut app, 0), before);
+    key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+    frames(&mut app, dt, 6);
+    assert_eq!(app.world().resource::<Round>().screen, Screen::Pause);
+    assert_eq!(fighters(&app)[0].respawn_ticks, RESPAWN_TICKS);
+    key(&mut app, KeyCode::Escape, ButtonState::Released);
+    app.world_mut().resource_mut::<Round>().screen = Screen::Playing;
+    app.world_mut().resource_mut::<CursorGrab>().0 = true;
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt * 10, (RESPAWN_TICKS / 10) as usize);
+    assert_eq!(fighters(&app)[0].health, MAX_HEALTH);
+    assert_eq!(fighters(&app)[0].weapon.shots_fired, 0);
+    frames(&mut app, dt, 11);
+    assert_eq!(fighters(&app)[0].score, 1);
+    assert_eq!(fighters(&app)[1].health, 0);
+    click(&mut app, ButtonState::Released);
+    app.world_mut().write_message(Start::Solo);
+    frames(&mut app, dt, 1);
+    assert!(app.world().resource::<Round>().duel().is_none());
+    assert_eq!(app.world().resource::<SimTick>().0, 0);
+    assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 0);
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt, 11);
+    assert_eq!(app.world().resource::<Round>().score, 1);
+}
+
+#[test]
+fn cpu_plays_to_a_result_and_retry_resets_both_sides() {
+    use edge_client::{
+        duel::Opponent,
+        round::{Round, Screen, Start},
+    };
+    let mut app = start_duel(Opponent::Cpu);
+    let dt = timestep(&app);
+    frames(&mut app, dt * 10, 7);
+    assert_eq!(fighters(&app)[1].weapon.shots_fired, 0);
+    frames(&mut app, dt * 10, 27);
+    assert!(fighters(&app)[1].score >= 1);
+    frames(&mut app, dt * 10, 330);
+    let game = app.world().resource::<Round>();
+    assert_eq!(game.screen, Screen::Results);
+    assert_eq!(game.outcome(), "DEFEAT");
+    assert!(!app.world().resource::<CursorGrab>().0);
+    app.world_mut().write_message(Start::Duel(Opponent::Cpu));
+    frames(&mut app, Duration::ZERO, 1);
+    assert_eq!(app.world().resource::<Round>().seconds(), 60);
+    for fighter in fighters(&app) {
+        assert_eq!(fighter.score, 0);
+        assert_eq!(fighter.health, 100);
+        assert_eq!(fighter.weapon.shots_fired, 0);
+    }
+}
+
+#[test]
+fn second_player_short_press_survives_without_a_fixed_tick() {
+    use edge_client::duel::Opponent;
+    let mut app = start_duel(Opponent::Local);
+    let dt = timestep(&app);
+    key(&mut app, KeyCode::KeyU, ButtonState::Pressed);
+    frames(&mut app, Duration::ZERO, 1);
+    key(&mut app, KeyCode::KeyU, ButtonState::Released);
+    key(&mut app, KeyCode::ArrowRight, ButtonState::Pressed);
+    frames(&mut app, dt * 10, 1);
+    assert_eq!(fighters(&app)[1].weapon.shots_fired, 1);
+    assert!(fighters(&app)[1].body.position.x < 0.);
+    assert!(fighters(&app)[0].health < 100);
 }
