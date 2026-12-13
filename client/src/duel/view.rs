@@ -9,7 +9,6 @@ use crate::{
 use bevy::{
     camera::{CameraUpdateSystems, RenderTarget, Viewport, visibility::RenderLayers},
     prelude::*,
-    window::PrimaryWindow,
 };
 
 pub(crate) struct DuelViewPlugin;
@@ -80,7 +79,6 @@ fn split_view(
     main: Single<(&mut Camera, Ref<Projection>, &RenderTarget), With<PlayerCamera>>,
     second: Single<(&mut Camera, &mut Projection, &mut Transform), SecondaryView>,
     image: Res<Assets<Image>>,
-    window: Single<&Window, With<PrimaryWindow>>,
     mut model: Single<&mut Visibility, With<ViewModel>>,
 ) {
     let (mut left, projection, target) = main.into_inner();
@@ -102,7 +100,7 @@ fn split_view(
     };
     let size = match target {
         RenderTarget::Image(target) => image.get(&target.handle).map_or(UVec2::ZERO, Image::size),
-        _ => window.physical_size(),
+        _ => UVec2::ZERO,
     };
     if size.x < 2 || size.y == 0 {
         right.is_active = false;
