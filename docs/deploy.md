@@ -45,6 +45,8 @@
 
 計測ボットは [計測手順](measurement.md#4-デプロイ後に測る) に沿って実行し、Bevy の画面は `cargo run -p edge-client` で確認する。CI は書式・lint・テスト・ビルドだけを確認する。
 
+CI では `cargo test --locked --workspace` で全パッケージを対象にする。`--workspace` を省くと、既定の `shared` と `bot` だけが実行される。クライアントは画面を開かずに、試合サーバーはネイティブでロジックをテストする。これとは別にサーバーを WASM 向けにチェックする。テスト時の依存の最適化とデバッグ情報の省略は CI のコマンドだけに適用する。
+
 Wrangler を更新するときは [deploy.yml](../.github/workflows/deploy.yml) の `WRANGLER_VERSION` を変更する。ブラウザ版の検証ビルドに使う `client/web/` は `main` にないため、このワークフローの対象外。
 
 ## 出典（確認日 2026-12-11）
