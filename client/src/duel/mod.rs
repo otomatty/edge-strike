@@ -27,6 +27,7 @@ pub enum Opponent {
 #[derive(Message, Clone, Copy)]
 pub(crate) struct DuelCue {
     pub fired: [bool; 2],
+    pub dry_fire: [bool; 2],
     pub hit: [bool; 2],
     pub defeated: [bool; 2],
 }
@@ -86,6 +87,7 @@ impl DuelSession {
     fn present_events(&mut self, events: &Events, cues: &mut MessageWriter<DuelCue>) {
         let cue = DuelCue {
             fired: events.shots.map(|shot| shot.is_some()),
+            dry_fire: events.dry_fire,
             hit: events.hits.map(|hit| hit.is_some()),
             defeated: events.defeated,
         };
@@ -118,7 +120,7 @@ impl DuelSession {
                 (Opponent::Local, _) => "P2   +1",
             };
         }
-        if cue.fired.contains(&true) {
+        if cue.fired.contains(&true) || cue.dry_fire.contains(&true) {
             cues.write(cue);
         }
     }
