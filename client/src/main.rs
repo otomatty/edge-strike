@@ -9,6 +9,7 @@ fn main() -> std::io::Result<()> {
     let assets = cli.asset_plugin()?;
 
     App::new()
+        .insert_resource(cli.preferences())
         .insert_resource(settings)
         .add_plugins(
             DefaultPlugins

@@ -109,21 +109,44 @@ fn attach_target_meshes(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let normal = materials.add(Color::srgb(0.64, 0.21, 0.14));
+    let normal = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 0.23, 0.05),
+        emissive: LinearRgba::rgb(1.4, 0.08, 0.01),
+        ..default()
+    });
     let flash = materials.add(StandardMaterial {
         base_color: Color::srgb(1.0, 0.80, 0.47),
         emissive: LinearRgba::rgb(1.7, 0.62, 0.16),
         ..default()
     });
+    let border = materials.add(Color::srgb(0.05, 0.1, 0.16));
+    let center_mark = materials.add(Color::WHITE);
+    let disc = meshes.add(Circle::new(0.23));
     for (entity, target) in &targets {
         let size = target.aabb.max - target.aabb.min;
         let center = target.aabb.min + size * 0.5;
-        commands.entity(entity).insert((
-            Mesh3d(meshes.add(Cuboid::new(size.x, size.y, size.z))),
-            MeshMaterial3d(normal.clone()),
-            Transform::from_translation(center),
-            TargetFlash::default(),
-        ));
+        commands
+            .entity(entity)
+            .insert((
+                Mesh3d(meshes.add(Cuboid::new(size.x, size.y, size.z))),
+                MeshMaterial3d(normal.clone()),
+                Transform::from_translation(center),
+                TargetFlash::default(),
+            ))
+            .with_children(|root| {
+                for (depth, scale, material) in [
+                    (0.001, 1., &border),
+                    (0.003, 0.65, &center_mark),
+                    (0.005, 0.35, &border),
+                ] {
+                    root.spawn((
+                        Mesh3d(disc.clone()),
+                        MeshMaterial3d(material.clone()),
+                        Transform::from_xyz(0., 0., size.z / 2. + depth)
+                            .with_scale(Vec3::splat(scale)),
+                    ));
+                }
+            });
     }
     commands.insert_resource(TargetMaterials { normal, flash });
 }
@@ -137,21 +160,23 @@ fn present_targets(
         &mut TargetFlash,
         &mut MeshMaterial3d<StandardMaterial>,
         &mut Visibility,
+        &mut Transform,
     )>,
 ) {
-    for (_, mut flash, _, _) in &mut targets {
+    for (_, mut flash, ..) in &mut targets {
         if flash.0 > 0.0 {
             flash.0 = (flash.0 - time.delta_secs()).max(0.0);
         }
     }
     for hit in hits.read() {
-        if let Some((_, mut flash, _, _)) =
+        if let Some((_, mut flash, ..)) =
             targets.iter_mut().find(|(target, ..)| target.id == hit.id)
         {
             flash.0 = if hit.destroyed { 0.0 } else { FLASH_SECONDS };
         }
     }
-    for (target, flash, mut material, mut visibility) in &mut targets {
+    for (target, flash, mut material, mut visibility, mut transform) in &mut targets {
+        transform.translation = (target.aabb.min + target.aabb.max) * 0.5;
         let visible = if target.down_remaining.is_some() {
             Visibility::Hidden
         } else {

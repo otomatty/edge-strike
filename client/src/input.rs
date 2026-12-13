@@ -48,12 +48,12 @@ impl Plugin for ClientInputPlugin {
 
 fn collect_input(
     (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
-    motion: Res<AccumulatedMouseMotion>,
-    settings: Res<Settings>,
+    (motion, settings): (Res<AccumulatedMouseMotion>, Res<Settings>),
     mut grab: ResMut<CursorGrab>,
     mut look: ResMut<LookAngles>,
     mut intent: ResMut<PlayerIntent>,
     mut suppress_fire: Local<bool>,
+    round: Option<Res<crate::round::Round>>,
 ) {
     if keys.just_pressed(KeyCode::Escape) {
         grab.0 = false;
@@ -61,7 +61,13 @@ fn collect_input(
         return;
     }
     let was_grabbed = grab.0;
+    let just_grabbed = round.is_some() && grab.is_changed() && was_grabbed;
     let left_pressed = mouse.just_pressed(MouseButton::Left);
+    let left_held = mouse.pressed(MouseButton::Left);
+    if just_grabbed {
+        // メニューから押し続けている場合だけ抑制し、開始後の新しい押下は通す。
+        *suppress_fire = left_held && !left_pressed;
+    }
     if left_pressed {
         *suppress_fire = !was_grabbed;
         if !was_grabbed {
@@ -81,7 +87,6 @@ fn collect_input(
     intent.reload_pressed |= keys.just_pressed(KeyCode::KeyR);
 
     // 捕捉に使った押下は、ボタンを離すまで射撃に使わない。
-    let left_held = mouse.pressed(MouseButton::Left);
     if !left_held {
         *suppress_fire = false;
     }
@@ -90,7 +95,7 @@ fn collect_input(
     intent.fire_pressed |= was_grabbed && left_pressed;
 
     // 捕捉前にたまったマウス移動で視点が跳ねるのを防ぐ。
-    if was_grabbed {
+    if was_grabbed && !just_grabbed {
         apply_mouse_look(&mut look, &settings.controls, motion.delta);
     }
 }
@@ -126,7 +131,7 @@ impl Plugin for CursorWindowPlugin {
     }
 }
 
-fn sync_cursor_window(
+pub(crate) fn sync_cursor_window(
     grab: Res<CursorGrab>,
     mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
 ) {

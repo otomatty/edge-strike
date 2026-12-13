@@ -6,8 +6,11 @@ pub mod hit;
 pub mod hud;
 pub mod input;
 pub mod map;
+mod menu;
 pub mod player;
+pub mod round;
 pub mod settings;
+mod sound;
 pub mod target;
 pub mod weapon;
 
@@ -63,6 +66,9 @@ impl PluginGroup for ClientPlugins {
             .add(player::PlayerCameraPlugin)
             .add(target::TargetRenderPlugin)
             .add(hud::HudPlugin)
+            .add(round::RoundPlugin)
+            .add(menu::MenuPlugin)
+            .add(sound::SoundPlugin)
             .add(settings::GraphicsApplyPlugin)
     }
 }

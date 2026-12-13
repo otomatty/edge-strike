@@ -1,0 +1,39 @@
+name: Desktop
+'on':
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            binary: edge-client.exe
+          - os: ubuntu-latest
+            binary: edge-client
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Linux の開発用ライブラリを導入する
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked -p edge-client
+      - name: ゲームと素材をまとめる
+        run: python tools/desktop/package.py target/release/${{ matrix.binary }} edge-strike-${{ runner.os }}.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: edge-strike-${{ runner.os }}
+          path: edge-strike-${{ runner.os }}.zip
+          if-no-files-found: error
+          compression-level: 0

@@ -554,3 +554,85 @@ fn shot_uses_current_eye_and_view_kick_recovers() {
     assert!(kick.yaw.abs() < 0.000_01);
     assert_eq!(*app.world().resource::<LookAngles>(), LookAngles::default());
 }
+
+#[test]
+fn desktop_match_pauses_counts_hits_and_resets_for_next_player() {
+    use edge_client::round::{Round, RoundPlugin, Screen, Start};
+    let mut app = configured_headless(false, None);
+    app.add_plugins(RoundPlugin);
+    app.update();
+    let dt = timestep(&app);
+    frames(&mut app, dt, 3);
+    assert_eq!(app.world().resource::<SimTick>().0, 0);
+    app.world_mut().write_message(Start::Versus);
+    frames(&mut app, dt, 2);
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt, 12);
+    click(&mut app, ButtonState::Released);
+    assert_eq!(app.world().resource::<Round>().score, 1);
+    key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    let tick = app.world().resource::<SimTick>().0;
+    assert_eq!(app.world().resource::<Round>().screen, Screen::Pause);
+    frames(&mut app, dt, 10);
+    assert_eq!(app.world().resource::<SimTick>().0, tick);
+    app.world_mut().resource_mut::<Round>().screen = Screen::Playing;
+    app.world_mut().resource_mut::<CursorGrab>().0 = true;
+    frames(&mut app, Duration::from_millis(250), 241);
+    assert_eq!(app.world().resource::<Round>().screen, Screen::Handoff);
+    app.world_mut().write_message(Start::Next);
+    frames(&mut app, dt, 1);
+    let game = app.world().resource::<Round>();
+    assert_eq!(game.first, Some(1));
+    assert_eq!(game.score, 0);
+    assert_eq!(game.seconds(), 60);
+    assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 0);
+    frames(&mut app, Duration::from_millis(250), 241);
+    let game = app.world().resource::<Round>();
+    assert_eq!(game.screen, Screen::Results);
+    assert_eq!(game.outcome(), "P1 WINS");
+    assert!(!app.world().resource::<CursorGrab>().0);
+}
+
+#[test]
+fn first_click_after_start_or_resume_is_accepted() {
+    use edge_client::round::{Round, RoundPlugin, Screen, Start};
+    let mut app = configured_headless(false, None);
+    app.add_plugins(RoundPlugin);
+    app.update();
+    let dt = timestep(&app);
+    app.world_mut().write_message(Start::Solo);
+    frames(&mut app, dt, 1);
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 1);
+    click(&mut app, ButtonState::Released);
+    frames(&mut app, dt, 8);
+
+    key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    assert_eq!(app.world().resource::<Round>().screen, Screen::Pause);
+    app.world_mut().resource_mut::<Round>().screen = Screen::Playing;
+    app.world_mut().resource_mut::<CursorGrab>().0 = true;
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 2);
+}
+
+#[test]
+fn holding_menu_click_until_release_does_not_fire() {
+    use edge_client::round::{RoundPlugin, Start};
+    let mut app = configured_headless(false, None);
+    app.add_plugins(RoundPlugin);
+    app.update();
+    let dt = timestep(&app);
+    click(&mut app, ButtonState::Pressed);
+    app.world_mut().write_message(Start::Solo);
+    frames(&mut app, dt, 10);
+    assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 0);
+    click(&mut app, ButtonState::Released);
+    frames(&mut app, dt, 1);
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 1);
+}

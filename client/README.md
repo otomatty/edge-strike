@@ -1,8 +1,17 @@
 # edge-strike クライアント
 
-このクライアントは画面のない環境で実装・検証しており、実際の画面では一度も確認していません。GPU のある PC で末尾のチェックリストを確認してください。
+## 遊び方
 
-## 起動
+配布用 ZIP は展開して、フォルダ内の `edge-client`（Windows は `edge-client.exe`）を起動します。同梱の `assets` を隣に置いてください。Linux では実行権限が失われていたら `chmod +x edge-client` を実行します。Vulkan など Bevy 対応の描画環境が必要です。重い場合は `./edge-client --preset low` を試してください。
+
+- **PLAY SOLO** で60秒間に12個以上の的を倒すとクリアです。オレンジの的は3回当てると1点で、3秒後に復活します。残弾をすべて使うとその時点で終了します。
+- **TWO PLAYERS** は1台のPCでの交代戦です。1人目の結果が出たら交代し、**START PLAYER 2** を選びます。同じ条件で得点を比べ、同点なら引き分けです。
+- **Esc** で一時停止し、**RESUME** で再開、**END MATCH** でメニューに戻ります。結果画面の **PLAY AGAIN** で再挑戦できます。Enter でも開始・再開・再挑戦ができます。BEST は起動中の最高得点です。
+- **SETTINGS** の各行をクリックすると、感度、上下反転、視野角、FPS 上限、音量が順に切り替わります。作業ディレクトリの `edge-strike.local.ron` に自動保存します。`--config` 指定時はそのファイルの拡張子を `.local.ron` に置き換えた場所に保存します。起動引数が最優先です。
+
+クラウドの Linux デスクトップでソフトウェア描画による起動と画面遷移を確認しました。実機 GPU での性能と音量バランスは未確認です。
+
+## ソースから起動
 
 Rust 1.97.1 以上と、描画できる環境が必要です。Linux のシステムライブラリは [CLAUDE.md](../CLAUDE.md#ビルドの前提) を参照してください。リポジトリのルートで実行します。
 
@@ -16,8 +25,8 @@ cargo run -p edge-client -- --preset low
 
 | 操作 | 入力 |
 | --- | --- |
-| カーソルを捕捉 | 左クリック |
-| カーソルを解放 | Esc |
+| プレイ開始 | メニューで選択、または Enter |
+| 一時停止 | Esc |
 | 視点を動かす | マウス移動 |
 | 前後左右に歩く | W / S / A / D |
 | 前進時にダッシュ | 左 Shift を押しながら W |
@@ -26,14 +35,14 @@ cargo run -p edge-client -- --preset low
 | 射撃・連射 | 左クリック・左ボタンを押し続ける |
 | リロード | R |
 
-捕捉に使った左ボタンはいったん離してから射撃します。弾倉が空で予備弾がある場合は、引き金を押すとリロードします。
+開始や再開に使った左ボタンはいったん離してから射撃します。弾倉が空で予備弾がある場合は、引き金を押すとリロードします。
 
 ## 設定
 
 | 引数 | 内容 |
 | --- | --- |
 | `--config PATH` | 設定ファイル。既定は作業ディレクトリの `edge-strike.ron` |
-| `--assets DIR` | アセットのルート。既定はリポジトリの `assets/`。指定したディレクトリの直下に `props/` を置く |
+| `--assets DIR` | アセットのルート。既定はリポジトリの `assets/`。直下に `props/`、`weapons/`、`desktop/`、`audio/` を置く |
 | `--preset low\|medium\|high` | 描画プリセット |
 | `--resolution-scale N` | 3D 描画解像度の倍率（0.5〜1.0） |
 | `--shadows off\|low\|high` | 平行光源の影の品質 |
@@ -112,13 +121,13 @@ PostUpdate   足元の位置と目の高さを補間し、カメラ、的と HUD
 
 ## GPU のある PC での確認項目
 
-- [ ] 起動してパニックせず、試し撃ち場から操作を始められる。起動時の値は `settings.rs`、初期位置は `map.rs` の `MapDef::practice`。
+- [ ] タイトル、ソロ、結果、再挑戦、交代戦と設定の保存が動く。起動時の値は `settings.rs`、初期位置は `map.rs` の `MapDef::practice`。
 - [ ] 小物の GLB が表示され、向きと大きさが正しい。`map.rs` のパス表と配置を参照。
 - [ ] `--debug-collision` で箱の線と見た目が合う。`map.rs` の `PropKind::local_bounds`、`PropDef::aabb`、`spawn_collision_lines`。
 - [ ] 歩き、ダッシュ、しゃがみの速さと、入力を離したときの止まり方が自然。`MoveTuning::DEFAULT` の速度、加速度、摩擦。
 - [ ] ジャンプの高さと滞空時間、左のブロックから床の木箱、ブロック上の木箱、コンテナへ上れること。`MoveTuning::DEFAULT` の `jump_speed`・`gravity` と `MapDef::practice` の配置。
 - [ ] 梁をしゃがんでくぐれ、壁や小物の角に不自然に引っかからない。`MoveTuning::DEFAULT` の `crouching_height`・`standing_height`・`radius` と `MapDef::practice` の寸法。
-- [ ] 視点の感度と上下の制限、左クリックでの捕捉、Esc での解放が正しい。`settings.rs` の `ControlSettings` と `input.rs` の `collect_input`・`sync_cursor_window`。
+- [ ] 視点の感度と上下の制限、開始時の捕捉、Esc での一時停止が正しい。`settings.rs` の `ControlSettings` と `input.rs` の `collect_input`・`sync_cursor_window`。
 - [ ] 射撃の連射速度、反動と復帰、リロード、ヒットマーカーと的の反応が適切。`WeaponSpec::KESTREL`、`target.rs` の体力・復活と明滅時間、`hud.rs` の `HIT_MARKER_SECONDS`。
 - [ ] HUD の位置と文字が読みやすい。`hud.rs` の `spawn_hud` に位置・余白・文字サイズがある。
 - [ ] 影を `off`・`low`・`high` で比較し、`--view-distance 10` で遠い小物が消える。`settings.rs` の `apply_shadows` と `map.rs` の `cull_props`。
@@ -127,8 +136,22 @@ PostUpdate   足元の位置と目の高さを補間し、カメラ、的と HUD
 - [ ] 60 Hz を超える画面で、移動としゃがみ切り替え時の目の高さがなめらかに見える。`player.rs` の `SIM_HZ`、`present_player`、`present_camera` と `MoveTuning::DEFAULT` の `eye_height_speed`。
 - [ ] `--fullscreen` で枠なし全画面になり、表示と HUD が画面を追従する。`settings.rs` の `GraphicsSettings::window`。
 
+## 配布ファイルと素材の再作成
+
+リポジトリのルートで実行します。素材は同梱済みなので通常は再作成不要です。
+
+```sh
+cargo test --locked -p edge-client
+cargo build --locked --release -p edge-client
+python3 tools/desktop/package.py target/release/edge-client edge-strike-linux.zip
+```
+
+手動の GitHub Actions「Desktop」は Windows と Linux のビルドを別々に作成します。公開やデプロイは行いません。
+
+`python3 tools/desktop/media.py` は FFmpeg で既存の港湾都市の設定画とメニュー曲・試合終盤曲を変換し、波形と固定シードのノイズで効果音を合成します。元素材の生成条件は `assets/concept/` と `assets/audio/` を参照してください。合成効果音に外部サンプルは使っていません。公開配布前に既存素材の利用条件と音を確認してください。
+
 ## 既知の制限
 
 - 段差を自動で乗り越える処理はありません。小物は Y 軸の 90 度単位で配置でき、当たり判定は軸に平行な箱です。
-- 通信、音、武器のモデル表示はありません。射撃と的の状態はローカルで処理します。
-- 小物の LOD、当たり判定の外部定義、ライトのベイク、動的解像度は未実装です。
+- オフライン専用です。プレイヤー同士の同時対戦と通信は未実装です。
+- 小物は 12 m・24 m で LOD を切り替えます。当たり判定の外部定義、ライトのベイク、動的解像度は未実装です。

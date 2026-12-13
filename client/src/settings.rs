@@ -2,7 +2,8 @@
 
 use std::{
     fs, hint, io,
-    path::PathBuf,
+    io::Write,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
@@ -25,10 +26,68 @@ use crate::{
     player::{PlayerCamera, spawn_camera},
 };
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioSettings {
+    pub volume: u8,
+}
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self { volume: 60 }
+    }
+}
+
+#[derive(Resource)]
+pub struct Preferences(pub PathBuf);
+
+impl Preferences {
+    pub(crate) fn save(&self, choices: &Choices) -> io::Result<()> {
+        let data = ron::to_string(choices).map_err(io::Error::other)?;
+        self.replace(|file| file.write_all(data.as_bytes()))
+    }
+
+    fn replace(&self, write: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
+        let dir = self
+            .0
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        // 失敗時は一時ファイルだけが破棄され、以前の設定は残る。
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        write(temp.as_file_mut())?;
+        temp.as_file().sync_all()?;
+        temp.persist(&self.0)?;
+        Ok(())
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Choices {
+    pub fov: Option<f32>,
+    pub sensitivity: Option<f32>,
+    pub volume: Option<u8>,
+    pub fps: Option<u32>,
+    pub invert: Option<bool>,
+}
+
+impl Choices {
+    fn apply(&self, settings: &mut Settings) {
+        let g = &mut settings.graphics;
+        g.fov_degrees = self.fov.unwrap_or(g.fov_degrees);
+        g.fps_limit = self.fps.unwrap_or(g.fps_limit);
+        let c = &mut settings.controls;
+        c.mouse_sensitivity = self.sensitivity.unwrap_or(c.mouse_sensitivity);
+        c.invert_y = self.invert.unwrap_or(c.invert_y);
+        settings.audio.volume = self.volume.unwrap_or(settings.audio.volume).min(100);
+    }
+}
+
 #[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub graphics: GraphicsSettings,
     pub controls: ControlSettings,
+    #[serde(default)]
+    pub audio: AudioSettings,
     #[serde(default)]
     pub debug: DebugSettings,
 }
@@ -223,16 +282,45 @@ struct FileSettings {
 }
 
 impl Cli {
+    pub fn preferences(&self) -> Preferences {
+        Preferences(self.config.with_extension("local.ron"))
+    }
+
     pub fn load_settings(&self) -> Settings {
-        match fs::read_to_string(&self.config) {
+        let mut settings = match fs::read_to_string(&self.config) {
             Ok(contents) => match compose_settings(Some(&contents), self) {
-                Ok(settings) => return settings,
-                Err(error) => eprintln!("Warning: {}: {error}", self.config.display()),
+                Ok(settings) => Some(settings),
+                Err(error) => {
+                    eprintln!("Warning: {}: {error}", self.config.display());
+                    None
+                }
             },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => eprintln!("Warning: {}: {error}", self.config.display()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => {
+                eprintln!("Warning: {}: {error}", self.config.display());
+                None
+            }
         }
-        merge_settings(FileSettings::default(), self)
+        .unwrap_or_else(|| merge_settings(FileSettings::default(), self));
+        if let Ok(data) = fs::read_to_string(self.preferences().0)
+            && let Ok(mut choices) = ron::from_str::<Choices>(&data)
+        {
+            if self.graphics.fov_degrees.is_some() {
+                choices.fov = None;
+            }
+            if self.graphics.fps_limit.is_some() || self.graphics.preset.is_some() {
+                choices.fps = None;
+            }
+            if self.sensitivity.is_some() {
+                choices.sensitivity = None;
+            }
+            if self.invert_y.is_some() {
+                choices.invert = None;
+            }
+            choices.apply(&mut settings);
+            settings.sanitize();
+        }
+        settings
     }
 
     pub fn asset_plugin(&self) -> io::Result<AssetPlugin> {
@@ -240,6 +328,12 @@ impl Cli {
         // Bevy の範囲制限は、ここで指定したルートからの読み込みに掛かる。
         let path = match &self.assets {
             Some(path) => std::path::absolute(path)?,
+            None if std::env::current_exe()?
+                .with_file_name("assets/desktop/port.png")
+                .is_file() =>
+            {
+                std::env::current_exe()?.with_file_name("assets")
+            }
             None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets"),
         };
         let file_path = path.into_os_string().into_string().map_err(|_| {
@@ -493,6 +587,39 @@ fn limit_frame_rate(settings: Res<Settings>, mut previous: Local<Option<Instant>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_save_preserves_previous_file_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = Preferences(dir.path().join("game.local.ron"));
+        let mut choices = Choices {
+            volume: Some(80),
+            ..default()
+        };
+        prefs.save(&choices).unwrap();
+        let previous = fs::read(&prefs.0).unwrap();
+        let result = prefs.replace(|file| {
+            file.write_all(b"(volume:")?;
+            Err(io::Error::other("書き込み中断"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&prefs.0).unwrap(), previous);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        choices.volume = Some(0);
+        prefs.save(&choices).unwrap();
+        let saved: Choices = ron::from_str(&fs::read_to_string(&prefs.0).unwrap()).unwrap();
+        assert_eq!(saved.volume, Some(0));
+    }
+
+    #[test]
+    fn failed_replace_removes_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = Preferences(dir.path().join("occupied"));
+        fs::create_dir(&prefs.0).unwrap();
+        assert!(prefs.save(&Choices::default()).is_err());
+        assert!(prefs.0.is_dir());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn calculates_wait_from_frame_interval() {

@@ -63,7 +63,7 @@ pub enum PropKind {
 
 impl PropKind {
     fn asset_and_size(self) -> (&'static str, Vec3) {
-        // 将来は距離に応じて _lod1 / _lod2 を選び、箱の定義も assets/props/props.json から読む。
+        // 将来は箱の定義も assets/props/props.json から読む。
         let (path, half_width_height_depth) = match self {
             Self::CrateWood => ("props/crate_wood_lod0.glb", [0.5, 1.0, 0.5]),
             Self::BarrierConcrete => ("props/barrier_concrete_lod0.glb", [1.0, 0.8, 0.3]),
@@ -217,6 +217,7 @@ pub struct MapRenderPlugin;
 
 impl Plugin for MapRenderPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(PostStartup, harbor);
         app.add_systems(
             Startup,
             (spawn_map_meshes, spawn_props, spawn_collision_lines),
@@ -260,12 +261,12 @@ pub(crate) fn spawn_map_meshes(
     }
 
     commands.insert_resource(GlobalAmbientLight {
-        brightness: 120.0,
+        brightness: 245.0,
         ..default()
     });
     commands.spawn((
         DirectionalLight {
-            illuminance: 2500.0,
+            illuminance: 6500.0,
             ..default()
         },
         Transform::IDENTITY.looking_to(Vec3::new(-0.5, -1.0, -0.4), Vec3::Y),
@@ -298,34 +299,38 @@ fn floor_markings(floor: Aabb) -> Mesh {
 }
 
 #[derive(Component)]
-struct PropScene;
+struct PropScene(u8);
 
 fn spawn_props(mut commands: Commands, map: Res<MapDef>, assets: Res<AssetServer>) {
     for prop in &map.props {
         let rotation = Quat::from_rotation_y(f32::from(prop.quarter_turns % 4) * FRAC_PI_2);
-        commands.spawn((
-            PropScene,
-            WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(prop.kind.glb_path()))),
-            Transform::from_translation(prop.position).with_rotation(rotation),
-        ));
+        for level in 0..=2 {
+            let path = prop.kind.glb_path().replace("lod0", &format!("lod{level}"));
+            commands.spawn((
+                PropScene(level),
+                WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(path))),
+                Transform::from_translation(prop.position).with_rotation(rotation),
+                Visibility::Hidden,
+            ));
+        }
     }
 }
 
 fn cull_props(
     settings: Res<Settings>,
     camera: Single<&Transform, With<PlayerCamera>>,
-    mut props: Query<(&Transform, &mut Visibility), With<PropScene>>,
+    mut props: Query<(&PropScene, &Transform, &mut Visibility)>,
 ) {
-    // 将来はこの距離で _lod1 / _lod2 を選ぶ。今は上限を超えた小物のシーン全体を隠す。
-    let max_distance_squared = settings.graphics.view_distance.powi(2);
-    for (prop, mut visibility) in &mut props {
-        let in_range =
-            camera.translation.distance_squared(prop.translation) <= max_distance_squared;
-        visibility.set_if_neq(if in_range {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+    for (level, prop, mut visibility) in &mut props {
+        let d = camera.translation.distance(prop.translation);
+        let selected = u8::from(d >= 12.) + u8::from(d >= 24.);
+        visibility.set_if_neq(
+            if d <= settings.graphics.view_distance && selected == level.0 {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            },
+        );
     }
 }
 
@@ -352,6 +357,84 @@ fn spawn_collision_lines(
         depth_bias: -0.001,
         ..default()
     });
+}
+
+/// 外壁より外側の港のシルエット。プレイ領域の衝突には影響しない。
+fn harbor(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    camera: Single<Entity, With<PlayerCamera>>,
+    assets: Res<AssetServer>,
+) {
+    let sky = Color::srgb(0.65, 0.82, 0.86);
+    commands.insert_resource(ClearColor(sky));
+    commands
+        .entity(*camera)
+        .insert(DistanceFog {
+            color: sky,
+            falloff: FogFalloff::Linear {
+                start: 18.,
+                end: 72.,
+            },
+            ..default()
+        })
+        .with_child((
+            WorldAssetRoot(
+                assets.load(GltfAssetLabel::Scene(0).from_asset("weapons/ar_kite_lod0.glb")),
+            ),
+            Transform::from_xyz(0.19, -0.205, -0.22).with_rotation(Quat::from_rotation_y(0.14)),
+        ));
+
+    let cube = meshes.add(Cuboid::default());
+    let steel = materials.add(Color::srgb(0.13, 0.24, 0.30));
+    let ochre = materials.add(Color::srgb(0.97, 0.52, 0.13));
+    let glass = materials.add(Color::srgb(0.34, 0.56, 0.65));
+    let mut block = |pos: [f32; 3], size: [f32; 3], color: &Handle<StandardMaterial>, tilt: f32| {
+        commands.spawn((
+            Mesh3d(cube.clone()),
+            MeshMaterial3d(color.clone()),
+            Transform::from_translation(Vec3::from_array(pos))
+                .with_scale(Vec3::from_array(size))
+                .with_rotation(Quat::from_rotation_z(tilt)),
+            NotShadowCaster,
+        ));
+    };
+    for i in -5i32..=5 {
+        let x = i as f32 * 8.;
+        let height = 6. + (i * 7).rem_euclid(11) as f32;
+        block([x, height / 2., -46.], [7.6, height, 6.], &steel, 0.);
+        block([x, height - 1.5, -42.9], [7.5, 1.1, 0.15], &glass, 0.);
+        block([x - 2., height + 1., -46.], [1.5, 2., 2.], &glass, 0.);
+    }
+    for (x, z, h, sign) in [
+        (-24., -24., 17., 1.),
+        (23., -16., 13., -1.),
+        (-11., -39., 20., 1.),
+    ] {
+        for dx in [-1.5, 1.5] {
+            block([x + dx, h / 2., z], [0.7, h, 1.], &steel, 0.);
+        }
+        block([x, h, z], [5., 2., 3.], &ochre, 0.);
+        block([x + sign * 5., h + 1.5, z], [22., 0.75, 1.], &ochre, 0.);
+        block([x, h + 3., z], [0.45, 6., 0.45], &steel, 0.);
+        block(
+            [x + sign * 6., h + 3.7, z],
+            [13., 0.18, 0.2],
+            &steel,
+            -sign * 0.33,
+        );
+        let tip = x + sign * 13.;
+        block([tip, h - 1., z], [0.1, 5., 0.1], &steel, 0.);
+        block([tip, h - 4.5, z], [4., 2., 2.], &glass, 0.);
+    }
+    for i in -5..=5 {
+        let z = i as f32 * 5. - 8.;
+        for x in [-19.56, 19.56] {
+            block([x, 2., z], [0.07, 4., 0.4], &steel, 0.);
+            block([x, 4., z], [0.12, 0.25, 5.], &ochre, 0.);
+        }
+    }
 }
 
 #[cfg(test)]
