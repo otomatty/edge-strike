@@ -75,9 +75,9 @@ impl Fighter {
         input: Input,
         world: &CollisionWorld,
         tuning: &MoveTuning,
-    ) -> Option<Ray> {
+    ) -> (Option<Ray>, bool) {
         if !self.alive() {
-            return None;
+            return (None, false);
         }
         self.shield_ticks = self.shield_ticks.saturating_sub(1);
         let mut motion = input.movement;
@@ -91,6 +91,7 @@ impl Fighter {
             .clamp(-89_f32.to_radians(), 89_f32.to_radians());
         self.body = movement::step(&self.body, &motion, DT, world, tuning);
         let mut ray = None;
+        let mut dry_fire = false;
         for event in self.weapon.tick(&SPEC, input.weapon, DT) {
             if let WeaponEvent::Fired { shot_index } = event {
                 self.shield_ticks = 0;
@@ -100,10 +101,12 @@ impl Fighter {
                     self.pitch + self.recoil.pitch,
                 ));
                 self.recoil.apply(&SPEC, shot_index);
+            } else if event == WeaponEvent::DryFire {
+                dry_fire = true;
             }
         }
         self.recoil.recover(&SPEC, DT);
-        ray
+        (ray, dry_fire)
     }
 }
 
@@ -163,6 +166,7 @@ pub enum Outcome {
 pub struct Events {
     /// 各プレイヤーが発した入力のうち、実際に発射できたもの。
     pub shots: [Option<Ray>; 2],
+    pub dry_fire: [bool; 2],
     pub hits: [Option<f32>; 2],
     pub defeated: [bool; 2],
     pub respawned: [bool; 2],
@@ -226,7 +230,8 @@ impl Duel {
                     events.respawned[index] = true;
                 }
             } else {
-                events.shots[index] = fighter.advance(inputs[index], world, tuning);
+                (events.shots[index], events.dry_fire[index]) =
+                    fighter.advance(inputs[index], world, tuning);
             }
         }
         // 両方の命中を確定してからダメージを適用する。最終刻みの相打ちも対等に扱う。
@@ -290,6 +295,20 @@ mod tests {
             &CollisionWorld::default(),
             &MoveTuning::DEFAULT,
         )
+    }
+
+    #[test]
+    fn empty_trigger_emits_only_once_per_press_without_a_shot() {
+        let mut game = duel();
+        game.fighters[1].weapon.magazine = 0;
+        game.fighters[1].weapon.reserve = 0;
+        for expected in [true, false, false] {
+            let event = advance(&mut game, [false, true]);
+            assert_eq!(event.dry_fire, [false, expected]);
+            assert!(event.shots[1].is_none());
+        }
+        advance(&mut game, [false, false]);
+        assert!(advance(&mut game, [false, true]).dry_fire[1]);
     }
 
     #[test]
