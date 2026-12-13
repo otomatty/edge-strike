@@ -1,5 +1,8 @@
 //! 既定値、RON、起動時の引数を合成する。
 
+mod bindings;
+pub use bindings::{Bindings, Control};
+
 use std::{
     fs, hint, io,
     io::Write,
@@ -21,10 +24,7 @@ use clap::{Args, Parser, ValueEnum};
 use ron::{Options, error::SpannedError, extensions::Extensions};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    map::spawn_map_meshes,
-    player::{PlayerCamera, spawn_camera},
-};
+use crate::player::{PlayerCamera, spawn_camera};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AudioSettings {
@@ -57,6 +57,18 @@ impl Preferences {
         }
         if before.graphics.fps_limit != after.graphics.fps_limit {
             choices.fps = Some(after.graphics.fps_limit);
+        }
+        if before.graphics.vsync != after.graphics.vsync {
+            choices.vsync = Some(after.graphics.vsync);
+        }
+        if before.graphics.fullscreen != after.graphics.fullscreen {
+            choices.fullscreen = Some(after.graphics.fullscreen);
+        }
+        if before.graphics.shadow_quality != after.graphics.shadow_quality {
+            choices.shadows = Some(after.graphics.shadow_quality);
+        }
+        if before.controls.bindings != after.controls.bindings {
+            choices.bindings = Some(after.controls.bindings);
         }
         if before.controls.mouse_sensitivity != after.controls.mouse_sensitivity {
             choices.sensitivity = Some(after.controls.mouse_sensitivity);
@@ -98,6 +110,10 @@ struct Choices {
     pub volume: Option<u8>,
     pub fps: Option<u32>,
     pub invert: Option<bool>,
+    pub vsync: Option<bool>,
+    pub fullscreen: Option<bool>,
+    pub shadows: Option<ShadowQuality>,
+    pub bindings: Option<Bindings>,
 }
 
 impl Choices {
@@ -105,7 +121,11 @@ impl Choices {
         let g = &mut settings.graphics;
         g.fov_degrees = self.fov.unwrap_or(g.fov_degrees);
         g.fps_limit = self.fps.unwrap_or(g.fps_limit);
+        g.vsync = self.vsync.unwrap_or(g.vsync);
+        g.fullscreen = self.fullscreen.unwrap_or(g.fullscreen);
+        g.shadow_quality = self.shadows.unwrap_or(g.shadow_quality);
         let c = &mut settings.controls;
+        c.bindings = self.bindings.unwrap_or(c.bindings);
         c.mouse_sensitivity = self.sensitivity.unwrap_or(c.mouse_sensitivity);
         c.invert_y = self.invert.unwrap_or(c.invert_y);
         settings.audio.volume = self.volume.unwrap_or(settings.audio.volume).min(100);
@@ -178,20 +198,28 @@ impl GraphicsSettings {
         }
     }
 
+    fn present_mode(&self) -> PresentMode {
+        if self.vsync {
+            PresentMode::AutoVsync
+        } else {
+            PresentMode::AutoNoVsync
+        }
+    }
+
+    fn window_mode(&self) -> WindowMode {
+        if self.fullscreen {
+            WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+        } else {
+            WindowMode::Windowed
+        }
+    }
+
     pub fn window(&self) -> Window {
         Window {
             title: "edge-strike".into(),
             resolution: WindowResolution::new(self.window_width, self.window_height),
-            present_mode: if self.vsync {
-                PresentMode::AutoVsync
-            } else {
-                PresentMode::AutoNoVsync
-            },
-            mode: if self.fullscreen {
-                WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-            } else {
-                WindowMode::Windowed
-            },
+            present_mode: self.present_mode(),
+            mode: self.window_mode(),
             ..default()
         }
     }
@@ -209,6 +237,8 @@ pub struct ControlSettings {
     pub mouse_sensitivity: f32,
     pub invert_y: bool,
     pub pitch_limit: f32,
+    #[serde(default)]
+    pub bindings: Bindings,
 }
 
 impl Default for ControlSettings {
@@ -217,6 +247,7 @@ impl Default for ControlSettings {
             mouse_sensitivity: 0.0022,
             invert_y: false,
             pitch_limit: 89.0_f32.to_radians(),
+            bindings: default(),
         }
     }
 }
@@ -294,6 +325,7 @@ struct ControlOverrides {
     mouse_sensitivity: Option<f32>,
     invert_y: Option<bool>,
     pitch_limit: Option<f32>,
+    bindings: Option<Bindings>,
 }
 
 impl ControlOverrides {
@@ -301,6 +333,7 @@ impl ControlOverrides {
         controls.mouse_sensitivity = self.mouse_sensitivity.unwrap_or(controls.mouse_sensitivity);
         controls.invert_y = self.invert_y.unwrap_or(controls.invert_y);
         controls.pitch_limit = self.pitch_limit.unwrap_or(controls.pitch_limit);
+        controls.bindings = self.bindings.unwrap_or(controls.bindings);
     }
 }
 
@@ -450,15 +483,23 @@ pub struct GraphicsApplyPlugin;
 
 impl Plugin for GraphicsApplyPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Startup,
-            (
-                apply_camera_graphics.after(spawn_camera),
-                apply_shadows.after(spawn_map_meshes),
-            ),
-        )
-        .add_systems(Update, resize_scene_image)
-        .add_systems(Last, limit_frame_rate);
+        app.add_systems(Startup, apply_camera_graphics.after(spawn_camera))
+            .add_systems(Update, resize_scene_image)
+            .add_systems(
+                Update,
+                (apply_window, apply_shadows).run_if(resource_changed::<Settings>),
+            )
+            .add_systems(Last, limit_frame_rate);
+    }
+}
+
+fn apply_window(settings: Res<Settings>, mut window: Single<&mut Window, With<PrimaryWindow>>) {
+    let graphics = &settings.graphics;
+    if window.present_mode != graphics.present_mode() {
+        window.present_mode = graphics.present_mode();
+    }
+    if window.mode != graphics.window_mode() {
+        window.mode = graphics.window_mode();
     }
 }
 
@@ -466,9 +507,15 @@ fn apply_shadows(
     mut commands: Commands,
     settings: Res<Settings>,
     sun: Single<(Entity, &mut DirectionalLight)>,
+    mut previous: Local<Option<(ShadowQuality, f32)>>,
 ) {
-    let (entity, mut light) = sun.into_inner();
     let graphics = &settings.graphics;
+    let current = (graphics.shadow_quality, graphics.view_distance);
+    if *previous == Some(current) {
+        return;
+    }
+    *previous = Some(current);
+    let (entity, mut light) = sun.into_inner();
     let (size, num_cascades, max_distance) = match graphics.shadow_quality {
         ShadowQuality::Off => (0, 0, 0.0),
         ShadowQuality::Low => (1024, 1, 24.0),
@@ -647,6 +694,86 @@ mod tests {
         assert_eq!(next.controls, ControlSettings::default());
         fs::write(&config, "(graphics: (fps_limit: 75))").unwrap();
         assert_eq!(normal.load_settings().graphics.fps_limit, 75);
+    }
+
+    #[test]
+    fn video_and_binding_changes_survive_restart_but_cli_still_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("desktop.ron");
+        let path = config.to_str().unwrap();
+        fs::write(&config, r#"(controls: (bindings: {Jump: "F"}))"#).unwrap();
+        let normal = Cli::parse_from(["game", "--config", path]);
+        let prefs = normal.preferences();
+        let before = normal.load_settings();
+        assert_eq!(before.controls.bindings.key(Control::Jump), KeyCode::KeyF);
+        let mut after = before.clone();
+        after.graphics.vsync = false;
+        after.graphics.fullscreen = true;
+        after.graphics.shadow_quality = ShadowQuality::High;
+        after.controls.bindings.assign(Control::Jump, KeyCode::KeyR);
+        prefs.save_changes(&before, &after).unwrap();
+        assert_eq!(normal.load_settings(), after);
+        let cli = Cli::parse_from([
+            "game",
+            "--config",
+            path,
+            "--vsync",
+            "true",
+            "--fullscreen=false",
+            "--preset",
+            "low",
+        ]);
+        let current = cli.load_settings();
+        assert!(current.graphics.vsync);
+        assert!(!current.graphics.fullscreen);
+        assert_eq!(current.graphics.shadow_quality, ShadowQuality::Off);
+        let mut next = current.clone();
+        next.audio.volume = 10;
+        prefs.save_changes(&current, &next).unwrap();
+        after.audio.volume = 10;
+        assert_eq!(normal.load_settings(), after);
+    }
+
+    #[test]
+    fn changing_display_options_updates_the_window_and_light() {
+        let mut app = App::new();
+        app.init_resource::<Settings>()
+            .add_systems(Update, (apply_window, apply_shadows));
+        let screen = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let sun = app.world_mut().spawn(DirectionalLight::default()).id();
+        app.update();
+        let mut settings = app.world_mut().resource_mut::<Settings>();
+        settings.graphics.vsync = false;
+        settings.graphics.fullscreen = true;
+        settings.graphics.shadow_quality = ShadowQuality::Off;
+        app.update();
+        let window = app.world().get::<Window>(screen).unwrap();
+        assert_eq!(window.present_mode, PresentMode::AutoNoVsync);
+        assert!(matches!(window.mode, WindowMode::BorderlessFullscreen(_)));
+        assert!(
+            !app.world()
+                .get::<DirectionalLight>(sun)
+                .unwrap()
+                .shadow_maps_enabled
+        );
+        app.world_mut()
+            .resource_mut::<Settings>()
+            .graphics
+            .shadow_quality = ShadowQuality::High;
+        app.update();
+        assert!(
+            app.world()
+                .get::<DirectionalLight>(sun)
+                .unwrap()
+                .shadow_maps_enabled
+        );
+        assert_eq!(
+            app.world().resource::<DirectionalLightShadowMap>().size,
+            2048
+        );
     }
 
     #[test]
