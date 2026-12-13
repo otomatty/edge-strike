@@ -150,3 +150,77 @@ impl Navigation<'_, '_> {
         action
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        input::CursorGrab,
+        menu::actions,
+        round::{Round, Start},
+        settings::Settings,
+    };
+
+    fn press(app: &mut App, key: KeyCode) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(key);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+    }
+
+    #[test]
+    fn keyboard_selects_visible_rows_and_escape_cancels_without_leaving_the_editor() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<Key>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<Settings>()
+            .init_resource::<Round>()
+            .init_resource::<CursorGrab>()
+            .add_message::<Start>()
+            .insert_resource(Editor::List)
+            .add_systems(Update, actions);
+        app.world_mut().resource_mut::<Round>().screen = Screen::Options;
+        // エンティティ追加順を逆にして、目に見える行の順で移動することを確認する。
+        for (index, action) in [(1, Action::ResetKeys), (0, Action::Assign(Control::Jump))] {
+            app.world_mut()
+                .spawn((action, Row(index), Hovered::default(), BackgroundColor(ROW)));
+        }
+        press(&mut app, KeyCode::ArrowDown);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            *app.world().resource::<Editor>(),
+            Editor::Waiting(Control::Jump)
+        );
+        press(&mut app, KeyCode::KeyU);
+        assert_eq!(
+            *app.world().resource::<Editor>(),
+            Editor::Rejected(Control::Jump)
+        );
+        press(&mut app, KeyCode::Escape);
+        assert_eq!(*app.world().resource::<Editor>(), Editor::List);
+        assert_eq!(
+            app.world().resource::<Settings>().controls.bindings,
+            Bindings::default()
+        );
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::KeyF);
+        let keys = &app.world().resource::<Settings>().controls.bindings;
+        assert_eq!(keys.key(Control::Jump), KeyCode::KeyF);
+        assert!(hint(keys, Editor::Closed).contains("F  JUMP"));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.world().resource::<Settings>().controls.bindings,
+            Bindings::default()
+        );
+        press(&mut app, KeyCode::Escape);
+        assert_eq!(*app.world().resource::<Editor>(), Editor::Closed);
+        assert_eq!(app.world().resource::<Round>().screen, Screen::Options);
+        press(&mut app, KeyCode::Escape);
+        assert_eq!(app.world().resource::<Round>().screen, Screen::Home);
+    }
+}
