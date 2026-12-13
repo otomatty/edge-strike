@@ -7,6 +7,14 @@ use crate::{
 use bevy::{prelude::*, ui::GlobalZIndex};
 use edge_shared::duel::{SCORE_LIMIT, TICKS_PER_SECOND};
 
+pub(super) fn control_hint<'a>(round: &Round, standard: &'a str) -> &'a str {
+    if round.duel().is_some_and(|s| s.opponent == Opponent::Local) {
+        "P2   ARROWS  MOVE    IJKL  LOOK    U  FIRE\nO  RELOAD    N  JUMP    OR USE A GAMEPAD"
+    } else {
+        standard
+    }
+}
+
 #[derive(Component)]
 pub(super) enum Display {
     Score,

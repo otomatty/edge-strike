@@ -1,7 +1,7 @@
 //! 2人目の入力と、固定刻みで動く練習相手。
 use super::Opponent;
 use crate::round::{Round, Screen};
-use bevy::prelude::*;
+use bevy::{input::keyboard::Key, prelude::*};
 use edge_shared::{
     duel::{Fighter, Input, TICKS_PER_SECOND, clear_path},
     movement::{CollisionWorld, MoveInput},
@@ -29,6 +29,7 @@ impl SecondInput {
 pub(crate) fn collect_second(
     round: Res<Round>,
     keys: Res<ButtonInput<KeyCode>>,
+    logical: Res<ButtonInput<Key>>,
     pads: Query<&Gamepad>,
     mut second: ResMut<SecondInput>,
 ) {
@@ -43,17 +44,28 @@ pub(crate) fn collect_second(
     use GamepadButton as Pad;
     use KeyCode::*;
     let pad = pads.iter().next();
-    let axis = |plus, minus| {
-        f32::from(u8::from(keys.pressed(plus))) - f32::from(u8::from(keys.pressed(minus)))
-    };
+    let axis = |plus: bool, minus: bool| f32::from(u8::from(plus)) - f32::from(u8::from(minus));
+    // リモート環境などで物理コードが届かない矢印も受理する。両方届いても1回分。
+    let arrow = |code, key| keys.pressed(code) || logical.pressed(key);
     let held = |key, button| keys.pressed(key) || pad.is_some_and(|p| p.pressed(button));
     let pressed =
         |key, button| keys.just_pressed(key) || pad.is_some_and(|p| p.just_pressed(button));
-    let movement = Vec2::new(axis(ArrowRight, ArrowLeft), axis(ArrowUp, ArrowDown))
-        + pad.map_or(Vec2::ZERO, Gamepad::left_stick);
+    let movement = Vec2::new(
+        axis(
+            arrow(ArrowRight, Key::ArrowRight),
+            arrow(ArrowLeft, Key::ArrowLeft),
+        ),
+        axis(
+            arrow(ArrowUp, Key::ArrowUp),
+            arrow(ArrowDown, Key::ArrowDown),
+        ),
+    ) + pad.map_or(Vec2::ZERO, Gamepad::left_stick);
     let stick = pad.map_or(Vec2::ZERO, Gamepad::right_stick);
-    second.look = (Vec2::new(axis(KeyL, KeyJ), axis(KeyI, KeyK)) + stick * stick.length())
-        .clamp_length_max(1.);
+    second.look = (Vec2::new(
+        axis(keys.pressed(KeyL), keys.pressed(KeyJ)),
+        axis(keys.pressed(KeyI), keys.pressed(KeyK)),
+    ) + stick * stick.length())
+    .clamp_length_max(1.);
     let input = &mut second.input;
     input.movement.forward = movement.y;
     input.movement.right = movement.x;

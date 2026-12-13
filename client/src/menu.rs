@@ -385,16 +385,12 @@ fn draw(
                         .spawn((action, Hovered::default(), fill, button))
                         .with_child(label(title, 2.45, ink));
                 }
-                let help = if round.duel().is_some_and(|s| s.opponent == Opponent::Local)
-                    && round.screen != Screen::Home
-                {
-                    "P2   ARROWS  MOVE    IJKL  LOOK    U  FIRE\nO  RELOAD    N  JUMP    OR USE A GAMEPAD"
-                } else { concat!(
+                let help = concat!(
                     "WASD  MOVE     LMB  FIRE     R  RELOAD\n",
                     "SPACE  JUMP     SHIFT  RUN     ESC  PAUSE"
-                ) };
+                );
                 panel.spawn((
-                    label(help, 1.9, DIM),
+                    label(duel_hud::control_hint(&round, help), 1.9, DIM),
                     Node {
                         margin: UiRect::top(vmin(2.5)),
                         ..default()
