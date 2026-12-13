@@ -128,12 +128,15 @@ cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 
 |---|---|
 | `/health` | `ok` |
 | `/room/{name}/ws` | WebSocket にアップグレードして `Welcome` を返す |
-| `/room/{name}/info` | JSON の `tick_hz`、`timer`、`rays`、`rewind`、`players`、`tick`、`server_time_ms`、`inputs_received`、`snapshots_sent`、`ticks_skipped`（`timer=timeout` が飛ばした予定の累計）。入口で拠点情報が取れれば `x-entry-colo` ヘッダーも付く |
+| `/room/{name}/info` | JSON の `map`、`tick_hz`、`timer`、`rays`、`rewind`、`players`、`tick`、`server_time_ms`、`inputs_received`、`snapshots_sent`、`ticks_skipped`（`timer=timeout` が飛ばした予定の累計）。入口で拠点情報が取れれば `x-entry-colo` ヘッダーも付く |
+
+既存のベンチマークは `map` を指定せずに行う。別名の空の部屋で `/room/port/ws?map=basin&tick_hz=60` を指定すると、デスクトップの1対1と同じ出撃位置、移動の計算、遮蔽物、姿勢を使って配置を確認できる。上限は2人で、負荷計測用の `rays` と `rewind` は0のみ対応する。この部屋でも通信形式は計測用のまま。体力や得点の配信は含まない。
 
 部屋名は英数字・`_`・`-` の 1〜64 文字。部屋の設定は空の部屋に最初に入る接続で決まり、参加者がいる間は後続の接続で変わらない。全員が抜けると設定とカウンターは初期値に戻る。
 
 | クエリ | 対象と指定値 | 既定 |
 |---|---|---|
+| `map` | `/ws`。`benchmark`（従来の計測） / `basin`（2人で船溜まりの配置を確認） | `benchmark` |
 | `tick_hz` | `/ws`。30 / 60 Hz | `30` |
 | `timer` | `/ws`。`interval` / `timeout` | `interval` |
 | `rays` | `/ws`。追加のレイ判定数、0〜4096 | `0` |
