@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 
-use super::{WeaponEvent, WeaponInput, WeaponSpec, WeaponState, yaw_recoil};
+use super::{WeaponEvent, WeaponInput, WeaponSpec, WeaponState};
 use crate::{
     SimSet,
     hit::{self, HitKind, HitQuery, HitResult, TargetVolume},
@@ -101,14 +101,10 @@ fn advance_weapon(
         }
 
         // 今の視線で判定してから、この弾の反動を次の視線に反映する。
-        let limit = spec.recoil_max_pitch;
-        kick.pitch = (kick.pitch + spec.recoil_pitch).min(limit);
-        kick.yaw = (kick.yaw + spec.recoil_yaw * yaw_recoil(shot_index)).clamp(-limit, limit);
+        kick.apply(&spec, shot_index);
     }
 }
 
 fn recover_view_kick(time: Res<Time<Fixed>>, weapon: Res<Weapon>, mut kick: ResMut<ViewKick>) {
-    let decay = (-weapon.spec.recoil_recovery * time.delta_secs()).exp();
-    kick.pitch *= decay;
-    kick.yaw *= decay;
+    kick.recover(&weapon.spec, time.delta_secs());
 }

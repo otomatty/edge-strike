@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// サーバーと固定刻みを合わせるときは、ここの周波数（Hz）をそろえる。
-pub const SIM_HZ: f64 = 60.0;
+pub const SIM_HZ: f64 = edge_shared::duel::TICKS_PER_SECOND as f64;
 
 #[derive(Resource, Debug, Default)]
 pub struct SimTick(pub u64);
@@ -21,11 +21,8 @@ pub struct SimTick(pub u64);
 #[derive(Resource, Debug, Default)]
 pub struct MoveTuningRes(pub MoveTuning);
 
-#[derive(Resource, Debug, Default)]
-pub struct ViewKick {
-    pub pitch: f32,
-    pub yaw: f32,
-}
+#[derive(Resource, Debug, Default, Deref, DerefMut)]
+pub struct ViewKick(pub edge_shared::weapon::Recoil);
 
 impl ViewKick {
     pub(crate) fn rotation(&self, look: &LookAngles) -> Quat {

@@ -1,0 +1,386 @@
+//! オフライン用の 1 対 1。入力だけを受け取り、両者を動かしてから同時に判定する。
+use crate::{
+    hit::{self, Ray},
+    movement::{self, CollisionWorld, MoveInput, MoveTuning, PlayerState},
+    weapon::{Recoil, WeaponEvent, WeaponInput, WeaponSpec, WeaponState},
+};
+use glam::Vec3;
+use std::cmp::Ordering;
+
+pub const TICKS_PER_SECOND: u32 = 60;
+pub const TIME_LIMIT: u32 = 60;
+pub const SCORE_LIMIT: u32 = 5;
+pub const MAX_HEALTH: u32 = 100;
+pub const RESPAWN_TICKS: u32 = 3 * TICKS_PER_SECOND;
+const DT: f32 = 1.0 / TICKS_PER_SECOND as f32;
+const SPEC: WeaponSpec = WeaponSpec::KESTREL;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Spawn {
+    pub position: Vec3,
+    pub yaw: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Input {
+    pub movement: MoveInput,
+    pub weapon: WeaponInput,
+}
+
+#[derive(Debug, Clone)]
+pub struct Fighter {
+    pub body: PlayerState,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub recoil: Recoil,
+    pub weapon: WeaponState,
+    pub health: u32,
+    pub score: u32,
+    pub respawn_ticks: u32,
+    pub shield_ticks: u32,
+}
+
+impl Fighter {
+    fn spawn(spawn: Spawn, floor_y: f32, tuning: &MoveTuning) -> Self {
+        Self {
+            body: PlayerState {
+                position: spawn.position,
+                on_ground: spawn.position.y == floor_y,
+                eye_height: movement::target_eye_height(false, tuning),
+                ..PlayerState::default()
+            },
+            yaw: spawn.yaw,
+            pitch: 0.0,
+            recoil: Recoil::default(),
+            weapon: WeaponState::new(&SPEC),
+            health: MAX_HEALTH,
+            score: 0,
+            respawn_ticks: 0,
+            shield_ticks: 0,
+        }
+    }
+
+    pub fn eye(&self) -> Vec3 {
+        self.body.position + Vec3::Y * self.body.eye_height
+    }
+
+    pub fn alive(&self) -> bool {
+        self.health > 0
+    }
+
+    fn advance(
+        &mut self,
+        input: Input,
+        world: &CollisionWorld,
+        tuning: &MoveTuning,
+    ) -> Option<Ray> {
+        if !self.alive() {
+            return None;
+        }
+        self.shield_ticks = self.shield_ticks.saturating_sub(1);
+        let mut motion = input.movement;
+        if !motion.yaw.is_finite() || !motion.pitch.is_finite() {
+            motion.yaw = self.yaw;
+            motion.pitch = self.pitch;
+        }
+        self.yaw = motion.yaw;
+        self.pitch = motion
+            .pitch
+            .clamp(-89_f32.to_radians(), 89_f32.to_radians());
+        self.body = movement::step(&self.body, &motion, DT, world, tuning);
+        let mut ray = None;
+        for event in self.weapon.tick(&SPEC, input.weapon, DT) {
+            if let WeaponEvent::Fired { shot_index } = event {
+                self.shield_ticks = 0;
+                ray = Some(Ray::from_yaw_pitch(
+                    self.eye(),
+                    self.yaw + self.recoil.yaw,
+                    self.pitch + self.recoil.pitch,
+                ));
+                self.recoil.apply(&SPEC, shot_index);
+            }
+        }
+        self.recoil.recover(&SPEC, DT);
+        ray
+    }
+}
+
+/// 対戦者の視界と射線を同じ遮蔽物で判定する。
+pub fn clear_path(from: Vec3, to: Vec3, world: &CollisionWorld) -> bool {
+    let Some(ray) = Ray::new(from, to - from) else {
+        return false;
+    };
+    !blocked(&ray, from.distance(to), world)
+}
+
+fn blocked(ray: &Ray, distance: f32, world: &CollisionWorld) -> bool {
+    world.boxes.iter().any(|b| {
+        hit::ray_aabb(
+            ray,
+            &hit::Aabb {
+                min: b.min,
+                max: b.max,
+            },
+            distance,
+        )
+        .is_some()
+    })
+}
+
+fn contact(ray: &Ray, other: &Fighter, world: &CollisionWorld, tuning: &MoveTuning) -> Option<f32> {
+    if !other.alive() || other.shield_ticks != 0 {
+        return None;
+    }
+    let body = movement::player_aabb(&other.body, tuning);
+    let bounds = hit::Aabb {
+        min: body.min,
+        max: body.max,
+    };
+    let distance = hit::ray_aabb(ray, &bounds, SPEC.max_range)?;
+    (!blocked(ray, distance, world)).then_some(distance)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    First,
+    Second,
+    Draw,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Events {
+    /// 各プレイヤーが発した入力のうち、実際に発射できたもの。
+    pub shots: [Option<Ray>; 2],
+    pub hits: [Option<f32>; 2],
+    pub defeated: [bool; 2],
+    pub respawned: [bool; 2],
+}
+
+#[derive(Debug, Clone)]
+pub struct Duel {
+    spawns: [Spawn; 2],
+    fighters: [Fighter; 2],
+    remaining: u32,
+}
+
+impl Duel {
+    pub fn new(spawns: [Spawn; 2], world: &CollisionWorld, tuning: &MoveTuning) -> Self {
+        Self {
+            spawns,
+            fighters: spawns.map(|spawn| Fighter::spawn(spawn, world.floor_y, tuning)),
+            remaining: TIME_LIMIT * TICKS_PER_SECOND,
+        }
+    }
+
+    pub fn fighters(&self) -> &[Fighter; 2] {
+        &self.fighters
+    }
+
+    pub fn seconds(&self) -> u32 {
+        self.remaining.div_ceil(TICKS_PER_SECOND)
+    }
+
+    pub fn outcome(&self) -> Option<Outcome> {
+        let [one, two] = &self.fighters;
+        if self.remaining != 0 && one.score.max(two.score) < SCORE_LIMIT {
+            return None;
+        }
+        Some(match one.score.cmp(&two.score) {
+            Ordering::Greater => Outcome::First,
+            Ordering::Less => Outcome::Second,
+            Ordering::Equal => Outcome::Draw,
+        })
+    }
+
+    pub fn tick(
+        &mut self,
+        inputs: [Input; 2],
+        world: &CollisionWorld,
+        tuning: &MoveTuning,
+    ) -> Events {
+        let mut events = Events::default();
+        if self.outcome().is_some() {
+            return events;
+        }
+        self.remaining -= 1;
+        for (index, fighter) in self.fighters.iter_mut().enumerate() {
+            if fighter.respawn_ticks > 0 {
+                fighter.respawn_ticks -= 1;
+                if fighter.respawn_ticks == 0 {
+                    let score = fighter.score;
+                    *fighter = Fighter::spawn(self.spawns[index], world.floor_y, tuning);
+                    fighter.score = score;
+                    fighter.shield_ticks = TICKS_PER_SECOND;
+                    events.respawned[index] = true;
+                }
+            } else {
+                events.shots[index] = fighter.advance(inputs[index], world, tuning);
+            }
+        }
+        // 両方の命中を確定してからダメージを適用する。最終刻みの相打ちも対等に扱う。
+        for (index, shot) in events.shots.iter().enumerate() {
+            if let Some(ray) = shot {
+                events.hits[index] = contact(ray, &self.fighters[1 - index], world, tuning);
+            }
+        }
+        for (index, hit) in events.hits.iter().enumerate() {
+            if hit.is_some() {
+                let other = &mut self.fighters[1 - index];
+                other.health = other.health.saturating_sub(SPEC.damage as u32);
+                if !other.alive() {
+                    other.respawn_ticks = RESPAWN_TICKS;
+                    events.defeated[1 - index] = true;
+                    self.fighters[index].score += 1;
+                }
+            }
+        }
+        events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::movement::Aabb;
+    use std::f32::consts::PI;
+
+    const SPAWNS: [Spawn; 2] = [
+        Spawn {
+            position: Vec3::new(0., 0., 4.),
+            yaw: 0.,
+        },
+        Spawn {
+            position: Vec3::new(0., 0., -4.),
+            yaw: PI,
+        },
+    ];
+
+    fn inputs(shooting: [bool; 2]) -> [Input; 2] {
+        std::array::from_fn(|i| Input {
+            movement: MoveInput {
+                yaw: SPAWNS[i].yaw,
+                ..MoveInput::default()
+            },
+            weapon: WeaponInput {
+                trigger_held: shooting[i],
+                ..WeaponInput::default()
+            },
+        })
+    }
+
+    fn duel() -> Duel {
+        Duel::new(SPAWNS, &CollisionWorld::default(), &MoveTuning::DEFAULT)
+    }
+
+    fn advance(game: &mut Duel, shooting: [bool; 2]) -> Events {
+        game.tick(
+            inputs(shooting),
+            &CollisionWorld::default(),
+            &MoveTuning::DEFAULT,
+        )
+    }
+
+    #[test]
+    fn down_players_cannot_act_and_return_with_a_full_loadout() {
+        let mut game = duel();
+        let shot = advance(&mut game, [true, false]);
+        assert!(shot.hits[0].is_some());
+        assert_eq!(game.fighters[1].health, 66);
+        for _ in 0..10 {
+            advance(&mut game, [true, false]);
+        }
+        assert_eq!(game.fighters[0].score, 1);
+        assert_eq!(game.fighters[1].respawn_ticks, RESPAWN_TICKS);
+        for _ in 1..RESPAWN_TICKS {
+            let events = advance(&mut game, [true, true]);
+            assert!(events.shots[1].is_none());
+            assert!(!game.fighters[1].alive());
+        }
+        let events = advance(&mut game, [true, true]);
+        assert!(events.respawned[1]);
+        assert!(events.shots[1].is_none());
+        assert_eq!(game.fighters[1].health, MAX_HEALTH);
+        assert_eq!(game.fighters[1].weapon, WeaponState::new(&SPEC));
+        assert_eq!(game.fighters[1].body.position, SPAWNS[1].position);
+        assert_eq!(game.fighters[0].score, 1);
+        assert_eq!(game.fighters[1].shield_ticks, TICKS_PER_SECOND);
+        advance(&mut game, [false, true]);
+        assert_eq!(game.fighters[1].shield_ticks, 0);
+    }
+
+    #[test]
+    fn cover_and_post_respawn_protection_prevent_damage() {
+        let mut game = duel();
+        let mut world = CollisionWorld::default();
+        world
+            .boxes
+            .push(Aabb::from_center_half_extents(Vec3::Y, Vec3::ONE));
+        assert!(!clear_path(
+            game.fighters[0].eye(),
+            game.fighters[1].eye(),
+            &world
+        ));
+        let events = game.tick(inputs([true, true]), &world, &MoveTuning::DEFAULT);
+        assert_eq!(events.hits, [None; 2]);
+        let mut game = duel();
+        game.fighters[1].shield_ticks = TICKS_PER_SECOND;
+        let events = advance(&mut game, [true, false]);
+        assert!(events.shots[0].is_some());
+        assert_eq!(events.hits, [None; 2]);
+    }
+
+    #[test]
+    fn simultaneous_last_tick_can_draw_and_freezes_afterwards() {
+        let mut game = duel();
+        for fighter in &mut game.fighters {
+            fighter.score = SCORE_LIMIT - 1;
+            fighter.health = 1;
+        }
+        game.remaining = 1;
+        let events = advance(&mut game, [true, true]);
+        assert_eq!(events.defeated, [true, true]);
+        assert_eq!(game.outcome(), Some(Outcome::Draw));
+        assert_eq!(game.seconds(), 0);
+        assert_eq!(advance(&mut game, [true; 2]).shots, [None; 2]);
+        for fighter in game.fighters {
+            assert_eq!(fighter.score, SCORE_LIMIT);
+            assert_eq!(fighter.respawn_ticks, RESPAWN_TICKS);
+        }
+    }
+
+    #[test]
+    fn either_side_can_win_early_and_timeouts_use_the_score() {
+        for (index, outcome) in [Outcome::First, Outcome::Second].into_iter().enumerate() {
+            let mut game = duel();
+            game.fighters[index].score = SCORE_LIMIT - 1;
+            game.fighters[1 - index].health = 1;
+            advance(&mut game, [index == 0, index == 1]);
+            assert_eq!(game.outcome(), Some(outcome));
+            assert_eq!(game.seconds(), TIME_LIMIT);
+
+            let mut game = duel();
+            game.fighters[index].score = 1;
+            for _ in 1..TIME_LIMIT * TICKS_PER_SECOND {
+                advance(&mut game, [false; 2]);
+            }
+            assert_eq!(game.outcome(), None);
+            assert_eq!(game.seconds(), 1);
+            advance(&mut game, [false; 2]);
+            assert_eq!(game.outcome(), Some(outcome));
+        }
+    }
+
+    #[test]
+    fn held_input_cannot_bypass_ammo_or_cooldown() {
+        let mut game = duel();
+        let mut input = inputs([true, false]);
+        input[0].movement.yaw = PI;
+        for _ in 0..TICKS_PER_SECOND {
+            game.tick(input, &CollisionWorld::default(), &MoveTuning::DEFAULT);
+        }
+        assert_eq!(game.fighters[0].weapon.shots_fired, 12);
+        game.fighters[0].weapon.magazine = 0;
+        game.fighters[0].weapon.reserve = 0;
+        assert!(advance(&mut game, [true, false]).shots[0].is_none());
+    }
+}
