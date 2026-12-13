@@ -107,7 +107,6 @@ struct Player {
     history: Option<PositionHistory>,
     latest: Option<InputFrame>,
     pending_shot: Option<InputFrame>,
-    last_shot_seq: Option<u32>,
 }
 
 impl Player {
@@ -126,7 +125,6 @@ impl Player {
             history: record_history.then(|| PositionHistory::new(position)),
             latest: None,
             pending_shot: None,
-            last_shot_seq: None,
         }
     }
 
@@ -154,7 +152,6 @@ impl Player {
 
     fn shot(&mut self) -> Option<Ray> {
         let frame = self.pending_shot.take()?;
-        self.last_shot_seq = Some(frame.seq);
         self.state.flags = 1;
         Some(Ray::from_yaw_pitch(
             hit::eye_position(self.state.position),
@@ -250,18 +247,22 @@ impl Room {
     }
 
     pub(super) fn receive_input(&mut self, id: PlayerId, frame: InputFrame) {
-        if let Some(player) = &mut self.players[usize::from(id.0)] {
-            self.inputs_received += 1;
-            if player.latest.is_none_or(|latest| frame.seq >= latest.seq) {
-                player.latest = Some(frame);
-                // 入力頻度に比例してティックの負荷が増えないよう、最新の射撃 1 発だけを残す。
-                if frame.fire
-                    && player.last_shot_seq.is_none_or(|seq| frame.seq > seq)
-                    && player.pending_shot.is_none_or(|shot| frame.seq > shot.seq)
-                {
-                    player.pending_shot = Some(frame);
-                }
+        let Some(Some(player)) = self.players.get_mut(usize::from(id.0)) else {
+            return;
+        };
+        // 計測用の受信数には、再送も含める。
+        self.inputs_received += 1;
+        // 周回を考慮し、前回から半周未満だけ進んだ連番を新しい入力とする。
+        if let Some(latest) = player.latest {
+            let delta = frame.seq.wrapping_sub(latest.seq);
+            if delta == 0 || delta >= 1 << 31 {
+                return;
             }
+        }
+        player.latest = Some(frame);
+        // 最新の射撃は、その後に移動だけが届いても次のティックまで保持する。
+        if frame.fire {
+            player.pending_shot = Some(frame);
         }
     }
 
@@ -760,6 +761,51 @@ mod tests {
         assert_eq!(room.ticks_skipped, 3, "参加者が残っている間は累計を保つ");
         room.leave(second);
         assert_eq!(room.ticks_skipped, 0, "空室に戻ったら累計を初期化する");
+    }
+
+    #[test]
+    fn duplicate_cannot_replace_movement_fire_or_ack_timestamp() {
+        let mut room = Room::default();
+        let id = room.join(Settings::default()).unwrap();
+        room.receive_input(id, frame(7, MoveInput::default(), false));
+        let mut duplicate = frame(
+            7,
+            MoveInput {
+                forward: 1.0,
+                yaw: PI,
+                ..MoveInput::default()
+            },
+            true,
+        );
+        duplicate.client_time_us = 9900;
+        for time in 1..=2 {
+            room.receive_input(id, duplicate);
+            let tick = room.step(time);
+            assert_eq!(tick.acks[usize::from(id.0)], Some((7, 7000)));
+            let player = snapshot(tick.bytes).players[0];
+            assert_eq!(player.position.to_array(), [0.0, 0.0, 8.0]);
+            assert_eq!(player.yaw, 0.0);
+            assert_eq!(player.flags, 0);
+        }
+        assert_eq!(room.inputs_received, 3);
+    }
+
+    #[test]
+    fn wrapped_sequence_is_newer_but_old_and_ambiguous_packets_are_ignored() {
+        let mut room = Room::default();
+        let id = room.join(Settings::default()).unwrap();
+        for seq in [u32::MAX, 0] {
+            room.receive_input(id, frame(seq, MoveInput::default(), true));
+            let tick = room.step(1);
+            assert_eq!(tick.acks[usize::from(id.0)].unwrap().0, seq);
+            assert_eq!(snapshot(tick.bytes).players[0].flags, 1);
+        }
+        for seq in [u32::MAX, 1 << 31] {
+            room.receive_input(id, frame(seq, MoveInput::default(), true));
+        }
+        let tick = room.step(2);
+        assert_eq!(tick.acks[usize::from(id.0)].unwrap().0, 0);
+        assert_eq!(snapshot(tick.bytes).players[0].flags, 0);
     }
 
     #[test]

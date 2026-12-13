@@ -37,7 +37,7 @@ impl Ray {
     pub fn new(origin: Vec3, dir: Vec3) -> Option<Self> {
         let dir = dir.as_dvec3();
         let length = dir.length();
-        if length == 0.0 || !(length as f32).is_finite() {
+        if !origin.is_finite() || length == 0.0 || !length.is_finite() {
             return None;
         }
         Some(Self {
@@ -54,10 +54,18 @@ impl Ray {
             dir: Vec3::new(-sin_yaw * cos_pitch, sin_pitch, -cos_yaw * cos_pitch),
         }
     }
+
+    // フィールドを直接指定した場合も、方向の長さと距離の単位を保証する。
+    fn valid_for(&self, max_distance: f32) -> bool {
+        self.origin.is_finite()
+            && self.dir.is_normalized()
+            && max_distance.is_finite()
+            && max_distance >= 0.0
+    }
 }
 
 pub fn ray_sphere(ray: &Ray, sphere: &Sphere, max_distance: f32) -> Option<f32> {
-    if !valid_radius(sphere.radius) {
+    if !ray.valid_for(max_distance) || !sphere.center.is_finite() || !valid_radius(sphere.radius) {
         return None;
     }
     let offset = ray.origin.as_dvec3() - sphere.center.as_dvec3();
@@ -67,7 +75,11 @@ pub fn ray_sphere(ray: &Ray, sphere: &Sphere, max_distance: f32) -> Option<f32> 
 }
 
 pub fn ray_capsule(ray: &Ray, capsule: &Capsule, max_distance: f32) -> Option<f32> {
-    if !valid_radius(capsule.radius) {
+    if !ray.valid_for(max_distance)
+        || !capsule.a.is_finite()
+        || !capsule.b.is_finite()
+        || !valid_radius(capsule.radius)
+    {
         return None;
     }
     let a = capsule.a.as_dvec3();
@@ -134,7 +146,11 @@ fn bounded_distance(distance: f64, max_distance: f32) -> Option<f32> {
 }
 
 pub fn ray_aabb(ray: &Ray, aabb: &Aabb, max_distance: f32) -> Option<f32> {
-    if !aabb.min.is_finite() || !aabb.max.is_finite() || aabb.min.cmpgt(aabb.max).any() {
+    if !ray.valid_for(max_distance)
+        || !aabb.min.is_finite()
+        || !aabb.max.is_finite()
+        || aabb.min.cmpgt(aabb.max).any()
+    {
         return None;
     }
 
@@ -239,6 +255,48 @@ mod tests {
         ] {
             assert_eq!(Ray::new(origin, dir), None);
         }
+    }
+
+    #[test]
+    fn invalid_rays_and_ranges_are_rejected_even_inside_a_shape() {
+        let sphere = Sphere {
+            center: Vec3::ZERO,
+            radius: 1.0,
+        };
+        let aabb = Aabb {
+            min: Vec3::NEG_ONE,
+            max: Vec3::ONE,
+        };
+        let reject = |ray: Ray, range| {
+            assert_eq!(ray_sphere(&ray, &sphere, range), None);
+            assert_eq!(ray_capsule(&ray, &CAPSULE, range), None);
+            assert_eq!(ray_aabb(&ray, &aabb, range), None);
+        };
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let origin = Vec3::splat(value);
+            assert!(Ray::new(origin, Vec3::X).is_none());
+            reject(
+                Ray {
+                    origin,
+                    dir: Vec3::X,
+                },
+                1.0,
+            );
+            reject(Ray::from_yaw_pitch(Vec3::ZERO, value, 0.0), 1.0);
+        }
+        for dir in [Vec3::ZERO, Vec3::X * 2.0, Vec3::splat(f32::NAN)] {
+            reject(
+                Ray {
+                    origin: Vec3::ZERO,
+                    dir,
+                },
+                1.0,
+            );
+        }
+        for range in [-1.0, f32::NAN, f32::INFINITY] {
+            reject(ray(Vec3::ZERO, Vec3::X), range);
+        }
+        assert!(ray(Vec3::ZERO, Vec3::splat(f32::MAX)).dir.is_normalized());
     }
 
     #[test]
