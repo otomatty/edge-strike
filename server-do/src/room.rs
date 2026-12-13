@@ -136,8 +136,8 @@ struct Player {
     body: Option<movement::PlayerState>,
     history: Option<PositionHistory>,
     latest: Option<InputFrame>,
+    pending_jump: bool,
     pending_shot: Option<InputFrame>,
-    last_shot_seq: Option<u32>,
 }
 
 impl Player {
@@ -170,23 +170,26 @@ impl Player {
             },
             history: (settings.rewind > 0).then(|| PositionHistory::new(position)),
             latest: None,
+            pending_jump: false,
             pending_shot: None,
-            last_shot_seq: None,
         }
     }
 
     fn advance(&mut self, dt: f32, world: Option<&CollisionWorld>) {
         self.state.flags = 0;
         if let (Some(body), Some(world)) = (&mut self.body, world) {
-            if let Some(frame) = &mut self.latest {
-                *body = movement::step(body, &frame.input, dt, world, &MoveTuning::DEFAULT);
+            if let Some(frame) = self.latest {
+                let input = movement::MoveInput {
+                    jump: mem::take(&mut self.pending_jump),
+                    ..frame.input
+                };
+                *body = movement::step(body, &input, dt, world, &MoveTuning::DEFAULT);
                 self.state.position = body.position;
                 self.state.yaw = frame.input.yaw;
                 self.state.pitch = frame
                     .input
                     .pitch
                     .clamp(-89_f32.to_radians(), 89_f32.to_radians());
-                frame.input.jump = false;
             }
         } else if let Some(frame) = self.latest {
             // 計測マップの移動条件は既存の結果と比較できるように維持する。
@@ -210,7 +213,6 @@ impl Player {
 
     fn shot(&mut self) -> Option<Ray> {
         let frame = self.pending_shot.take()?;
-        self.last_shot_seq = Some(frame.seq);
         self.state.flags = 1;
         let (origin, limit) = match self.body {
             Some(body) => {
@@ -322,15 +324,18 @@ impl Room {
     }
 
     pub(super) fn receive_input(&mut self, id: PlayerId, frame: InputFrame) {
-        if let Some(player) = &mut self.players[usize::from(id.0)] {
+        if let Some(Some(player)) = self.players.get_mut(usize::from(id.0)) {
+            // 計測用の受信数には再送も含める。連番は周回を考慮し、半周未満だけ進んだものを受理する。
             self.inputs_received += 1;
-            if player.latest.is_none_or(|latest| frame.seq >= latest.seq) {
+            if player.latest.is_none_or(|latest| {
+                let delta = frame.seq.wrapping_sub(latest.seq);
+                delta != 0 && delta < 1 << 31
+            }) {
                 player.latest = Some(frame);
+                // 移動やキーを離した通知が続いても、次の移動計算まで押下を残す。
+                player.pending_jump |= player.body.is_some() && frame.input.jump;
                 // 入力頻度に比例してティックの負荷が増えないよう、最新の射撃 1 発だけを残す。
-                if frame.fire
-                    && player.last_shot_seq.is_none_or(|seq| frame.seq > seq)
-                    && player.pending_shot.is_none_or(|shot| frame.seq > shot.seq)
-                {
+                if frame.fire {
                     player.pending_shot = Some(frame);
                 }
             }
@@ -512,6 +517,46 @@ mod tests {
             snapshot(room.step(311).bytes).players[0].position.z,
             -ARENA_LIMIT
         );
+    }
+
+    #[test]
+    fn basin_retains_short_jump_until_one_step_and_keeps_latest_movement() {
+        for tick_hz in [30, 60] {
+            let settings = Settings {
+                tick_hz,
+                layout: Layout::Basin,
+                ..Settings::default()
+            };
+            let mut room = Room::default();
+            let id = room.join(settings).unwrap();
+            let jump = MoveInput {
+                jump: true,
+                ..MoveInput::default()
+            };
+            let released = MoveInput {
+                right: 1.0,
+                ..MoveInput::default()
+            };
+            room.receive_input(id, frame(1, jump, false));
+            room.receive_input(id, frame(2, released, false));
+            room.skip_ticks(2);
+            let first = room.step(1);
+            assert_eq!(first.acks[usize::from(id.0)], Some((2, 2000)));
+            let position = snapshot(first.bytes).players[0].position;
+            assert!(position.y > 0.0, "短い入力で跳ばなかった");
+            assert!(position.x > 0.0, "同時に届いた移動が失われた");
+            room.receive_input(id, frame(3, MoveInput::default(), false));
+            for time in 2..=90 {
+                room.step(time);
+            }
+            assert_eq!(snapshot(room.step(91).bytes).players[0].position.y, 0.);
+            for old in [1, 3] {
+                room.receive_input(id, frame(old, jump, false));
+                assert_eq!(snapshot(room.step(92).bytes).players[0].position.y, 0.);
+            }
+            room.receive_input(id, frame(4, jump, false));
+            assert!(snapshot(room.step(93).bytes).players[0].position.y > 0.);
+        }
     }
 
     #[test]
