@@ -40,7 +40,37 @@ impl Default for AudioSettings {
 pub struct Preferences(pub PathBuf);
 
 impl Preferences {
-    pub(crate) fn save(&self, choices: &Choices) -> io::Result<()> {
+    fn read(&self) -> io::Result<Choices> {
+        match fs::read_to_string(&self.0) {
+            Ok(data) => ron::from_str(&data)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Choices::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    // 起動引数や設定ファイルだけで指定した項目を、画面での変更に混ぜない。
+    pub(crate) fn save_changes(&self, before: &Settings, after: &Settings) -> io::Result<()> {
+        let mut choices = self.read()?;
+        if before.graphics.fov_degrees != after.graphics.fov_degrees {
+            choices.fov = Some(after.graphics.fov_degrees);
+        }
+        if before.graphics.fps_limit != after.graphics.fps_limit {
+            choices.fps = Some(after.graphics.fps_limit);
+        }
+        if before.controls.mouse_sensitivity != after.controls.mouse_sensitivity {
+            choices.sensitivity = Some(after.controls.mouse_sensitivity);
+        }
+        if before.controls.invert_y != after.controls.invert_y {
+            choices.invert = Some(after.controls.invert_y);
+        }
+        if before.audio.volume != after.audio.volume {
+            choices.volume = Some(after.audio.volume);
+        }
+        self.save(&choices)
+    }
+
+    fn save(&self, choices: &Choices) -> io::Result<()> {
         let data = ron::to_string(choices).map_err(io::Error::other)?;
         self.replace(|file| file.write_all(data.as_bytes()))
     }
@@ -61,8 +91,8 @@ impl Preferences {
 }
 
 #[derive(Default, Deserialize, Serialize)]
-#[serde(default)]
-pub struct Choices {
+#[serde(default, deny_unknown_fields)]
+struct Choices {
     pub fov: Option<f32>,
     pub sensitivity: Option<f32>,
     pub volume: Option<u8>,
@@ -287,9 +317,9 @@ impl Cli {
     }
 
     pub fn load_settings(&self) -> Settings {
-        let mut settings = match fs::read_to_string(&self.config) {
-            Ok(contents) => match compose_settings(Some(&contents), self) {
-                Ok(settings) => Some(settings),
+        let file = match fs::read_to_string(&self.config) {
+            Ok(contents) => match parse_file(&contents) {
+                Ok(file) => Some(file),
                 Err(error) => {
                     eprintln!("Warning: {}: {error}", self.config.display());
                     None
@@ -301,26 +331,13 @@ impl Cli {
                 None
             }
         }
-        .unwrap_or_else(|| merge_settings(FileSettings::default(), self));
-        if let Ok(data) = fs::read_to_string(self.preferences().0)
-            && let Ok(mut choices) = ron::from_str::<Choices>(&data)
-        {
-            if self.graphics.fov_degrees.is_some() {
-                choices.fov = None;
-            }
-            if self.graphics.fps_limit.is_some() || self.graphics.preset.is_some() {
-                choices.fps = None;
-            }
-            if self.sensitivity.is_some() {
-                choices.sensitivity = None;
-            }
-            if self.invert_y.is_some() {
-                choices.invert = None;
-            }
-            choices.apply(&mut settings);
-            settings.sanitize();
-        }
-        settings
+        .unwrap_or_default();
+        let path = self.preferences();
+        let choices = path.read().unwrap_or_else(|error| {
+            eprintln!("Warning: {}: {error}", path.0.display());
+            Choices::default()
+        });
+        merge_settings(file, choices, self)
     }
 
     pub fn asset_plugin(&self) -> io::Result<AssetPlugin> {
@@ -351,19 +368,21 @@ impl Cli {
 
 /// ファイルの内容と引数から、入出力を伴わずに設定を作る。
 pub fn compose_settings(contents: Option<&str>, cli: &Cli) -> Result<Settings, SpannedError> {
-    let file = match contents {
-        Some(contents) => Options::default()
-            .with_default_extension(Extensions::IMPLICIT_SOME)
-            .from_str(contents)?,
-        None => FileSettings::default(),
-    };
-    Ok(merge_settings(file, cli))
+    let file = contents.map(parse_file).transpose()?.unwrap_or_default();
+    Ok(merge_settings(file, Choices::default(), cli))
 }
 
-fn merge_settings(file: FileSettings, cli: &Cli) -> Settings {
+fn parse_file(contents: &str) -> Result<FileSettings, SpannedError> {
+    Options::default()
+        .with_default_extension(Extensions::IMPLICIT_SOME)
+        .from_str(contents)
+}
+
+fn merge_settings(file: FileSettings, choices: Choices, cli: &Cli) -> Settings {
     let mut settings = Settings::default();
     file.graphics.apply(&mut settings.graphics);
     file.controls.apply(&mut settings.controls);
+    choices.apply(&mut settings);
     cli.graphics.apply(&mut settings.graphics);
     ControlOverrides {
         mouse_sensitivity: cli.sensitivity,
@@ -587,6 +606,62 @@ fn limit_frame_rate(settings: Res<Settings>, mut previous: Local<Option<Instant>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_change_keeps_saved_choices_and_does_not_persist_cli_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("range.ron");
+        fs::write(&config, "(graphics: (fov_degrees: 85.0, fps_limit: 90))").unwrap();
+        let path = config.to_str().unwrap();
+        let normal = Cli::parse_from(["game", "--config", path]);
+        let prefs = normal.preferences();
+        prefs
+            .save(&Choices {
+                fov: Some(95.0),
+                ..default()
+            })
+            .unwrap();
+        let temporary = Cli::parse_from([
+            "game",
+            "--config",
+            path,
+            "--fov",
+            "110",
+            "--preset",
+            "low",
+            "--sensitivity",
+            "0.006",
+            "--invert-y",
+        ]);
+        let before = temporary.load_settings();
+        assert_eq!(before.graphics.fov_degrees, 110.0);
+        assert_eq!(before.graphics.fps_limit, 60);
+        assert!(before.controls.invert_y);
+        let mut after = before.clone();
+        after.audio.volume = 30;
+        prefs.save_changes(&before, &after).unwrap();
+        let next = normal.load_settings();
+        assert_eq!(next.graphics.fov_degrees, 95.0);
+        assert_eq!(next.graphics.fps_limit, 90);
+        assert_eq!(next.audio.volume, 30);
+        assert_eq!(next.controls, ControlSettings::default());
+        fs::write(&config, "(graphics: (fps_limit: 75))").unwrap();
+        assert_eq!(normal.load_settings().graphics.fps_limit, 75);
+    }
+
+    #[test]
+    fn a_save_does_not_overwrite_an_unreadable_or_newer_preferences_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = Preferences(dir.path().join("range.local.ron"));
+        let before = Settings::default();
+        let mut after = before.clone();
+        after.controls.invert_y = true;
+        for invalid in ["(", "(future_option: true)"] {
+            fs::write(&prefs.0, invalid).unwrap();
+            assert!(prefs.save_changes(&before, &after).is_err());
+            assert_eq!(fs::read_to_string(&prefs.0).unwrap(), invalid);
+        }
+    }
 
     #[test]
     fn interrupted_save_preserves_previous_file_and_cleans_up() {
