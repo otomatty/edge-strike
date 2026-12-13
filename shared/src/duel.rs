@@ -1,4 +1,6 @@
 //! オフライン用の 1 対 1。入力だけを受け取り、両者を動かしてから同時に判定する。
+pub mod basin;
+
 use crate::{
     hit::{self, Ray},
     movement::{self, CollisionWorld, MoveInput, MoveTuning, PlayerState},
@@ -131,7 +133,17 @@ fn contact(ray: &Ray, other: &Fighter, world: &CollisionWorld, tuning: &MoveTuni
     if !other.alive() || other.shield_ticks != 0 {
         return None;
     }
-    let body = movement::player_aabb(&other.body, tuning);
+    body_contact(ray, &other.body, world, tuning)
+}
+
+/// サーバーの配置確認でも対戦画面と同じ遮蔽物、立位、しゃがみを使う。
+pub fn body_contact(
+    ray: &Ray,
+    other: &PlayerState,
+    world: &CollisionWorld,
+    tuning: &MoveTuning,
+) -> Option<f32> {
+    let body = movement::player_aabb(other, tuning);
     let bounds = hit::Aabb {
         min: body.min,
         max: body.max,

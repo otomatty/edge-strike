@@ -3,7 +3,7 @@ use crate::{
     ClientSet, SimSet,
     duel::{DuelCue, DuelSession, Opponent, SecondInput, advance_duel, collect_second},
     input::{CursorGrab, LookAngles, PlayerIntent},
-    map::{MapCollision, SpawnPoint},
+    map::{DuelCollision, MapCollision, SpawnPoint},
     player::{MoveTuningRes, Player, SIM_HZ, SimState, SimTick, ViewKick},
     target::{Target, TargetHit, TargetHome},
     weapon::Weapon,
@@ -167,7 +167,12 @@ fn pause(
 pub(crate) fn begin(
     mut starts: MessageReader<Start>,
     mut round: ResMut<Round>,
-    (spawn, collision, tuning): (Res<SpawnPoint>, Res<MapCollision>, Res<MoveTuningRes>),
+    (spawn, collision, basin, tuning): (
+        Res<SpawnPoint>,
+        Res<MapCollision>,
+        Res<DuelCollision>,
+        Res<MoveTuningRes>,
+    ),
     mut player: Single<&mut SimState, With<Player>>,
     mut targets: Query<(&mut Target, &TargetHome)>,
     (mut look, mut kick, mut tick): (ResMut<LookAngles>, ResMut<ViewKick>, ResMut<SimTick>),
@@ -182,9 +187,9 @@ pub(crate) fn begin(
             Start::Solo => Game::Solo,
             Start::Versus => Game::Turns(None),
             Start::Next => Game::Turns(Some(round.score)),
-            Start::Duel(opponent) => Game::Duel(Box::new(DuelSession::new(
-                *opponent, &spawn, &collision, &tuning,
-            ))),
+            Start::Duel(opponent) => {
+                Game::Duel(Box::new(DuelSession::new(*opponent, &basin, &tuning)))
+            }
         },
         best: round.best,
         ..default()
@@ -194,11 +199,23 @@ pub(crate) fn begin(
     *kick = default();
     tick.0 = 0;
     grab.0 = true;
-    *look = LookAngles {
-        yaw: spawn.yaw,
-        pitch: 0.0,
-    };
-    **player = SimState::at_spawn(&spawn, &collision, &tuning);
+    if let Some(duel) = round.duel() {
+        let one = &duel.game.fighters()[0];
+        *look = LookAngles {
+            yaw: one.yaw,
+            pitch: one.pitch,
+        };
+        **player = SimState {
+            previous: one.body,
+            current: one.body,
+        };
+    } else {
+        *look = LookAngles {
+            yaw: spawn.yaw,
+            pitch: 0.0,
+        };
+        **player = SimState::at_spawn(&spawn, &collision, &tuning);
+    }
     for (mut target, home) in &mut targets {
         target.aabb = home.0;
         target.health = target.max_health;

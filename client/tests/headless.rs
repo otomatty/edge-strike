@@ -697,6 +697,21 @@ fn start_duel(opponent: edge_client::duel::Opponent) -> App {
     app
 }
 
+fn move_both_into_the_east_lane(app: &mut App) {
+    let dt = timestep(app);
+    for code in [KeyCode::KeyD, KeyCode::ArrowLeft] {
+        key(app, code, ButtonState::Pressed);
+    }
+    frames(app, dt * 5, 8);
+    for code in [KeyCode::KeyD, KeyCode::ArrowLeft] {
+        key(app, code, ButtonState::Released);
+    }
+    frames(app, dt * 5, 2);
+    for fighter in fighters(app) {
+        assert!(fighter.body.position.x > 2.8 && fighter.body.position.x < 3.5);
+    }
+}
+
 fn fighters(app: &App) -> &[edge_shared::duel::Fighter; 2] {
     app.world()
         .resource::<edge_client::round::Round>()
@@ -716,6 +731,7 @@ fn local_duel_accepts_both_inputs_pauses_respawns_and_returns_to_practice() {
     let mut app = start_duel(Opponent::Local);
     let dt = timestep(&app);
     let before = target(&mut app, 0);
+    move_both_into_the_east_lane(&mut app);
     key(&mut app, KeyCode::KeyU, ButtonState::Pressed);
     frames(&mut app, dt, 11);
     key(&mut app, KeyCode::KeyU, ButtonState::Released);
@@ -733,6 +749,12 @@ fn local_duel_accepts_both_inputs_pauses_respawns_and_returns_to_practice() {
     frames(&mut app, dt * 10, (RESPAWN_TICKS / 10) as usize);
     assert_eq!(fighters(&app)[0].health, MAX_HEALTH);
     assert_eq!(fighters(&app)[0].weapon.shots_fired, 0);
+    click(&mut app, ButtonState::Released);
+    key(&mut app, KeyCode::KeyD, ButtonState::Pressed);
+    frames(&mut app, dt * 5, 8);
+    key(&mut app, KeyCode::KeyD, ButtonState::Released);
+    frames(&mut app, dt * 5, 2);
+    click(&mut app, ButtonState::Pressed);
     frames(&mut app, dt, 11);
     assert_eq!(fighters(&app)[0].score, 1);
     assert_eq!(fighters(&app)[1].health, 0);
@@ -757,7 +779,7 @@ fn cpu_plays_to_a_result_and_retry_resets_both_sides() {
     let dt = timestep(&app);
     frames(&mut app, dt * 10, 7);
     assert_eq!(fighters(&app)[1].weapon.shots_fired, 0);
-    frames(&mut app, dt * 10, 27);
+    frames(&mut app, dt * 10, 93);
     assert!(fighters(&app)[1].score >= 1);
     frames(&mut app, dt * 10, 330);
     let game = app.world().resource::<Round>();
@@ -786,5 +808,6 @@ fn second_player_short_press_survives_without_a_fixed_tick() {
     frames(&mut app, dt * 10, 1);
     assert_eq!(fighters(&app)[1].weapon.shots_fired, 1);
     assert!(fighters(&app)[1].body.position.x < 0.);
-    assert!(fighters(&app)[0].health < 100);
+    // 開始時は中央の制御棟が射線を遮る。
+    assert_eq!(fighters(&app)[0].health, 100);
 }
