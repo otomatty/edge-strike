@@ -2,7 +2,7 @@
 mod duel_hud;
 
 use crate::{
-    duel::Opponent,
+    duel::{Opponent, Room, Status},
     input::CursorGrab,
     player::PlayerCamera,
     round::{GOAL, Round, Screen, Start, begin},
@@ -223,7 +223,7 @@ fn draw(
     mut commands: Commands,
     assets: Res<AssetServer>,
     round: Res<Round>,
-    (settings, editor): (Res<Settings>, Res<Editor>),
+    (settings, editor, room): (Res<Settings>, Res<Editor>, Option<Res<Room>>),
     weapon: Res<Weapon>,
     old: Query<Entity, With<Overlay>>,
     (mut previous, failed): (Local<Option<Screen>>, Res<SaveFailed>),
@@ -268,6 +268,9 @@ fn draw(
                 (Options, "SETTINGS".into()),
                 (Quit, "QUIT".into()),
             ]);
+            if room.is_some() {
+                rows.insert(3, (Duel(Opponent::Online), "DUEL   /   REJOIN ROOM".into()));
+            }
             (
                 "EDGE STRIKE",
                 format!("60 SEC   /   {GOAL} TARGETS   /   BEST {:02}", round.best),
@@ -371,7 +374,14 @@ fn draw(
                 (Back, "MAIN MENU".into()),
             ]);
             let detail = match (round.duel(), round.first()) {
-                (Some(duel), _) => duel_hud::scores(duel),
+                (Some(duel), _) => match duel.network_status() {
+                    Some(Status::Unavailable) => {
+                        "CHECK RELAY   /   127.0.0.1:8790   +   ROOM".into()
+                    }
+                    Some(Status::Interrupted) => "NO MATCH DATA   /   REJOIN TO RETRY".into(),
+                    Some(Status::Abandoned) => "PLAYER LEFT OR TIMED OUT".into(),
+                    _ => duel_hud::scores(duel),
+                },
                 (_, Some(first)) => format!("P1   {first:02}      /      P2   {:02}", round.score),
                 _ => format!(
                     "{} TARGETS   /   {}% ACCURACY",

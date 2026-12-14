@@ -8,8 +8,11 @@ fn main() -> std::io::Result<()> {
     let window = settings.graphics.window();
     let assets = cli.asset_plugin()?;
 
-    App::new()
-        .insert_resource(cli.preferences())
+    let mut app = App::new();
+    if let Some(room) = cli.realtime_room.clone() {
+        app.insert_resource(room);
+    }
+    app.insert_resource(cli.preferences())
         .insert_resource(settings)
         .add_plugins(
             DefaultPlugins

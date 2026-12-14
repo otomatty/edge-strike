@@ -1,5 +1,5 @@
 //! 1対1の港湾作業ロボットと、同時プレイ用の左右の視点。
-use super::Opponent;
+use super::{Opponent, Status};
 use crate::{
     ClientSet,
     map::{ViewModel, harbor},
@@ -9,12 +9,46 @@ use crate::{
 use bevy::{
     camera::{CameraUpdateSystems, RenderTarget, Viewport, visibility::RenderLayers},
     prelude::*,
+    render::{ExtractSchedule, MainWorld, RenderApp, render_resource::PipelineCache},
 };
+
+/// 初回のシェーダーの準備が済む前に、サーバーで試合時間が減り始めることを防ぐ。
+#[derive(Resource, Default)]
+pub(crate) struct ReadyFrames(u8);
+
+impl ReadyFrames {
+    pub(super) fn ready(&self) -> bool {
+        self.0 >= 6
+    }
+}
+
+fn check_pipelines(mut world: ResMut<MainWorld>, pipelines: Res<PipelineCache>) {
+    let in_room = world
+        .get_resource::<Round>()
+        .and_then(Round::duel)
+        .is_some_and(|s| s.opponent == Opponent::Online);
+    let Some(mut frames) = world.get_resource_mut::<ReadyFrames>() else {
+        return;
+    };
+    if !in_room {
+        frames.0 = 0;
+    } else if !frames.ready() {
+        frames.0 = if pipelines.waiting_pipelines().next().is_none() {
+            frames.0 + 1
+        } else {
+            0
+        };
+    }
+}
 
 pub(crate) struct DuelViewPlugin;
 
 impl Plugin for DuelViewPlugin {
     fn build(&self, app: &mut App) {
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.add_systems(ExtractSchedule, check_pipelines);
+            app.init_resource::<ReadyFrames>();
+        }
         app.add_systems(PostStartup, (spawn_cameras.after(harbor), spawn_robots))
             .add_systems(
                 PostUpdate,
@@ -206,7 +240,13 @@ fn position_robots(
     mut robots: Query<(&Robot, &mut Transform, &mut Visibility)>,
 ) {
     for (&Robot(i), mut transform, mut visibility) in &mut robots {
-        let Some(session) = round.duel().filter(|s| s.game.fighters()[i].alive()) else {
+        let Some(session) = round.duel().filter(|s| {
+            s.game.fighters()[i].alive()
+                && !matches!(
+                    s.network_status(),
+                    Some(Status::Connecting | Status::Preparing | Status::Waiting)
+                )
+        }) else {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         };

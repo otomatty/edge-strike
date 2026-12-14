@@ -1,7 +1,7 @@
-//! オフラインの練習、交代戦、1対1の開始と画面遷移。
+//! 練習、交代戦、ローカルと通信の1対1の開始と画面遷移。
 use crate::{
     ClientSet, SimSet,
-    duel::{DuelCue, DuelSession, Opponent, SecondInput, advance_duel, collect_second},
+    duel::{DuelCue, DuelSession, Opponent, Room, SecondInput, advance_duel, collect_second},
     input::{CursorGrab, LookAngles, PlayerIntent},
     map::{DuelCollision, MapCollision, SpawnPoint},
     player::{MoveTuningRes, Player, SIM_HZ, SimState, SimTick, ViewKick},
@@ -124,6 +124,7 @@ impl Plugin for RoundPlugin {
             .add_message::<Start>()
             .add_message::<DuelCue>()
             .init_resource::<SecondInput>()
+            .add_systems(Startup, join_from_cli.run_if(resource_exists::<Room>))
             .add_systems(PreUpdate, collect_second.after(pause))
             .configure_sets(PreUpdate, ClientSet::CollectInput.run_if(playing))
             .configure_sets(FixedUpdate, SimSet::Advance.run_if(practice))
@@ -143,6 +144,10 @@ impl Plugin for RoundPlugin {
     }
 }
 
+fn join_from_cli(mut starts: MessageWriter<Start>) {
+    starts.write(Start::Duel(Opponent::Online));
+}
+
 fn practice(round: Res<Round>) -> bool {
     round.screen == Screen::Playing && round.duel().is_none()
 }
@@ -156,16 +161,24 @@ fn pause(
     mut grab: ResMut<CursorGrab>,
     mut intent: ResMut<PlayerIntent>,
     window: Option<Single<&Window>>,
+    keys: Res<ButtonInput<KeyCode>>,
 ) {
     if round.screen == Screen::Playing && (!grab.0 || window.is_some_and(|w| !w.focused)) {
-        round.screen = Screen::Pause;
+        if round.duel().is_some_and(|s| s.opponent == Opponent::Online) {
+            // 通信対戦の時計は停止できない。非アクティブ時は入力だけを止め、Esc で退出する。
+            if keys.just_pressed(KeyCode::Escape) {
+                round.return_home();
+            }
+        } else {
+            round.screen = Screen::Pause;
+        }
         grab.0 = false;
         *intent = default();
     }
 }
 
 pub(crate) fn begin(
-    mut starts: MessageReader<Start>,
+    (mut starts, room): (MessageReader<Start>, Option<Res<Room>>),
     mut round: ResMut<Round>,
     (spawn, collision, basin, tuning): (
         Res<SpawnPoint>,
@@ -181,6 +194,12 @@ pub(crate) fn begin(
     let Some(start) = starts.read().last() else {
         return;
     };
+    let room = if matches!(start, Start::Duel(Opponent::Online)) {
+        let Some(room) = room.as_deref() else { return };
+        Some(room)
+    } else {
+        None
+    };
     *round = Round {
         screen: Screen::Playing,
         game: match start {
@@ -188,7 +207,7 @@ pub(crate) fn begin(
             Start::Versus => Game::Turns(None),
             Start::Next => Game::Turns(Some(round.score)),
             Start::Duel(opponent) => {
-                Game::Duel(Box::new(DuelSession::new(*opponent, &basin, &tuning)))
+                Game::Duel(Box::new(DuelSession::new(*opponent, room, &basin, &tuning)))
             }
         },
         best: round.best,

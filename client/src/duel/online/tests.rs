@@ -1,0 +1,107 @@
+use super::*;
+use edge_shared::duel::basin;
+use edge_shared::movement::MoveInput;
+
+fn state(world: &CollisionWorld) -> State {
+    State {
+        tick: 1,
+        phase: Phase::Playing,
+        ack: [0; 2],
+        cues: Default::default(),
+        game: Duel::new(basin::SPAWNS, world, &MoveTuning::DEFAULT),
+    }
+}
+
+#[test]
+fn room_cannot_change_the_endpoint_or_query() {
+    for name in [
+        "",
+        "a/b",
+        "room?map=basin",
+        "port.name",
+        " ",
+        &"a".repeat(65),
+    ] {
+        assert!(name.parse::<Room>().is_err());
+    }
+    let room: Room = "dock_12-A".parse().unwrap();
+    assert_eq!(room.name(), "dock_12-A");
+}
+
+#[test]
+fn only_pending_inputs_are_replayed_on_top_of_authoritative_position() {
+    let world = basin::collision();
+    let tuning = MoveTuning::DEFAULT;
+    let mut prediction = Prediction::default();
+    let motion = MoveInput {
+        right: 1.0,
+        ..Default::default()
+    };
+    for seq in 1..=3 {
+        prediction.push(seq, motion);
+    }
+    let mut corrected = state(&world).game.fighters()[0].body;
+    corrected.position.x = -0.25;
+    let result = prediction.reconcile(2, corrected, &world, &tuning);
+    let expected = movement::step(&corrected, &motion, 1. / 60., &world, &tuning);
+    assert_eq!(result, expected);
+    assert!(result.position.x > corrected.position.x && result.position.x < 0.0);
+    assert_eq!(
+        prediction.reconcile(3, corrected, &world, &tuning),
+        corrected
+    );
+    assert!(prediction.pending.is_empty());
+    for seq in 4..=400 {
+        prediction.push(seq, motion);
+    }
+    assert_eq!(prediction.pending.len(), TICKS_PER_SECOND as usize);
+}
+
+#[test]
+fn second_player_sees_own_view_and_receives_each_cue_once() {
+    let world = basin::collision();
+    let tuning = MoveTuning::DEFAULT;
+    let mut state = state(&world);
+    let mut replica = Replica::default();
+    let right = Input {
+        movement: MoveInput {
+            right: 1.0,
+            yaw: std::f32::consts::PI,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    state.phase = Phase::Waiting;
+    let initial = replica.apply(&state, 1, right, &world, &tuning);
+    assert_eq!(initial.reset, [true, true]);
+    assert_eq!(
+        initial.game.fighters()[0].body,
+        state.game.fighters()[1].body
+    );
+    assert_eq!(
+        replica.command.after(&Command::default()).movement.yaw,
+        basin::SPAWNS[1].yaw
+    );
+    assert!(replica.prediction.pending.is_empty());
+
+    state.phase = Phase::Playing;
+    state.cues[1].fired = 2;
+    state.cues[1].hit = 2;
+    let moved = replica.apply(&state, 1, right, &world, &tuning);
+    assert!(moved.game.fighters()[0].body.position.x < 0.);
+    assert_eq!(moved.game.fighters()[1].body, state.game.fighters()[0].body);
+    assert_eq!(moved.cue.fired, [true, false]);
+    assert_eq!(moved.cue.hit, [true, false]);
+    let duplicate = replica.apply(&state, 1, right, &world, &tuning);
+    assert_eq!(duplicate.cue.fired, [false; 2]);
+    assert_eq!(duplicate.cue.hit, [false; 2]);
+
+    state.cues[1].respawned = 1;
+    let restored = replica.apply(&state, 1, right, &world, &tuning);
+    assert!(restored.reset[0]);
+    assert!(replica.prediction.pending.is_empty());
+    assert_eq!(
+        restored.game.fighters()[0].body,
+        state.game.fighters()[1].body
+    );
+}

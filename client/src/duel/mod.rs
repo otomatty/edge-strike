@@ -1,5 +1,6 @@
-//! オフラインの1対1を入力、画面、音に接続する。
+//! ローカル・通信の1対1を入力、画面、音に接続する。
 mod controls;
+mod online;
 mod view;
 
 use crate::{
@@ -16,12 +17,14 @@ use edge_shared::{
 };
 
 pub(crate) use controls::{SecondInput, collect_second};
+pub use online::{Room, Status};
 pub(crate) use view::DuelViewPlugin;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opponent {
     Cpu,
     Local,
+    Online,
 }
 
 #[derive(Message, Clone, Copy)]
@@ -32,11 +35,23 @@ pub(crate) struct DuelCue {
     pub defeated: [bool; 2],
 }
 
+impl From<Events> for DuelCue {
+    fn from(events: Events) -> Self {
+        Self {
+            fired: events.shots.map(|shot| shot.is_some()),
+            dry_fire: events.dry_fire,
+            hit: events.hits.map(|hit| hit.is_some()),
+            defeated: events.defeated,
+        }
+    }
+}
+
 pub struct DuelSession {
     pub game: Duel,
     pub opponent: Opponent,
     previous: [PlayerState; 2],
     ai: controls::Pilot,
+    online: Option<online::Online>,
     pub feedback: &'static str,
     feedback_ticks: u32,
     pub hit_ticks: [u32; 2],
@@ -46,6 +61,7 @@ pub struct DuelSession {
 impl DuelSession {
     pub(crate) fn new(
         opponent: Opponent,
+        room: Option<&Room>,
         collision: &DuelCollision,
         tuning: &MoveTuningRes,
     ) -> Self {
@@ -55,6 +71,7 @@ impl DuelSession {
             game,
             opponent,
             ai: default(),
+            online: room.map(online::Online::connect),
             feedback: "",
             feedback_ticks: 0,
             hit_ticks: [0; 2],
@@ -62,29 +79,42 @@ impl DuelSession {
         }
     }
 
+    pub fn network(&self) -> Option<(&Room, Status)> {
+        self.online.as_ref().map(|net| (&net.room, net.status))
+    }
+
+    pub fn network_status(&self) -> Option<Status> {
+        self.network().map(|(_, status)| status)
+    }
+
     pub fn outcome(&self) -> &'static str {
+        match self.network_status() {
+            Some(Status::Unavailable) => return "NO LINK",
+            Some(Status::Interrupted) => return "LINK LOST",
+            Some(Status::Abandoned) => return "MATCH ENDED",
+            _ => {}
+        }
         match (self.opponent, self.game.outcome()) {
             (_, Some(Outcome::Draw)) => "DRAW",
-            (Opponent::Cpu, Some(Outcome::First)) => "VICTORY",
-            (Opponent::Cpu, Some(Outcome::Second)) => "DEFEAT",
+            (Opponent::Cpu | Opponent::Online, Some(Outcome::First)) => "VICTORY",
+            (Opponent::Cpu | Opponent::Online, Some(Outcome::Second)) => "DEFEAT",
             (Opponent::Local, Some(Outcome::First)) => "P1 WINS",
             (Opponent::Local, Some(Outcome::Second)) => "P2 WINS",
             (_, None) => "",
         }
     }
 
-    fn present_events(&mut self, events: &Events, cues: &mut MessageWriter<DuelCue>) {
-        let cue = DuelCue {
-            fired: events.shots.map(|shot| shot.is_some()),
-            dry_fire: events.dry_fire,
-            hit: events.hits.map(|hit| hit.is_some()),
-            defeated: events.defeated,
-        };
+    fn present_events(
+        &mut self,
+        cue: DuelCue,
+        reset: [bool; 2],
+        cues: &mut MessageWriter<DuelCue>,
+    ) {
         self.feedback_ticks = self.feedback_ticks.saturating_sub(1);
         if self.feedback_ticks == 0 {
             self.feedback = "";
         }
-        for i in 0..2 {
+        for (i, reset_view) in reset.into_iter().enumerate() {
             self.hit_ticks[i] = if cue.hit[1 - i] {
                 12
             } else {
@@ -95,7 +125,7 @@ impl DuelSession {
             } else {
                 self.firing_ticks[i].saturating_sub(1)
             };
-            if events.respawned[i] {
+            if reset_view {
                 self.previous[i] = self.game.fighters()[i].body;
             }
         }
@@ -103,8 +133,9 @@ impl DuelSession {
             self.feedback_ticks = 2 * TICKS_PER_SECOND;
             self.feedback = match (self.opponent, cue.defeated) {
                 (_, [true, true]) => "TRADE   +1 EACH",
-                (Opponent::Cpu, [false, true]) => "YOU   +1",
+                (Opponent::Cpu | Opponent::Online, [false, true]) => "YOU   +1",
                 (Opponent::Cpu, _) => "CPU   +1",
+                (Opponent::Online, _) => "RIVAL   +1",
                 (Opponent::Local, [false, true]) => "P1   +1",
                 (Opponent::Local, _) => "P2   +1",
             };
@@ -121,7 +152,11 @@ pub(crate) fn advance_duel(
     (mut first, mut second): (ResMut<PlayerIntent>, ResMut<SecondInput>),
     (mut look, mut kick, mut weapon): (ResMut<LookAngles>, ResMut<ViewKick>, ResMut<Weapon>),
     (mut tick, mut grab): (ResMut<SimTick>, ResMut<CursorGrab>),
-    (world, tuning): (Res<DuelCollision>, Res<MoveTuningRes>),
+    (world, tuning, frames): (
+        Res<DuelCollision>,
+        Res<MoveTuningRes>,
+        Option<Res<view::ReadyFrames>>,
+    ),
     mut cues: MessageWriter<DuelCue>,
 ) {
     let Some(session) = round.duel_mut() else {
@@ -145,18 +180,33 @@ pub(crate) fn advance_duel(
             reload_pressed: first.reload_pressed,
         },
     };
-    let rival = match session.opponent {
-        Opponent::Cpu => session.ai.input(two, one, &world.0),
-        Opponent::Local => second.consume(two),
+    let (cue, reset) = if let Some(remote) = &mut session.online {
+        let ready = frames.as_deref().is_none_or(view::ReadyFrames::ready);
+        let Some(view) = remote.tick(input, &world.0, &tuning.0, ready) else {
+            if remote.status.failed() {
+                round.screen = Screen::Results;
+                grab.0 = false;
+            }
+            return;
+        };
+        session.game = view.game;
+        (view.cue, view.reset)
+    } else {
+        let rival = match session.opponent {
+            Opponent::Cpu => session.ai.input(two, one, &world.0),
+            Opponent::Local => second.consume(two),
+            Opponent::Online => return,
+        };
+        let events = session.game.tick([input, rival], &world.0, &tuning.0);
+        (DuelCue::from(events), events.respawned)
     };
-    let events = session.game.tick([input, rival], &world.0, &tuning.0);
-    session.present_events(&events, &mut cues);
+    session.present_events(cue, reset, &mut cues);
     let [one, _] = session.game.fighters();
     player.previous = session.previous[0];
     player.current = one.body;
     **kick = one.recoil;
     weapon.state.clone_from(&one.weapon);
-    if events.respawned[0] || !one.alive() {
+    if reset[0] || !one.alive() {
         *look = LookAngles {
             yaw: one.yaw,
             pitch: one.pitch,
@@ -164,7 +214,7 @@ pub(crate) fn advance_duel(
         *first = default();
     }
     tick.0 += 1;
-    if session.game.outcome().is_some() {
+    if session.game.outcome().is_some() || session.network_status().is_some_and(Status::failed) {
         round.screen = Screen::Results;
         grab.0 = false;
     }

@@ -1,0 +1,153 @@
+//! アプリの描画と切り離した1試合分の通信。どちら向きも最新1件だけを保持する。
+use std::{sync::Arc, time::Duration};
+
+use anyhow::{Result, bail};
+use edge_realtime::{Link, Mode};
+use edge_shared::protocol::{
+    ClientMessage, PONG_LEN, ServerMessage,
+    duel::{Command, Phase, State, VERSION},
+};
+use tokio::{
+    runtime::Builder,
+    sync::watch,
+    time::{Instant, sleep_until, timeout},
+};
+
+use super::Room;
+
+const KEEP_ALIVE: Duration = Duration::from_secs(1);
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Default)]
+pub(super) enum Update {
+    #[default]
+    Connecting,
+    Frame(usize, Arc<State>),
+    Disconnected,
+}
+
+pub(super) struct Network {
+    commands: watch::Sender<Command>,
+    updates: watch::Receiver<Update>,
+}
+
+impl Network {
+    pub fn connect(room: &Room) -> Self {
+        let (commands, input) = watch::channel(Command::default());
+        let (output, updates) = watch::channel(Update::Connecting);
+        let url = format!(
+            "ws://127.0.0.1:8790/room/{}/ws?map=duel&tick_hz=60&timer=timeout",
+            room.name()
+        );
+        let worker = std::thread::Builder::new()
+            .name("edge-duel".to_string())
+            .spawn(move || {
+                let result = Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|runtime| runtime.block_on(run(&url, input, &output)));
+                if let Err(error) = result {
+                    bevy::log::warn!("通信対戦の接続を終了しました ({error})");
+                    output.send_replace(Update::Disconnected);
+                }
+            });
+        if let Err(error) = worker {
+            bevy::log::warn!("通信スレッドを開始できませんでした ({error})");
+        }
+        Self { commands, updates }
+    }
+
+    pub fn latest(&mut self) -> Update {
+        let closed = self.updates.has_changed().is_err();
+        let update = self.updates.borrow_and_update().clone();
+        // 正常終了の場合はスレッドが先に抜けても最後の得点を使う。
+        if closed && !matches!(&update, Update::Frame(_, state) if terminal(state)) {
+            return Update::Disconnected;
+        }
+        update
+    }
+
+    pub fn send(&self, command: Command) {
+        self.commands.send_replace(command);
+    }
+}
+
+fn terminal(state: &State) -> bool {
+    state.phase == Phase::Abandoned || state.game.outcome().is_some()
+}
+
+async fn run(
+    url: &str,
+    input: watch::Receiver<Command>,
+    output: &watch::Sender<Update>,
+) -> Result<()> {
+    // 画面を離れたら、交渉や最初の状態の到着を待たずに終了する。
+    let mut link = tokio::select! {
+        _ = output.closed() => return Ok(()),
+        result = Link::connect_for(url, Mode::Duel) => result?,
+    };
+    let result = tokio::select! {
+        _ = output.closed() => Ok(()),
+        result = exchange(&mut link, input, output) => result,
+    };
+    link.close().await;
+    result
+}
+
+async fn exchange(
+    link: &mut Link,
+    mut input: watch::Receiver<Command>,
+    output: &watch::Sender<Update>,
+) -> Result<()> {
+    let mut hello = Vec::new();
+    ClientMessage::Hello {
+        protocol_version: VERSION,
+    }
+    .encode(&mut hello);
+    let seat = timeout(TIMEOUT, async {
+        link.send(&hello).await?;
+        let ServerMessage::Welcome { player_id, .. } = ServerMessage::decode(&link.recv().await?)?
+        else {
+            bail!("Welcome がありません")
+        };
+        Ok::<_, anyhow::Error>(usize::from(player_id.0))
+    })
+    .await??;
+    let mut deadline = Instant::now() + TIMEOUT;
+    let mut keep_alive = Instant::now() + KEEP_ALIVE;
+    let mut ping = Vec::new();
+    ClientMessage::Ping {
+        seq: 0,
+        client_time_us: 0,
+    }
+    .encode(&mut ping);
+    loop {
+        tokio::select! {
+            _ = sleep_until(deadline) => bail!("試合の更新が途絶えました"),
+            // 描画の準備やフレーム落ちで入力が止まっても、前の操作を再送しない。
+            _ = sleep_until(keep_alive) => {
+                link.send(&ping).await?;
+                keep_alive = Instant::now() + KEEP_ALIVE;
+            }
+            result = input.changed() => {
+                if result.is_err() {return Ok(())}
+                let bytes = input.borrow_and_update().encode();
+                link.send(&bytes).await?;
+                keep_alive = Instant::now() + KEEP_ALIVE;
+            }
+            data = link.recv() => {
+                let bytes = data?;
+                // Link が検査済みの Pong は、試合状態の受信期限を延長しない。
+                if bytes.len() == PONG_LEN { continue; }
+                let state = State::decode(&bytes)?;
+                let finished = terminal(&state);
+                output.send_replace(Update::Frame(seat, Arc::new(state)));
+                if finished {
+                    return Ok(());
+                }
+                deadline = Instant::now() + TIMEOUT;
+            }
+        }
+    }
+}

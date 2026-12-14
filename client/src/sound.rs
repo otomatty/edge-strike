@@ -67,7 +67,19 @@ fn soundtrack(
     mut last: Local<u32>,
 ) {
     use Screen::*;
-    let screen = round.screen;
+    let network = round.duel().and_then(|duel| duel.network_status());
+    let screen = if matches!(
+        network,
+        Some(
+            crate::duel::Status::Connecting
+                | crate::duel::Status::Preparing
+                | crate::duel::Status::Waiting
+        )
+    ) {
+        Home
+    } else {
+        round.screen
+    };
     if screen == Playing && *last > 10 && round.seconds() <= 10 {
         announce(&mut commands, &assets, "audio/voice/ann_ten_seconds.ogg");
     }
@@ -101,6 +113,7 @@ fn soundtrack(
             }
             "desktop/play.ogg"
         }
+        Results if network.is_some_and(crate::duel::Status::failed) => return,
         Results => {
             let won = round.duel().map_or_else(
                 || round.turns() || round.score >= GOAL,
