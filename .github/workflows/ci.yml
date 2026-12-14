@@ -48,3 +48,9 @@ jobs:
         run: cargo check --locked -p edge-server-do --target wasm32-unknown-unknown
       - name: 試合サーバーの WASM 向け lint を実行する
         run: cargo clippy --locked -p edge-server-do --target wasm32-unknown-unknown -- -D warnings
+      - name: パケット損失試験の集計とゲスト用の中継プログラムを確かめる
+        working-directory: tools/measurement/loss
+        run: |
+          python3 -m unittest discover -v
+          rustfmt --edition 2024 --check bridge.rs
+          rustc --edition 2024 -D warnings -C target-feature=+crt-static bridge.rs -o /tmp/edge-loss-bridge

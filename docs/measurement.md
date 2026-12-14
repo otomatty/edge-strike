@@ -76,7 +76,7 @@ curl.exe -i http://127.0.0.1:8787/room/bench/info
 - Wrangler 4.173.1 の `wrangler dev` は、既定でリクエストのトレースをローカルに記録する。WebSocket のメッセージも 1 件ずつ `hibernatableWebSocket` のスパンとして記録する（ボット約 10 回の実行で 30,740 件）。8 体以上では 150〜520 ms の配信停止が出た。`X_LOCAL_OBSERVABILITY=false` で記録を切ると停止は出なくなった（数値は §10）。bash では `X_LOCAL_OBSERVABILITY=false npx wrangler dev --port 8787` とする。変数名は Wrangler 4.173.1 の `wrangler-dist/cli.js` で確認した。§10 のクラウドの計測（Wrangler 4.172.1）で記録が有効だったかは未確認。
 - Windows のローカル workerd では、タイマーが約 15.6 ms 刻みで発火するとみられる（トレースの記録なしの計測で、受信間隔が次の値に分かれた。刻みの出どころは未確認）。`timer=interval` の 33 ms は 31 ms か 47 ms、17 ms は 17〜18 ms か 31 ms になり、受信率が名目より大きく下がる。`timer=timeout` は絶対目標時刻に合わせ直すので、平均の間隔は名目どおりになる（30 Hz で受信率 100.00%）。Windows のローカルの `interval` の数値は、Linux のローカルとも本番とも比べられない。
 - 初回の `wrangler dev` は、WASM のリリースビルドで待ち受け開始まで約 8 分かかった。2 回目は約 1.5 分。
-- この手順書の bash のコードブロックは、Git for Windows の Git Bash ではそのまま動く。§3 の `export` と `curl -i`、§8 の `bench` 関数と #3 のループはローカルの URL で動作を確認した。§4 の `read -r -p` と `(cd … && …)`、#4 の `${MATCH_URL#wss://}` は構文だけ確認した。動かないのは #6 の `tc` だけ。
+- この手順書の bash のコードブロックは、Git for Windows の Git Bash ではそのまま動く。§3 の `export` と `curl -i`、§8 の `bench` 関数と #3 のループはローカルの URL で動作を確認した。§4 の `read -r -p` と `(cd … && …)`、#4 の `${MATCH_URL#wss://}` は構文だけ確認した。#6 の仮想回線の試験は Linux x86-64 で行う。
 
 ## 4. デプロイ後に測る
 
@@ -215,7 +215,7 @@ bench() {
 | [#3](https://github.com/otomatty/edge-strike/issues/3) | 30 / 60 Hz × `interval` / `timeout`。各 600 秒 | 下の #3 | 受信間隔の中央値・p99・最大、飛んだティック数の合計（`timeout`） |
 | [#4](https://github.com/otomatty/edge-strike/issues/4) | 東京の家庭用回線とモバイル回線で、それぞれ `--hint apac-ne` あり・なしを比較。各 600 秒、Ping 10 Hz | 下の #4 | 往復遅延の中央値・p99、Ping の未応答の件数 |
 | [#5](https://github.com/otomatty/edge-strike/issues/5) | 2 / 4 / 8 / 12 / 16 人 × Input 30 / 60 Hz（配信 30 Hz） | 下の #5 | #3 の指標、ボットごとの最悪値 2 つ、終了コード、途中切断数、CSV の `error` / `closed` の `detail` に `overloaded` が出るか |
-| [#6](https://github.com/otomatty/edge-strike/issues/6) | ボット側 PC で、送信と受信の両方向に損失 3%・遅延 20 ms | 下の #6。macOS は Network Link Conditioner で同じ条件を適用し、`bench loss --stall-ms 200` を実行してから解除 | 最長の受信間隔、200 ms を超えた停止回数（どちらも `gap_at_start` と `gap_at_end` を含む）、終了まで 200 ms を超えて止まったボット数 |
+| [#6](https://github.com/otomatty/edge-strike/issues/6) | 8 人、片道 20 ms、損失 0 / 1 / 3 / 5%、各 60 秒を 3 回 | [ローカル専用ツール](packet-loss.md) | 最長の受信間隔、200 ms 超の停止回数、影響を受けた人数 |
 | [#7](https://github.com/otomatty/edge-strike/issues/7) | 8 人で `rays` 0 / 200 / 1000 / 4096 × `rewind` 0 / 6 | 下の #7 | 受信間隔の伸び、飛んだティック数の合計、ダッシュボードの CPU 時間 |
 | [#8](https://github.com/otomatty/edge-strike/issues/8) | 8 体、600 秒を 1 回 | `bench cost --players 8 --duration-secs 600 --estimate-cost` | ボットの観測値とダッシュボードのリクエスト数・duration |
 
@@ -249,33 +249,7 @@ for players in 2 4 8 12 16; do
 done
 ```
 
-```bash
-# #6。Linux のボット側 PC で対象インターフェース名を入力（未実行）
-read -r -p 'ネットワークインターフェース名: ' net_if
-# 受信方向: ifb0 に折り返して netem をかける
-sudo modprobe ifb
-sudo ip link set ifb0 up
-sudo tc qdisc add dev ifb0 root netem loss 3% delay 20ms
-sudo tc qdisc add dev "$net_if" handle ffff: clsact
-sudo tc filter add dev "$net_if" ingress u32 match u32 0 0 action mirred egress redirect dev ifb0
-# 送信方向
-sudo tc qdisc add dev "$net_if" root netem loss 3% delay 20ms
-# 両方に netem が付いたことを確かめる
-tc qdisc show dev "$net_if"
-tc qdisc show dev ifb0
-
-bench loss --stall-ms 200
-
-# ifb0 の netem が受信パケットを数え、落としていることを確かめる
-tc -s qdisc show dev ifb0
-# 解除
-sudo tc qdisc del dev "$net_if" root
-sudo tc qdisc del dev "$net_if" clsact
-sudo tc qdisc del dev ifb0 root
-sudo ip link set ifb0 down
-```
-
-`root` の qdisc は送信方向にだけ効く。`root` の netem だけだと、Snapshot が通る下りには損失がかからず、上りの入力と TCP の ACK だけが落ちる。受信方向には、受信パケットを `ifb0` に折り返し、その `root` に netem を付ける。遅延は両方向にかかるので、往復遅延は約 40 ms 増える。手順は tc-mirred(8) の例（受信を ifb に折り返して qdisc を通す）と tc-netem(8) の書式から組み立てた。検証に使った PC は Windows で、未実行。`clsact` の削除の書き方は、確認した man ページに例がなく、tc(8) の一般形からの推定。途中で失敗したら、解除の 4 行を実行して `tc qdisc show` で消えたことを確かめてからやり直す。issue #6 の 1%・5% は、2 か所の `loss 3%` を変えて繰り返す。 [H](#出典)
+#6 は [パケット損失試験](packet-loss.md) を参照。外部回線を変更せず、ローカルのボットとサーバーの間に Linux ゲストの TCP 接続を置く。4 条件の各回で、設定した損失率に加えて実際の破棄数と、開始直後・終了直前も含む停止時間を記録する。
 
 ```bash
 # #7
@@ -345,7 +319,7 @@ foreach ($rays in 0, 200, 1000, 4096) {
 bench cost --players 8 --duration-secs 600 --estimate-cost
 ```
 
-#6 の `tc` は Linux のコマンドで、Windows にはない。Windows で損失 3%・遅延 20 ms を再現する方法は未確認。Linux か macOS の PC から測るか、Windows で使える手段を別途確かめる。
+#6 の[再現ツール](packet-loss.md)は Linux x86-64 を対象にしている。Windows 側の TCP 実装や実回線での挙動は別途確認する。
 
 ### #8 の試算
 
@@ -481,8 +455,8 @@ t_ms,bot,player_id,kind,server_tick,tick_gap,interval_ms,rtt_ms,ack_delay_ms,byt
 - Windows での #6（損失 3%・遅延 20 ms）の再現方法。§4 と §8 の PowerShell 版のうち、デプロイと本番に向けた実行。
 - ローカルの `wrangler dev` では、426 の応答に `Upgrade: websocket` ヘッダーが付かなかった（[lib.rs](../server-do/src/lib.rs) では付けている）。本番で付くかは未確認。
 - Windows のボットで、入力の送信間隔がタイマーの刻みの影響を受けていないか（送信件数は名目どおりだった）。
-- #6 の `tc` と `ifb` の手順は未実行。`clsact` の削除の書き方は man ページで確認できていない。
-- WASM 上での `rewind` の負荷の差。ホストのネイティブでしか比べていない。
+- #6 について、本番への経路に実際の損失があった場合の停止時間。
+- #7 の本番計測は各条件 1 回で、WASM 上での `rewind` の負荷の差を切り分けるには [同じ条件での反復](https://github.com/otomatty/edge-strike/issues/7#issuecomment-7613851515) が必要。
 - 本番で `timer=timeout` が予定を飛ばす頻度。
 
 ## 12. 出典
