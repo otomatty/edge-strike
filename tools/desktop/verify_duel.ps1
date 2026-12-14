@@ -75,7 +75,7 @@ try {
     foreach ($seat in @(1,2)) {
         $games += Start-Process -FilePath (Resolve-Path game/edge-strike/edge-client.exe) -ArgumentList @(
             '--realtime-room','port-01','--config',"player-$seat.ron",
-            '--preset','low','--width','960','--height','540','--resolution-scale','0.5','--fps-limit','15'
+            '--preset','low','--width','960','--height','540','--fps-limit','20'
         ) -NoNewWindow -PassThru
     }
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -102,19 +102,20 @@ try {
         throw "試合を確認できません。港の初回 $match 秒、港 $ticks 回、試合終了 $end 秒"
     }
     $ending = [System.Diagnostics.Stopwatch]::StartNew()
+    $times = @()
     foreach ($game in $games) {
+        $started = $ending.Elapsed.TotalSeconds
         $game.Refresh()
         if (-not $game.CloseMainWindow()) { throw "ウィンドウを閉じられません。ID $($game.Id)" }
         Write-Output "終了を要求 $($game.Id)"
-    }
-    foreach ($game in $games) {
         if (-not $game.WaitForExit(75000)) { throw "ゲーム終了の時間切れ。ID $($game.Id)" }
         if ($game.ExitCode -ne 0) { throw "終了コード $($game.ExitCode)、ID $($game.Id)" }
+        $times += [Math]::Round($ending.Elapsed.TotalSeconds - $started,1)
         Write-Output "終了を確認 $($game.Id)、経過 $($ending.Elapsed.TotalSeconds) 秒"
     }
     $server.StandardInput.WriteLine('')
     if (-not $server.WaitForExit(15000) -or $server.ExitCode -ne 0) { throw '対戦サーバーを正常終了できません' }
-    Write-Output "2つのゲームで港の表示を $match 秒後から $ticks 回確認し、$end 秒後に共に引き分け。両クライアントと対戦サーバーは終了操作の $([int]$ending.Elapsed.TotalSeconds) 秒後までに正常終了しました。"
+    Write-Output "2つのゲームで港の表示を $match 秒後から $ticks 回確認し、$end 秒後に共に引き分け。各クライアントの終了時間は $($times -join ', ') 秒。サーバーまで正常終了しました。"
 } finally {
     foreach ($game in $games) {
         if (-not $game.HasExited) { $game.Kill($true) }

@@ -24,7 +24,7 @@ jobs:
             if ((Get-FileHash "$Folder.zip").Hash -ne $Digest) { throw 'ZIP のハッシュが一致しません' }
             Expand-Archive "$Folder.zip" $Folder
           }
-          Get-Bundle '16745110262' 'game' '4ce668c532596c1b2e1e22833f0a7dd235fbdc23151e2c814f4a5dbc929318be'
+          Get-Bundle '16745507770' 'game' '9f5df125ed1a4ce2276998b4e19853bed92d62b5718d561d0c7eedf384743877'
           Get-Bundle '16744020901' 'server' '455d01953ddf68f9bc45227f5cc93fd9cb99c5ef35b11cd69b0a3de22f7979c1'
       - name: 対戦を始めて時間切れの結果画面と終了を確認する
         run: |
