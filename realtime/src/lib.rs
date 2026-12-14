@@ -1,13 +1,11 @@
 //! デスクトップと計測ボットで共用する Realtime SFU の接続処理。
+mod protocol;
+pub use protocol::Mode;
 pub mod rtc;
 pub mod signaling;
 
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
-use edge_shared::{
-    constants::{MAX_PLAYERS, PROTOCOL_VERSION, TICK_RATES_HZ},
-    protocol::{ClientMessage, ServerMessage},
-};
 use futures_util::SinkExt;
 use rtc::{Peer, Pipe};
 use signaling::Signal;
@@ -47,17 +45,22 @@ pub struct Link {
     pipe: Option<Pipe>,
     phase: Phase,
     last_tick: Sequence,
+    mode: Mode,
 }
 
 impl Link {
     /// UDP が使えない場合は接続エラー。計測経路を黙って切り替えない。
     pub async fn connect(url: &str) -> Result<Self> {
-        timeout(SETUP_TIMEOUT, Self::negotiate(url))
+        Self::connect_for(url, Mode::Benchmark).await
+    }
+
+    pub async fn connect_for(url: &str, mode: Mode) -> Result<Self> {
+        timeout(SETUP_TIMEOUT, Self::negotiate(url, mode))
             .await
             .context("Realtime 接続がタイムアウトしました")?
     }
 
-    async fn negotiate(url: &str) -> Result<Self> {
+    async fn negotiate(url: &str, mode: Mode) -> Result<Self> {
         let (mut control, _) =
             connect_async_with_config(url, Some(signaling::config()), true).await?;
         let Signal::Offer {
@@ -89,25 +92,26 @@ impl Link {
             pipe: Some(pipe),
             phase: Phase::Hello,
             last_tick: Sequence::default(),
+            mode,
         })
     }
 
     pub async fn send(&mut self, bytes: &[u8]) -> Result<()> {
         let pipe = self.pipe.as_ref().context("接続は終了しています")?;
-        match (&self.phase, ClientMessage::decode(bytes)?) {
-            (
-                Phase::Hello,
-                ClientMessage::Hello {
-                    protocol_version: PROTOCOL_VERSION,
-                },
-            ) => {
+        match self.phase {
+            Phase::Hello => {
+                ensure!(
+                    Mode::hello(bytes)? == self.mode,
+                    "指定した形式の Hello が必要です"
+                );
                 self.control
                     .send(Message::Binary(Bytes::copy_from_slice(bytes)))
                     .await?;
                 self.phase = Phase::Welcome;
                 Ok(())
             }
-            (Phase::Playing, ClientMessage::Input(_) | ClientMessage::Ping { .. }) => {
+            Phase::Playing => {
+                self.mode.input_seq(bytes)?;
                 pipe.send(bytes).await
             }
             _ => bail!("接続状態に合わない送信です"),
@@ -122,7 +126,7 @@ impl Link {
                 let Message::Binary(bytes) = signaling::next(&mut self.control).await? else {
                     bail!("Welcome がありません")
                 };
-                ensure!(valid_welcome(&bytes), "Welcome が不正です");
+                ensure!(self.mode.valid_welcome(&bytes), "Welcome が不正です");
                 self.phase = Phase::Playing;
                 return Ok(bytes);
             }
@@ -136,14 +140,10 @@ impl Link {
                 }
                 bytes = pipe.recv() => bytes?,
             };
-            match ServerMessage::decode(&bytes)? {
-                ServerMessage::Snapshot(s) => {
-                    if !self.last_tick.advance(s.tick) {
-                        continue;
-                    }
-                }
-                ServerMessage::Pong { .. } => {}
-                ServerMessage::Welcome { .. } => bail!("重複した Welcome です"),
+            if let Some(tick) = self.mode.state_tick(&bytes)?
+                && !self.last_tick.advance(tick)
+            {
+                continue;
             }
             return Ok(bytes);
         }
@@ -158,13 +158,6 @@ impl Link {
             );
         }
     }
-}
-
-pub fn valid_welcome(bytes: &[u8]) -> bool {
-    matches!(ServerMessage::decode(bytes), Ok(ServerMessage::Welcome {
-        protocol_version: PROTOCOL_VERSION, player_id, tick_hz, max_players
-    }) if (1..=MAX_PLAYERS).contains(&usize::from(max_players))
-        && player_id.0 < u16::from(max_players) && TICK_RATES_HZ.contains(&u32::from(tick_hz)))
 }
 
 #[cfg(test)]
