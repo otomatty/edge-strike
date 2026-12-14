@@ -6,6 +6,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use webrtc::{
     data_channel::{DataChannel, DataChannelEvent, RTCDataChannelInit, RTCDataChannelState},
+    error::Error as RtcError,
     peer_connection::{
         PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCIceGatheringState,
         RTCPeerConnectionState as State, RTCSessionDescription,
@@ -62,13 +63,17 @@ fn finished(state: &State) -> bool {
 
 impl Peer {
     pub async fn new(local: bool, reserved: u16) -> Result<Self> {
+        Self::with_buffer_limit(local, reserved, 16 * MAX_BYTES).await
+    }
+
+    async fn with_buffer_limit(local: bool, reserved: u16, limit: usize) -> Result<Self> {
         ensure!(reserved < u16::MAX, "予約チャンネルの ID が不正です");
         let (gather_tx, gathered) = watch::channel(false);
         let (state_tx, state) = watch::channel(State::New);
         let bind = if local { "127.0.0.1:0" } else { "0.0.0.0:0" };
         let pc = PeerConnectionBuilder::new()
             .with_udp_addrs(vec![bind.to_owned()])
-            .with_data_channel_send_buffer_limit(16 * MAX_BYTES)
+            .with_data_channel_send_buffer_limit(limit)
             .with_handler(Arc::new(Events {
                 gathered: gather_tx,
                 state: state_tx,
@@ -186,13 +191,26 @@ impl Pipe {
         self.peer.closed = self.peer.pc.close().await.is_ok();
     }
 
-    pub async fn send(&self, bytes: &[u8]) -> Result<()> {
+    fn payload(bytes: &[u8]) -> Result<BytesMut> {
         ensure!(
             !bytes.is_empty() && bytes.len() <= MAX_BYTES,
             "DataChannel 送信長が不正です"
         );
-        self.channel.try_send(BytesMut::from(bytes)).await?;
+        Ok(BytesMut::from(bytes))
+    }
+
+    pub async fn send(&self, bytes: &[u8]) -> Result<()> {
+        self.channel.try_send(Self::payload(bytes)?).await?;
         Ok(())
+    }
+
+    /// 中継専用。古い状態や期限のある応答を、空きを待って送り直さない。
+    /// 送信元の送信件数とバイト数は通常の send で受理を確認してから集計する。
+    pub async fn forward_lossy(&self, bytes: &[u8]) -> Result<()> {
+        match self.channel.try_send(Self::payload(bytes)?).await {
+            Ok(()) | Err(RtcError::ErrSendBufferFull) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub async fn recv(&mut self) -> Result<Bytes> {
@@ -224,6 +242,38 @@ mod tests {
     use super::*;
     use std::time::Duration;
     use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn congested_relay_drops_one_frame_and_recovers_without_hiding_a_close() -> Result<()> {
+        timeout(Duration::from_secs(8), async {
+            // 実際の SCTP で最初の4バイトが未確認の間だけ送信枠を使い切る。
+            let mut relay = Peer::with_buffer_limit(true, 0, 4).await?;
+            let mut peer = Peer::new(true, 0).await?;
+            let offer = peer.offer().await?;
+            peer.accept(relay.answer(offer).await?).await?;
+            tokio::try_join!(relay.connected(), peer.connected())?;
+            let (relay, mut peer) = tokio::try_join!(relay.channel(3), peer.channel(3))?;
+
+            relay.forward_lossy(b"old1").await?;
+            let error = relay.send(b"full").await.unwrap_err();
+            assert!(matches!(
+                error.downcast_ref::<RtcError>(),
+                Some(RtcError::ErrSendBufferFull)
+            ));
+            relay.forward_lossy(b"skip").await?;
+            assert_eq!(peer.recv().await?, b"old1"[..]);
+            relay.channel.writable().await?;
+            relay.forward_lossy(b"new2").await?;
+            assert_eq!(peer.recv().await?, b"new2"[..]);
+
+            assert!(relay.forward_lossy(&[]).await.is_err());
+            assert!(relay.forward_lossy(&[0; MAX_BYTES + 1]).await.is_err());
+            relay.channel.close().await?;
+            assert!(relay.forward_lossy(b"stop").await.is_err());
+            Ok(())
+        })
+        .await?
+    }
 
     #[tokio::test]
     async fn negotiates_after_connection_and_exchanges_binary_messages() -> Result<()> {

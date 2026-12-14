@@ -149,7 +149,7 @@ async fn play(control: &mut Control, pipe: &mut Pipe, room: &mut Match, mode: Mo
             received = signaling::next(room) => {
                 let Message::Binary(bytes) = received? else { bail!("試合サーバーから不正なデータ") };
                 mode.state_tick(&bytes)?;
-                pipe.send(&bytes).await?;
+                pipe.forward_lossy(&bytes).await?;
             }
             _ = &mut idle => bail!("参加者からの入力が途絶えました"),
         }
