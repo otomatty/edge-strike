@@ -23,11 +23,31 @@
 
 | ワークフロー | きっかけ | すること |
 |---|---|---|
-| CI | PR、`main` への push | 書式、lint、テスト、WASM ビルドを確認する |
+| CI | PR、`main` への push | 書式、lint、テスト、WASM ビルドとローカルの WebRTC 結合試験を確認する |
 | 試合サーバーのデプロイ | 対象パスを変更する PR | テスト後、`wrangler deploy --dry-run` でデプロイ用ビルドを確認する |
 | 試合サーバーのデプロイ | 対象パスを変更する `main` への push、または `main` を指定した手動実行 | テスト後、本番にデプロイし、取得した URL の `/health` が `ok` を返すことを確認する。URL を取得できない場合も失敗になる |
 
 対象パスは `server-do/**`、`shared/**`、`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`.github/workflows/deploy.yml`。
+
+## デプロイせずに通信対戦を検査する
+
+通常の `cargo test --workspace` ではサーバーが必要な試験を除外する。CI は別のステップで [workerd](https://github.com/cloudflare/workerd/tree/v1.20261211.1) にビルド済みの試合コードを読み込み、[中継と一緒に起動](../tools/ci/local_match.py)する。2人の勝敗と復活、6秒遅れた参加、途中退出、描画停止、ローカルの模擬 SFU API との交渉を検証する。接続先は同じマシン内。実際の Cloudflare Realtime の品質や認証は別途確認する。
+
+Linux で再現する場合は、リポジトリのルートで次を実行する。前提は通常の [ビルド環境](../CLAUDE.md#ビルドの前提)、Python 3.11 以上と Node.js 22 以上。バージョンは2026年12月14日に確認した [worker-build](https://crates.io/crates/worker-build/0.9.0) と [workerd](https://www.npmjs.com/package/workerd/v/1.20261211.1) を使う。
+
+```sh
+cargo install --locked worker-build@0.9.0
+(cd server-do && worker-build --release)
+npm install --prefix target/edge-runtime --no-save workerd@1.20261211.1
+cargo test --locked --workspace --no-run
+python3 tools/ci/local_match.py --workerd target/edge-runtime/node_modules/.bin/workerd -- \
+  cargo test --locked --workspace --test duel --test realtime --bin edge-relay -- \
+  --include-ignored --test-threads=1
+```
+
+- 試合サーバーのポートは自動割り当て。永続化と外向き通信を無効にした[試験用の設定](../tools/ci/match.capnp)を使い、待受通知と `/health` を確認する。外部サービスのシークレットは不要。
+- 中継は `127.0.0.1:8790`。ポートが使われていたら既存の中継に接続せず終了する。標準以外のビルド先を使う場合は `--relay` に実行ファイルのパスを指定する。
+- テストが失敗した場合も起動した中継と試合サーバーを終了する。CI の `--config` は依存の最適化とデバッグ情報を省くための指定。
 
 ## 初回の設定
 
