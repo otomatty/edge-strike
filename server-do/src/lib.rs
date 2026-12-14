@@ -1,3 +1,4 @@
+mod duel;
 mod handshake;
 mod room;
 #[cfg(any(test, feature = "usage-log"))]
@@ -6,8 +7,9 @@ mod usage;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use edge_shared::{
-    constants::{MAX_PLAYERS, PROTOCOL_VERSION},
-    protocol::{ClientMessage, PlayerId, ServerMessage, patch_snapshot_ack},
+    constants::MAX_PLAYERS,
+    protocol::duel::STATE_LEN,
+    protocol::{PlayerId, ServerMessage, patch_snapshot_ack},
 };
 use worker::wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use worker::*;
@@ -109,6 +111,7 @@ fn parse_layout(value: &str) -> Option<Layout> {
     match value {
         "benchmark" => Some(Layout::Benchmark),
         "basin" => Some(Layout::Basin),
+        "duel" => Some(Layout::Duel),
         _ => None,
     }
 }
@@ -128,7 +131,8 @@ fn parse_query(query: &str) -> Option<Settings> {
             return None;
         }
     }
-    Some(settings)
+    (settings.layout != Layout::Duel || settings.tick_hz == edge_shared::duel::TICKS_PER_SECOND)
+        .then_some(settings)
 }
 
 fn write_attachment(ws: &WebSocket, id: PlayerId, settings: Settings) -> Result<()> {
@@ -137,7 +141,7 @@ fn write_attachment(ws: &WebSocket, id: PlayerId, settings: Settings) -> Result<
         ("map", settings.layout.as_str().to_owned()),
         ("tick_hz", settings.tick_hz.to_string()),
         ("timer", settings.timer.as_str().to_owned()),
-        ("protocol_version", PROTOCOL_VERSION.to_string()),
+        ("protocol_version", settings.layout.version().to_string()),
         ("rays", settings.rays.to_string()),
         ("rewind", settings.rewind.to_string()),
     ]))
@@ -147,9 +151,7 @@ fn read_attachment(ws: &WebSocket) -> Option<(PlayerId, Settings)> {
     let data = ws
         .deserialize_attachment::<BTreeMap<String, String>>()
         .ok()??;
-    if data.get("protocol_version")?.parse::<u16>().ok()? != PROTOCOL_VERSION {
-        return None;
-    }
+    let version = data.get("protocol_version")?.parse::<u16>().ok()?;
     let id = PlayerId(data.get("player_id")?.parse().ok()?);
     let settings = Settings {
         // map のない従来の接続は計測用の部屋として復元する。
@@ -159,7 +161,7 @@ fn read_attachment(ws: &WebSocket) -> Option<(PlayerId, Settings)> {
         rays: data.get("rays")?.parse().ok()?,
         rewind: data.get("rewind")?.parse().ok()?,
     };
-    settings.valid().then_some((id, settings))
+    (settings.valid() && version == settings.layout.version()).then_some((id, settings))
 }
 
 fn send_message(ws: &WebSocket, message: ServerMessage) -> Result<()> {
@@ -255,6 +257,7 @@ impl Drop for PendingHello {
 #[derive(Default)]
 struct ActiveRoom {
     room: Room,
+    duel: Option<duel::Match>,
     pending: Vec<PendingHello>,
     sockets: [Option<WebSocket>; MAX_PLAYERS],
     timer: Option<TickTimer>,
@@ -315,6 +318,25 @@ impl ActiveRoom {
     }
 
     fn broadcast(&mut self, now_ms: u64) {
+        if let Some(game) = &mut self.duel {
+            self.room.tick = self.room.tick.wrapping_add(1);
+            let Some(frame) = game.advance(self.room.tick, now_ms) else {
+                for ws in self.sockets.iter().flatten() {
+                    if ws.as_ref().ready_state() == web_sys::WebSocket::OPEN {
+                        let _ = ws.close(Some(1000), Some("Match finished"));
+                    }
+                }
+                return;
+            };
+            let mut bytes = Vec::with_capacity(STATE_LEN);
+            frame.encode(&mut bytes);
+            for ws in self.sockets.iter().flatten() {
+                if ws.send_with_bytes(&bytes).is_ok() {
+                    self.room.snapshots_sent += 1;
+                }
+            }
+            return;
+        }
         let frame = self.room.step(now_ms);
         let mut sent = 0;
         for (socket, ack) in self.sockets.iter().zip(frame.acks) {
@@ -351,9 +373,13 @@ impl ActiveRoom {
                     .finish(Date::now().as_millis(), self.room.inputs_received);
                 console_log!("{}", summary);
             }
+            if let Some(duel) = &mut self.duel {
+                duel.leave(id, Date::now().as_millis());
+            }
             self.room.leave(id);
             if self.room.player_count() == 0 {
                 self.timer = None;
+                self.duel = None;
             }
         }
     }
@@ -376,6 +402,8 @@ impl MatchRoom {
                 continue;
             }
             if let Some((id, settings)) = read_attachment(&ws)
+                // 対戦の途中状態は永続化しない。再起動後に同じ接続で試合を初期化しない。
+                && settings.layout != Layout::Duel
                 && active.room.restore_player(id, settings)
             {
                 active.sockets[usize::from(id.0)] = Some(ws);
@@ -435,6 +463,11 @@ impl MatchRoom {
         } else {
             active.room.settings
         };
+        if settings.layout.version() != requested.layout.version()
+            || active.duel.as_ref().is_some_and(|duel| !duel.waiting())
+        {
+            return server.close(Some(4003), Some("Room unavailable"));
+        }
         let Some(id) = active.room.join(settings) else {
             return server.close(Some(4003), Some("Room is full"));
         };
@@ -442,7 +475,7 @@ impl MatchRoom {
             send_message(
                 &server,
                 ServerMessage::Welcome {
-                    protocol_version: PROTOCOL_VERSION,
+                    protocol_version: settings.layout.version(),
                     player_id: id,
                     tick_hz: settings.tick_hz as u8,
                     max_players: settings.layout.capacity() as u8,
@@ -453,6 +486,13 @@ impl MatchRoom {
             active.room.leave(id);
             let _ = server.close(Some(1011), Some("Connection setup failed"));
             return Err(error);
+        }
+        if settings.layout == Layout::Duel {
+            let now = Date::now().as_millis();
+            active
+                .duel
+                .get_or_insert_with(|| duel::Match::new(now))
+                .join(id, now);
         }
         active.sockets[usize::from(id.0)] = Some(server);
         #[cfg(feature = "usage-log")]
@@ -533,30 +573,44 @@ impl DurableObject for MatchRoom {
             if let Some(id) = active.player_id(&ws) {
                 #[cfg(feature = "usage-log")]
                 active.usage.receive();
-                Phase::Joined(id)
+                Phase::Joined(id, active.room.settings.layout)
             } else {
                 active.take_pending(&ws).unwrap_or(Phase::Unknown)
             }
         };
-        let message = match message {
-            WebSocketIncomingMessage::Binary(bytes) => ClientMessage::decode(&bytes).ok(),
-            WebSocketIncomingMessage::String(_) => None,
-        };
         let now = Date::now().as_millis();
-        match phase.receive(message, now) {
+        let action = match message {
+            WebSocketIncomingMessage::Binary(bytes) => phase.binary(&bytes, now),
+            WebSocketIncomingMessage::String(_) => phase.receive(None, now),
+        };
+        match action {
+            Action::Duel(id, command) => {
+                let mut active = self.active.borrow_mut();
+                if let Some(game) = &mut active.duel
+                    && game.receive(id, command, now)
+                {
+                    active.room.inputs_received += 1;
+                }
+            }
             Action::Join(settings) => self.admit(ws, settings)?,
             Action::Input(id, frame) => self.active.borrow_mut().room.receive_input(id, frame),
             Action::Ping {
+                id,
                 seq,
                 client_time_us,
-            } => send_message(
-                &ws,
-                ServerMessage::Pong {
-                    seq,
-                    client_time_us,
-                    server_time_ms: now,
-                },
-            )?,
+            } => {
+                if let Some(game) = &mut self.active.borrow_mut().duel {
+                    game.ping(id, now);
+                }
+                send_message(
+                    &ws,
+                    ServerMessage::Pong {
+                        seq,
+                        client_time_us,
+                        server_time_ms: now,
+                    },
+                )?;
+            }
             Action::Close(code, reason) => self.disconnect(&ws, Some(code), Some(reason)),
         }
         Ok(())
@@ -601,6 +655,10 @@ mod tests {
     fn parses_default_and_custom_settings() {
         assert_eq!(parse_query("hint=apac"), Some(Settings::default()));
         assert_eq!(parse_query("map=basin").unwrap().layout, Layout::Basin);
+        assert_eq!(
+            parse_query("map=duel&tick_hz=60").unwrap().layout,
+            Layout::Duel
+        );
         assert_eq!(parse_query("map=benchmark"), Some(Settings::default()));
         assert_eq!(
             parse_query("tick_hz=60&timer=time%6Fut&rays=4096&rewind=64"),
@@ -622,6 +680,9 @@ mod tests {
             "tick_hz=30.0",
             "timer=Interval",
             "map=unknown",
+            "map=duel",
+            "tick_hz=30&map=duel",
+            "tick_hz=60&map=duel&rewind=1",
             "map=basin&rays=1",
             "rewind=1&map=basin",
             "rays=4097",

@@ -1,5 +1,7 @@
 //! クライアントと試合サーバーが交換するメッセージの型。
 
+pub mod duel;
+
 use std::fmt;
 
 use glam::Vec3;
@@ -102,11 +104,13 @@ pub enum DecodeError {
     TooManyPlayers(u8),
     NonFiniteFloat,
     UndefinedButtons(u8),
+    InvalidDuel,
 }
 
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidDuel => f.write_str("対戦データが不正です"),
             Self::Empty => f.write_str("メッセージが空です"),
             Self::UnknownTag(tag) => write!(f, "未知のメッセージタグ {tag:#04x}"),
             Self::NotSnapshot(tag) => write!(f, "Snapshot 以外のメッセージタグ {tag:#04x}"),

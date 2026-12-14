@@ -1,11 +1,8 @@
 //! 検証用 WebSocket の接続確認。試合の参加枠は正しい Hello の後でだけ確保する。
 
-use edge_shared::{
-    constants::PROTOCOL_VERSION,
-    protocol::{ClientMessage, InputFrame, PlayerId},
-};
+use edge_shared::protocol::{ClientMessage, InputFrame, PlayerId, duel::Command};
 
-use super::room::Settings;
+use super::room::{Layout, Settings};
 
 pub(super) const TIMEOUT_MS: u32 = 10_000;
 pub(super) const TIMEOUT: (u16, &str) = (4002, "Hello timeout");
@@ -17,7 +14,7 @@ pub(super) enum State {
         settings: Settings,
         deadline_ms: u64,
     },
-    Joined(PlayerId),
+    Joined(PlayerId, Layout),
     Unknown,
 }
 
@@ -25,11 +22,25 @@ pub(super) enum State {
 pub(super) enum Action {
     Join(Settings),
     Input(PlayerId, InputFrame),
-    Ping { seq: u32, client_time_us: u64 },
+    Duel(PlayerId, Command),
+    Ping {
+        id: PlayerId,
+        seq: u32,
+        client_time_us: u64,
+    },
     Close(u16, &'static str),
 }
 
 impl State {
+    pub(super) fn binary(self, bytes: &[u8], now_ms: u64) -> Action {
+        if let Self::Joined(id, Layout::Duel) = self
+            && let Ok(command) = Command::decode(bytes)
+        {
+            return Action::Duel(id, command);
+        }
+        self.receive(ClientMessage::decode(bytes).ok(), now_ms)
+    }
+
     pub(super) fn receive(self, message: Option<ClientMessage>, now_ms: u64) -> Action {
         use Action::Close;
         match (self, message) {
@@ -39,8 +50,8 @@ impl State {
                 Close(TIMEOUT.0, TIMEOUT.1)
             }
             (_, None) => Close(4001, "Invalid binary message"),
-            (_, Some(ClientMessage::Hello { protocol_version }))
-                if protocol_version != PROTOCOL_VERSION =>
+            (Self::Waiting { settings, .. }, Some(ClientMessage::Hello { protocol_version }))
+                if protocol_version != settings.layout.version() =>
             {
                 Close(4000, "Unsupported protocol version")
             }
@@ -48,15 +59,19 @@ impl State {
                 Action::Join(settings)
             }
             (Self::Waiting { .. }, _) => Close(4002, "Hello required"),
-            (Self::Joined(_), Some(ClientMessage::Hello { .. })) => Close(4002, "Duplicate Hello"),
-            (Self::Joined(id), Some(ClientMessage::Input(frame))) => Action::Input(id, frame),
+            (Self::Joined(..), Some(ClientMessage::Hello { .. })) => Close(4002, "Duplicate Hello"),
+            (Self::Joined(_, Layout::Duel), Some(ClientMessage::Input(_))) => {
+                Close(4001, "Duel input required")
+            }
+            (Self::Joined(id, _), Some(ClientMessage::Input(frame))) => Action::Input(id, frame),
             (
-                Self::Joined(_),
+                Self::Joined(id, _),
                 Some(ClientMessage::Ping {
                     seq,
                     client_time_us,
                 }),
             ) => Action::Ping {
+                id,
                 seq,
                 client_time_us,
             },
@@ -67,7 +82,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use edge_shared::movement::MoveInput;
+    use edge_shared::{constants::PROTOCOL_VERSION, movement::MoveInput};
 
     const HELLO: ClientMessage = ClientMessage::Hello {
         protocol_version: PROTOCOL_VERSION,
@@ -135,8 +150,50 @@ mod tests {
     }
 
     #[test]
+    fn duel_and_benchmark_use_different_versions_and_inputs() {
+        let settings = Settings {
+            layout: Layout::Duel,
+            tick_hz: 60,
+            ..Default::default()
+        };
+        let pending = State::Waiting {
+            settings,
+            deadline_ms: 100,
+        };
+        let hello = ClientMessage::Hello {
+            protocol_version: edge_shared::protocol::duel::VERSION,
+        };
+        assert_eq!(pending.receive(Some(hello), 1), Action::Join(settings));
+        assert!(matches!(
+            pending.receive(Some(HELLO), 1),
+            Action::Close(4000, _)
+        ));
+        assert!(matches!(
+            waiting().receive(Some(hello), 1),
+            Action::Close(4000, _)
+        ));
+        let mut command = Command::default();
+        command.sample(Default::default());
+        let bytes = command.encode();
+        let id = PlayerId(0);
+        let joined = State::Joined(id, Layout::Duel);
+        assert_eq!(joined.binary(&bytes, 2), Action::Duel(id, command));
+        assert!(matches!(
+            joined.receive(Some(ClientMessage::Input(input())), 2),
+            Action::Close(4001, _)
+        ));
+        for state in [
+            pending,
+            State::Joined(id, Layout::Benchmark),
+            State::Unknown,
+        ] {
+            assert!(matches!(state.binary(&bytes, 2), Action::Close(..)));
+        }
+    }
+
+    #[test]
     fn confirmed_connections_cannot_repeat_the_handshake() {
-        let joined = State::Joined(PlayerId(4));
+        let joined = State::Joined(PlayerId(4), Layout::Benchmark);
         assert!(matches!(
             joined.receive(Some(HELLO), 1),
             Action::Close(4002, _)
@@ -148,6 +205,7 @@ mod tests {
         assert_eq!(
             joined.receive(Some(PING), 20_000),
             Action::Ping {
+                id: PlayerId(4),
                 seq: 1,
                 client_time_us: 50
             }

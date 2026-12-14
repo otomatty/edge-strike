@@ -1,4 +1,4 @@
-//! オフライン用の 1 対 1。入力だけを受け取り、両者を動かしてから同時に判定する。
+//! ローカルと試合サーバーで共用する 1 対 1。入力だけを受け取り、両者を動かしてから同時に判定する。
 pub mod basin;
 
 use crate::{
@@ -190,6 +190,24 @@ impl Duel {
 
     pub fn fighters(&self) -> &[Fighter; 2] {
         &self.fighters
+    }
+
+    pub(crate) fn remaining_ticks(&self) -> u32 {
+        self.remaining
+    }
+
+    /// 配信された対戦を表示用に復元する。手元のプレイヤーが左の枠になるように並べる。
+    pub(crate) fn from_basin(fighters: [Fighter; 2], remaining: u32, second: bool) -> Self {
+        let mut duel = Self {
+            spawns: basin::SPAWNS,
+            fighters,
+            remaining,
+        };
+        if second {
+            duel.fighters.swap(0, 1);
+            duel.spawns.swap(0, 1);
+        }
+        duel
     }
 
     pub fn seconds(&self) -> u32 {

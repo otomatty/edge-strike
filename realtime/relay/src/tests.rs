@@ -1,8 +1,9 @@
 use super::*;
 use edge_realtime::Link;
 use edge_shared::{
+    constants::PROTOCOL_VERSION,
     movement::MoveInput,
-    protocol::{InputFrame, PlayerId, Snapshot},
+    protocol::{ClientMessage, InputFrame, PlayerId, ServerMessage, Snapshot},
 };
 
 #[test]
@@ -106,7 +107,7 @@ pub(super) async fn exercise(wait_for_players: Duration, api: Option<&Api>) -> R
         );
         client.send(&hello).await?;
         assert!(client.send(&hello).await.is_err());
-        assert!(valid_welcome(&client.recv().await?));
+        assert!(Mode::Benchmark.valid_welcome(&client.recv().await?));
         tokio::time::sleep(wait_for_players).await;
         for tick in [4, 5] {
             assert!(

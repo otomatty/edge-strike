@@ -10,11 +10,8 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
-use edge_realtime::{SETUP_TIMEOUT, Sequence, rtc::Pipe, signaling, valid_welcome};
-use edge_shared::{
-    constants::{MAX_PLAYERS, PROTOCOL_VERSION},
-    protocol::{ClientMessage, ServerMessage},
-};
+use edge_realtime::{Mode, SETUP_TIMEOUT, Sequence, rtc::Pipe, signaling};
+use edge_shared::constants::MAX_PLAYERS;
 use futures_util::{SinkExt, StreamExt};
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -109,31 +106,25 @@ async fn accept(stream: TcpStream) -> Result<(Control, String)> {
     Ok((socket, path))
 }
 
-async fn join(control: &mut Control, url: &str) -> Result<Match> {
+async fn join(control: &mut Control, url: &str) -> Result<(Match, Mode)> {
     let Message::Binary(hello) = signaling::next(control).await? else {
         bail!("最初のメッセージは Hello が必要です")
     };
-    ensure!(
-        matches!(
-            ClientMessage::decode(&hello)?,
-            ClientMessage::Hello {
-                protocol_version: PROTOCOL_VERSION
-            }
-        ),
-        "Hello が不正です"
-    );
-    // 準備が終わった参加者だけが DO の枠を取る。再試行時に別の接続を使い回さない。
+    let mode = Mode::hello(&hello)?;
     let (mut room, _) = connect_async_with_config(url, Some(signaling::config()), true).await?;
     room.send(Message::Binary(hello)).await?;
     let Message::Binary(welcome) = signaling::next(&mut room).await? else {
         bail!("試合サーバーから Welcome が届きません")
     };
-    ensure!(valid_welcome(&welcome), "試合サーバーの Welcome が不正です");
+    ensure!(
+        mode.valid_welcome(&welcome),
+        "試合サーバーの Welcome が不正です"
+    );
     control.send(Message::Binary(welcome)).await?;
-    Ok(room)
+    Ok((room, mode))
 }
 
-async fn play(control: &mut Control, pipe: &mut Pipe, room: &mut Match) -> Result<()> {
+async fn play(control: &mut Control, pipe: &mut Pipe, room: &mut Match, mode: Mode) -> Result<()> {
     let mut inputs = Sequence::default();
     // 計測ボットは全員の参加を待ってから最初の入力を送る。
     // 他の参加者の交渉・入室中に先着者を切断しない。送信開始後は通常の期限に戻す。
@@ -149,17 +140,15 @@ async fn play(control: &mut Control, pipe: &mut Pipe, room: &mut Match) -> Resul
             },
             received = pipe.recv() => {
                 let bytes = received?;
-                match ClientMessage::decode(&bytes)? {
-                    ClientMessage::Input(frame) => if !inputs.advance(frame.seq) { continue },
-                    ClientMessage::Ping { .. } => {}
-                    ClientMessage::Hello { .. } => bail!("DataChannel 上の Hello は無効です"),
+                if let Some(seq) = mode.input_seq(&bytes)? && !inputs.advance(seq) {
+                    continue;
                 }
                 idle.as_mut().reset(tokio::time::Instant::now() + IO_TIMEOUT);
                 timeout(IO_TIMEOUT, room.send(Message::Binary(bytes))).await??;
             }
             received = signaling::next(room) => {
                 let Message::Binary(bytes) = received? else { bail!("試合サーバーから不正なデータ") };
-                ensure!(matches!(ServerMessage::decode(&bytes)?, ServerMessage::Snapshot(_) | ServerMessage::Pong { .. }), "配信メッセージが不正です");
+                mode.state_tick(&bytes)?;
                 pipe.forward_lossy(&bytes).await?;
             }
             _ = &mut idle => bail!("参加者からの入力が途絶えました"),
@@ -177,9 +166,10 @@ async fn run(
     let mut pipe = timeout(SETUP_TIMEOUT, sessions.negotiate(api, &mut control))
         .await
         .context("SFU 接続待ちが期限切れです")??;
-    let mut room = timeout(IO_TIMEOUT, join(&mut control, &format!("{base}{path}"))).await??;
+    let (mut room, mode) =
+        timeout(IO_TIMEOUT, join(&mut control, &format!("{base}{path}"))).await??;
     let result = tokio::select! {
-        result = play(&mut control, &mut pipe, &mut room) => result,
+        result = play(&mut control, &mut pipe, &mut room, mode) => result,
         result = sessions.forward_local() => result,
     };
     let _ = timeout(Duration::from_secs(1), async {

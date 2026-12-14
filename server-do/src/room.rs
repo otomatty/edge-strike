@@ -47,6 +47,7 @@ pub(super) enum Layout {
     #[default]
     Benchmark,
     Basin,
+    Duel,
 }
 
 impl Layout {
@@ -54,13 +55,21 @@ impl Layout {
         match self {
             Self::Benchmark => "benchmark",
             Self::Basin => "basin",
+            Self::Duel => "duel",
+        }
+    }
+
+    pub(super) fn version(self) -> u16 {
+        match self {
+            Self::Duel => edge_shared::protocol::duel::VERSION,
+            _ => edge_shared::constants::PROTOCOL_VERSION,
         }
     }
 
     pub(super) fn capacity(self) -> usize {
         match self {
             Self::Benchmark => MAX_PLAYERS,
-            Self::Basin => basin::SPAWNS.len(),
+            Self::Basin | Self::Duel => basin::SPAWNS.len(),
         }
     }
 }
@@ -148,7 +157,7 @@ impl Player {
                 let (sin, cos) = angle.sin_cos();
                 (angle, [8.0 * sin, 0.0, 8.0 * cos], None)
             }
-            Layout::Basin => {
+            Layout::Basin | Layout::Duel => {
                 let spawn = basin::SPAWNS[usize::from(id.0)];
                 let body = movement::PlayerState {
                     position: spawn.position,
@@ -290,7 +299,11 @@ impl Room {
     pub(super) fn restore_player(&mut self, id: PlayerId, settings: Settings) -> bool {
         let empty = self.player_count() == 0;
         let active = if empty { settings } else { self.settings };
-        if !active.valid() || usize::from(id.0) >= active.layout.capacity() {
+        if !active.valid()
+            || (active.layout == Layout::Duel
+                && active.tick_hz != edge_shared::duel::TICKS_PER_SECOND)
+            || usize::from(id.0) >= active.layout.capacity()
+        {
             return false;
         }
         let Some(slot @ None) = self.players.get_mut(usize::from(id.0)) else {
