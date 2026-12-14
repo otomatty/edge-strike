@@ -1,10 +1,23 @@
-# 試合の通信経路を選ぶための計測レビュー
+# 試合の通信経路の選択と計測レビュー
 
-[構成の判断 #9](https://github.com/otomatty/edge-strike/issues/9) と [第二レビュー #13](https://github.com/otomatty/edge-strike/issues/13) のための資料。DO は Cloudflare Durable Objects を指す。2026-12-13 に以下の記録と公式資料を確認した。構成の採否は未決定。
+[構成の判断 #9](https://github.com/otomatty/edge-strike/issues/9) と [第二レビュー #13](https://github.com/otomatty/edge-strike/issues/13) の記録。DO は Cloudflare Durable Objects を指す。
 
-## 判断の要点
+## 2026年12月14日の決定
 
-次の比較試験では現行の案 A（DO と WebSocket）を基準にする。本番の検証キットでは 8 人の接続に成功したが、**30 Hz 配信時の受信間隔の p99 が暫定目標の 50 ms を超えた**。接続人数だけでは対戦の快適さや処理の余裕は判断できない。
+**案 B で開発を進める。** 試合サーバーの DO が勝敗を確定する。接続の交渉は WebSocket、参加者の入力・状態更新・Ping は Cloudflare Realtime SFU の WebRTC DataChannel を使う。[中継と DO の間](https://github.com/otomatty/edge-strike/pull/50) には WebSocket が残る。案 A の直結経路を比較用に維持する。
+
+| 確認項目 | 案 B のローカル試験 | 判断 |
+|---|---|---|
+| 2人の試合 | [試合サーバー](https://github.com/otomatty/edge-strike/pull/53) と [クライアント](https://github.com/otomatty/edge-strike/pull/54) で復活と勝敗を照合。片道20 ms、損失0・1・3・5%の再試験で12試合とも一致 | ローカルの対戦は成立 |
+| 8人・配信30 Hz | [人数別試験](https://github.com/otomatty/edge-strike/pull/57) の入力60 Hz では受信間隔 p99 が45.01〜48.76 ms。[各経路の比較](https://github.com/otomatty/edge-strike/pull/51) では案 B でも60.36 ms の回がある | 安定して50 ms 以下とはいえない |
+| 8人・損失3% | [損失試験](https://github.com/otomatty/edge-strike/pull/52) で片道20 ms を加えた最初の3試合の最長は540.03 ms。200 ms 超の停止は参加者ごとに合算して10回 | 暫定目標を満たしていない |
+| 月間費用 | [8人・10分の試算](https://github.com/otomatty/edge-strike/pull/56) で SFU 送出量はゲームデータから約38.39 MB。Workers Paid を試合だけで使う場合、月1万試合の基本料・DO・SFU の合計は SFU と TURN の共有枠の残量により $39.55〜$58.75 | 中継の運用と通信の付加分は別途見積もる |
+
+ローカルでは SFU の代役を同じホストで動かした。実際の Realtime と DO を結んだ場合の東京からの RTT、過負荷の境界、実際の請求額は未確認。公開には中継の配置、TLS、認証と入室許可も必要になる。今回の選択で本番の接続先や公開設定は変更していない。
+
+## 2026年12月13日に確認した案 A の結果
+
+比較の基準は案 A（DO と WebSocket）。本番の検証キットでは 8 人の接続に成功したが、**30 Hz 配信時の受信間隔の p99 が暫定目標の 50 ms を超えた**。接続人数だけでは対戦の快適さや処理の余裕は判断できない。
 
 | #9 の暫定条件 | 観測したこと | 判断 |
 |---|---|---|
@@ -28,7 +41,7 @@
 
 1. 同じ端末・同じビルドで、8 人・30 Hz・入力 60 Hz の条件を固定する。有線と Wi-Fi で複数回測り、モバイル回線の RTT も別に記録する。各回は新しい部屋を使う。
 2. ボットごとに受信間隔の p99、最大、200 ms 超の回数、Snapshot 受信率、Ping の未応答、途中切断を残す。一部の端末に集中する遅れも確認する。CPU は複数回の分布で比較する。
-3. 未達が再現し、サーバーが余裕を持って送出できているなら、案 B（DO と Cloudflare Realtime の DataChannel）で同条件の比較を行う。サーバー側の処理・配置・費用に原因が確認できたら、案 C（ロビーに DO を使い、試合を別サーバーに移す）と比較する。いずれも未測定で、優劣は確定していない。
+3. [終了時の入力の修正](https://github.com/otomatty/edge-strike/pull/58) も含むボットで、実際の SFU と中継を使った案 B を案 A と同じ条件で測る。入口や試合の拠点、片道の追加遅延、参加者側での回線損失の条件を記録する。受信側で停止が発生した場合は、前後のティックと配信時刻の差を照合する。
 
 ## 参照した仕様
 
