@@ -135,7 +135,9 @@ async fn join(control: &mut Control, url: &str) -> Result<Match> {
 
 async fn play(control: &mut Control, pipe: &mut Pipe, room: &mut Match) -> Result<()> {
     let mut inputs = Sequence::default();
-    let idle = tokio::time::sleep(IO_TIMEOUT);
+    // 計測ボットは全員の参加を待ってから最初の入力を送る。
+    // 他の参加者の交渉・入室中に先着者を切断しない。送信開始後は通常の期限に戻す。
+    let idle = tokio::time::sleep(SETUP_TIMEOUT + 2 * IO_TIMEOUT);
     tokio::pin!(idle);
     loop {
         tokio::select! {
