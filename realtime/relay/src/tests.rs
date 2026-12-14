@@ -126,10 +126,6 @@ pub(super) async fn exercise(
                 matches!(ServerMessage::decode(&client.recv().await?)?, ServerMessage::Snapshot(s) if s.tick == tick)
             );
         }
-        if repeat_state {
-            // 試合側は各状態を1回だけ送った。追加分は届いたが、ゲームには渡っていない。
-            assert!(client.discarded_state_bytes() >= snapshot(1).len() as u64);
-        }
         client.send(&input(2)).await?;
         client.send(&input(2)).await?;
         client.send(&input(1)).await?;
@@ -138,6 +134,11 @@ pub(super) async fn exercise(
             ServerMessage::decode(&client.recv().await?)?,
             ServerMessage::Pong { seq: 1, .. }
         ));
+        if !repeat_state {
+            // この経路では試合側から重複と旧状態を明示的に送る。
+            // 中継が混雑時に破棄できる追加分には、実時間での到着を要求しない。
+            assert!(client.discarded_state_bytes() >= snapshot(4).len() as u64);
+        }
         client.close().await;
         // Link を保持しても WebRTC の転送が再開しない。二重に終了しても安全。
         assert!(client.send(&ping).await.is_err());
@@ -202,7 +203,7 @@ async fn early_player_can_wait_for_others_before_first_input() -> Result<()> {
 }
 
 #[tokio::test]
-async fn spare_states_cross_both_legs_without_entering_the_game_twice() -> Result<()> {
+async fn enabling_repeats_keeps_one_update_per_tick() -> Result<()> {
     timeout(
         Duration::from_secs(12),
         exercise(Duration::ZERO, None, true),

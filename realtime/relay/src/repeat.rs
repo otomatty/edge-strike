@@ -34,6 +34,33 @@ impl Repeat {
 mod tests {
     use super::*;
 
+    use futures_util::FutureExt;
+    use tokio::time::advance;
+
+    #[tokio::test(start_paused = true)]
+    async fn copy_is_due_once_after_the_delay() {
+        let mut repeat = Repeat::default();
+        let at = Instant::now();
+        repeat.replace(at, Bytes::from_static(b"copy"), true);
+        advance(DELAY - Duration::from_millis(1)).await;
+        assert!(repeat.wait().now_or_never().is_none());
+        repeat.wait().await;
+        let now = Instant::now();
+        assert!((DELAY..MAX_AGE).contains(&(now - at)));
+        assert_eq!(repeat.take(now).unwrap(), &b"copy"[..]);
+        assert!(repeat.wait().now_or_never().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn late_wakeup_discards_the_copy() {
+        let mut repeat = Repeat::default();
+        repeat.replace(Instant::now(), Bytes::from_static(b"late"), true);
+        advance(MAX_AGE).await;
+        repeat.wait().await;
+        assert!(repeat.take(Instant::now()).is_none());
+        assert!(repeat.wait().now_or_never().is_none());
+    }
+
     #[test]
     fn only_the_latest_accepted_state_is_sent_once() {
         let start = Instant::now();
@@ -49,7 +76,5 @@ mod tests {
         repeat.replace(start, Bytes::from_static(b"old"), true);
         repeat.replace(start, Bytes::from_static(b"full"), false);
         assert!(repeat.take(start + DELAY).is_none());
-        repeat.replace(start, Bytes::from_static(b"late"), true);
-        assert!(repeat.take(start + MAX_AGE).is_none());
     }
 }
