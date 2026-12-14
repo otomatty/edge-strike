@@ -8,13 +8,30 @@ const HIT_MARKER_SECONDS: f32 = 0.1;
 const RETICLE_COLOR: Color = Color::WHITE;
 const HIT_COLOR: Color = Color::srgb(1.0, 0.28, 0.20);
 
+#[derive(Component)]
+struct PracticeHud;
+
+fn display_practice(
+    round: Option<Res<crate::round::Round>>,
+    mut roots: Query<&mut Visibility, With<PracticeHud>>,
+) {
+    let visible = round.is_none_or(|round| round.duel().is_none());
+    for mut root in &mut roots {
+        root.set_if_neq(if visible {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
 pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_hud).add_systems(
             PostUpdate,
-            (present_weapon, present_reticle)
+            (display_practice, present_weapon, present_reticle)
                 .in_set(ClientSet::Present)
                 .before(UiSystems::Prepare),
         );
@@ -43,6 +60,7 @@ fn spawn_hud(mut commands: Commands, weapon: Res<Weapon>) {
 
     commands
         .spawn((
+            PracticeHud,
             Node {
                 position_type: PositionType::Absolute,
                 left: px(0),
@@ -106,6 +124,7 @@ fn spawn_hud(mut commands: Commands, weapon: Res<Weapon>) {
     ));
     commands
         .spawn((
+            PracticeHud,
             Node {
                 position_type: PositionType::Absolute,
                 right: px(20),

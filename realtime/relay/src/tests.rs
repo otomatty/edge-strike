@@ -75,14 +75,16 @@ fn snapshot(tick: u32) -> Message {
     }))
 }
 
-async fn exercise(wait_for_players: Duration) -> Result<()> {
+pub(super) async fn exercise(wait_for_players: Duration, api: Option<&Api>) -> Result<()> {
     let upstream = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("ws://{}", upstream.local_addr()?);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("ws://{}/room/test/ws?tick_hz=60", listener.local_addr()?);
     let relay = async {
         let mut sessions = Sessions::default();
-        run(listener.accept().await?.0, None, &base, &mut sessions).await
+        let result = run(listener.accept().await?.0, api, &base, &mut sessions).await;
+        sessions.close().await;
+        result
     };
     let hello = encode(ClientMessage::Hello {
         protocol_version: PROTOCOL_VERSION,
@@ -162,11 +164,11 @@ async fn exercise(wait_for_players: Duration) -> Result<()> {
 
 #[tokio::test]
 async fn two_webrtc_legs_share_one_match_socket_and_filter_stale_frames() -> Result<()> {
-    timeout(Duration::from_secs(12), exercise(Duration::ZERO)).await?
+    timeout(Duration::from_secs(12), exercise(Duration::ZERO, None)).await?
 }
 
 #[tokio::test]
 async fn early_player_can_wait_for_others_before_first_input() -> Result<()> {
     let wait = IO_TIMEOUT + Duration::from_millis(250);
-    timeout(Duration::from_secs(12) + wait, exercise(wait)).await?
+    timeout(Duration::from_secs(12) + wait, exercise(wait, None)).await?
 }

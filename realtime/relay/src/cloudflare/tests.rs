@@ -1,4 +1,6 @@
 use super::*;
+use edge_realtime::rtc::Peer;
+use edge_shared::protocol::{ClientMessage, ServerMessage};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
@@ -6,12 +8,7 @@ use tokio::{
 };
 
 // 実際の HTTP リクエストをループバックで確認する。資格情報は使い捨てのテスト値。
-async fn exchange(
-    server: &TcpListener,
-    operation: &str,
-    expected: Option<Value>,
-    response: Value,
-) -> Result<()> {
+async fn request(server: &TcpListener, operation: &str, response: Value) -> Result<Option<Value>> {
     let mut socket = BufReader::new(server.accept().await?.0);
     let mut line = String::new();
     socket.read_line(&mut line).await?;
@@ -35,37 +32,47 @@ async fn exchange(
     assert!(auth);
     let mut body = vec![0; length];
     socket.read_exact(&mut body).await?;
-    if let Some(value) = expected {
-        assert_eq!(serde_json::from_slice::<Value>(&body)?, value);
-    } else {
-        assert!(body.is_empty());
-    }
+    let received = (!body.is_empty())
+        .then(|| serde_json::from_slice(&body))
+        .transpose()?;
     let body = response.to_string();
     let reply = format!(
         "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     socket.get_mut().write_all(reply.as_bytes()).await?;
+    Ok(received)
+}
+
+async fn exchange(
+    server: &TcpListener,
+    operation: &str,
+    expected: Option<Value>,
+    response: Value,
+) -> Result<()> {
+    assert_eq!(request(server, operation, response).await?, expected);
     Ok(())
 }
 
-async fn setup(server: &TcpListener, id: &str) -> Result<()> {
+async fn setup(server: &TcpListener, id: &str, offer: &str) -> Result<String> {
     exchange(server, "POST /new", None, json!({"sessionId":id})).await?;
     exchange(server, &format!("POST /{id}/datachannels/establish"),
         Some(json!({"dataChannel":{"location":"remote","dataChannelName":"server-events"}})),
-        json!({"dataChannel":{"id":0,"dataChannelName":"server-events"},"sessionDescription":{"type":"offer","sdp":"offer"}})).await?;
-    exchange(
-        server,
-        &format!("PUT /{id}/renegotiate"),
-        Some(json!({"sessionDescription":{"type":"answer","sdp":"answer"}})),
-        json!({}),
-    )
-    .await
+        json!({"dataChannel":{"id":0,"dataChannelName":"server-events"},"sessionDescription":{"type":"offer","sdp":offer}})).await?;
+    let answer = request(server, &format!("PUT /{id}/renegotiate"), json!({}))
+        .await?
+        .context("SDP 応答の本文がありません")?;
+    let sdp = answer["sessionDescription"]["sdp"]
+        .as_str()
+        .context("SDP がありません")?;
+    assert_eq!(
+        answer,
+        json!({"sessionDescription":{"type":"answer","sdp":sdp}})
+    );
+    Ok(sdp.to_owned())
 }
 
-async fn script(server: &TcpListener, reject: bool) -> Result<()> {
-    setup(server, "player1").await?;
-    setup(server, "sink1").await?;
+async fn allocate(server: &TcpListener, reject: bool) -> Result<()> {
     exchange(server, "POST /player1/datachannels/new",
         Some(json!({"dataChannels":[{"location":"local","dataChannelName":CHANNEL,"ordered":false,"maxRetransmits":0}]})),
         json!({"dataChannels":[{"id":3,"location":"local","dataChannelName":CHANNEL}]})).await?;
@@ -76,7 +83,10 @@ async fn script(server: &TcpListener, reject: bool) -> Result<()> {
     };
     exchange(server, "POST /sink1/datachannels/new",
         Some(json!({"dataChannels":[{"location":"remote","dataChannelName":CHANNEL,"sessionId":"player1","canReply":true,"ordered":false,"maxRetransmits":0}]})),
-        response).await?;
+        response).await
+}
+
+async fn release(server: &TcpListener, reject: bool) -> Result<()> {
     if !reject {
         exchange(
             server,
@@ -95,10 +105,22 @@ async fn script(server: &TcpListener, reject: bool) -> Result<()> {
     .await
 }
 
-async fn run(reject: bool) -> Result<()> {
+async fn mock_api() -> Result<(TcpListener, Api)> {
     let server = TcpListener::bind("127.0.0.1:0").await?;
     let mut api = Api::new("test-app", "test-only")?;
     api.base = format!("http://{}", server.local_addr()?);
+    Ok((server, api))
+}
+
+async fn run(reject: bool) -> Result<()> {
+    let (server, api) = mock_api().await?;
+    let script = async {
+        for id in ["player1", "sink1"] {
+            assert_eq!(setup(&server, id, "offer").await?, "answer");
+        }
+        allocate(&server, reject).await?;
+        release(&server, reject).await
+    };
     let client = async {
         let (mut tx, reserved, sdp) = api.start().await?;
         assert_eq!((reserved, sdp), (0, "offer".into()));
@@ -116,7 +138,62 @@ async fn run(reject: bool) -> Result<()> {
         tx.close().await?;
         Ok::<_, anyhow::Error>(())
     };
-    tokio::try_join!(client, script(&server, reject))?;
+    tokio::try_join!(client, script)?;
+    Ok(())
+}
+
+async fn endpoint(server: &TcpListener, id: &str) -> Result<Peer> {
+    let mut peer = Peer::new(true, 0).await?;
+    let offer = peer.offer().await?;
+    peer.accept(setup(server, id, &offer).await?).await?;
+    peer.connected().await?;
+    Ok(peer)
+}
+
+// API の HTTP サーバーと SFU は同一ホストに置く。クライアントと中継だけは
+// 実環境の構成でホストの IPv4 候補を集めるので、通常の CI では実行しない。
+#[tokio::test]
+#[ignore = "ローカルの IPv4 インターフェースを使う。外部の SFU と認証情報は不要"]
+async fn negotiates_real_sdp_through_mock_api_and_routes_both_ways() -> Result<()> {
+    let (server, api) = mock_api().await?;
+    let sfu = async {
+        let tx = endpoint(&server, "player1").await?;
+        let rx = endpoint(&server, "sink1").await?;
+        allocate(&server, false).await?;
+        let (mut tx, mut rx) = tokio::try_join!(tx.channel(3), rx.channel(4))?;
+        let mut input_seen = false;
+        let mut state_seen = false;
+        loop {
+            tokio::select! {
+                bytes = tx.recv() => {
+                    let bytes = bytes?;
+                    let message = ServerMessage::decode(&bytes)?;
+                    rx.send(&bytes).await?;
+                    match message {
+                        ServerMessage::Snapshot(_) => state_seen = true,
+                        ServerMessage::Pong { .. } => break,
+                        _ => anyhow::bail!("制御メッセージが下りに混入しました"),
+                    }
+                }
+                bytes = rx.recv() => {
+                    let bytes = bytes?;
+                    match ClientMessage::decode(&bytes)? {
+                        ClientMessage::Input(_) => input_seen = true,
+                        ClientMessage::Ping { .. } => {}
+                        _ => anyhow::bail!("制御メッセージが上りに混入しました"),
+                    }
+                    tx.send(&bytes).await?;
+                }
+            }
+        }
+        assert!(input_seen && state_seen);
+        release(&server, false).await
+    };
+    let client = crate::tests::exercise(Duration::ZERO, Some(&api));
+    timeout(Duration::from_secs(15), async {
+        tokio::try_join!(client, sfu)
+    })
+    .await??;
     Ok(())
 }
 

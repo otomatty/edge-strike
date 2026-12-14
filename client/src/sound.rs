@@ -1,21 +1,32 @@
 //! メニュー、試合、結果に合わせて音源を切り替える。
+mod effects;
+mod voices;
+
+use effects::effects;
+use voices::Priority;
+
 use crate::{
-    player::SimState,
+    duel::Opponent,
+    player::PlayerCamera,
     round::{GOAL, Round, Screen},
     settings::Settings,
-    target::TargetHit,
-    weapon::{ShotFired, Weapon},
 };
-use bevy::{audio::Volume, prelude::*};
+use bevy::{audio::Volume, prelude::*, transform::TransformSystems};
 
 pub struct SoundPlugin;
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.add_systems(PostStartup, add_listener).add_systems(
             PostUpdate,
-            (volume, soundtrack, effects, expire_unplayed).chain(),
+            (volume, soundtrack, effects, voices::limit)
+                .chain()
+                .before(TransformSystems::Propagate),
         );
     }
+}
+
+fn add_listener(mut commands: Commands, camera: Single<Entity, With<PlayerCamera>>) {
+    commands.entity(*camera).insert(SpatialListener::default());
 }
 
 #[derive(Component)]
@@ -25,6 +36,7 @@ fn volume(
     settings: Res<Settings>,
     mut global: ResMut<GlobalVolume>,
     mut sinks: Query<(&mut AudioSink, &PlaybackSettings)>,
+    mut spatial: Query<(&mut SpatialAudioSink, &PlaybackSettings)>,
 ) {
     if settings.is_changed() {
         global.volume = Volume::Linear(settings.audio.volume as f32 / 100.);
@@ -35,31 +47,15 @@ fn volume(
             sink.set_volume(spec.volume * global.volume);
         }
     }
-}
-
-// 音声デバイスがないと Bevy は再生待ちのままなので、短い音を蓄積させない。
-#[derive(Component)]
-struct Pending(f32);
-
-fn expire_unplayed(
-    mut commands: Commands,
-    time: Res<Time>,
-    mut pending: Query<(Entity, &mut Pending), Without<AudioSink>>,
-) {
-    for (entity, mut age) in &mut pending {
-        age.0 += time.delta_secs();
-        if age.0 > 2.0 {
-            commands.entity(entity).despawn();
+    for (mut sink, spec) in &mut spatial {
+        if global.is_changed() || sink.is_added() {
+            sink.set_volume(spec.volume * global.volume);
         }
     }
 }
 
-fn play(commands: &mut Commands, assets: &AssetServer, file: &'static str, gain: f32) {
-    commands.spawn((
-        Pending(0.),
-        AudioPlayer::new(assets.load(file)),
-        PlaybackSettings::DESPAWN.with_volume(Volume::Linear(gain)),
-    ));
+fn announce(commands: &mut Commands, assets: &AssetServer, file: &'static str) {
+    voices::play(commands, assets, file, 0.85, 1., Priority::Announce, None);
 }
 
 fn soundtrack(
@@ -73,12 +69,7 @@ fn soundtrack(
     use Screen::*;
     let screen = round.screen;
     if screen == Playing && *last > 10 && round.seconds() <= 10 {
-        play(
-            &mut commands,
-            &assets,
-            "audio/voice/ann_ten_seconds.ogg",
-            0.85,
-        );
+        announce(&mut commands, &assets, "audio/voice/ann_ten_seconds.ogg");
     }
     *last = round.seconds();
     if *previous == Some(screen) {
@@ -86,7 +77,15 @@ fn soundtrack(
     }
     let from = previous.replace(screen);
     if from.is_some() {
-        play(&mut commands, &assets, "desktop/click.ogg", 0.6);
+        voices::play(
+            &mut commands,
+            &assets,
+            "desktop/click.ogg",
+            0.6,
+            1.,
+            Priority::Feedback,
+            None,
+        );
     }
     if screen == Options || (screen == Home && from == Some(Options)) {
         return;
@@ -98,17 +97,19 @@ fn soundtrack(
         Home => "desktop/menu.ogg",
         Playing => {
             if from != Some(Pause) {
-                play(
-                    &mut commands,
-                    &assets,
-                    "audio/voice/ann_match_start.ogg",
-                    0.85,
-                );
+                announce(&mut commands, &assets, "audio/voice/ann_match_start.ogg");
             }
             "desktop/play.ogg"
         }
         Results => {
-            let end = if round.versus || round.score >= GOAL {
+            let won = round.duel().map_or_else(
+                || round.turns() || round.score >= GOAL,
+                |duel| {
+                    duel.opponent == Opponent::Local
+                        || duel.game.outcome() == Some(edge_shared::duel::Outcome::First)
+                },
+            );
+            let end = if won {
                 "audio/music/jingle_victory.ogg"
             } else {
                 "audio/music/jingle_defeat.ogg"
@@ -129,51 +130,58 @@ fn soundtrack(
     ));
 }
 
-fn effects(
-    mut commands: Commands,
-    assets: Res<AssetServer>,
-    round: Res<Round>,
-    (mut shots, mut hits): (MessageReader<ShotFired>, MessageReader<TargetHit>),
-    (weapon, player): (Res<Weapon>, Single<&SimState>),
-    time: Res<Time>,
-    (mut step, mut reloading): (Local<f32>, Local<bool>),
-) {
-    if round.screen != Screen::Playing {
-        return;
-    }
-    // フレームが遅れても同じ音を一度に重ねない。
-    if shots.read().last().is_some() {
-        play(&mut commands, &assets, "desktop/pulse.ogg", 0.5);
-    }
-    if let Some(hit) = hits.read().last() {
-        play(
-            &mut commands,
-            &assets,
-            if hit.destroyed {
-                "desktop/point.ogg"
-            } else {
-                "desktop/hit.ogg"
-            },
-            0.55,
-        );
-    }
-    let reload = weapon.state.reload_remaining.is_some();
-    if !*reloading && reload {
-        play(&mut commands, &assets, "desktop/reload.ogg", 0.35);
-    }
-    *reloading = reload;
-    if player.current.on_ground {
-        *step += player.current.velocity.xz().length() * time.delta_secs();
-        if *step >= 2.1 {
-            *step = 0.;
-            play(&mut commands, &assets, "desktop/step.ogg", 0.36);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_spatial_sink_observes_mute_and_ignores_pending_timeout() {
+        use std::time::Duration;
+        let mut app = App::new();
+        app.init_resource::<Settings>()
+            .init_resource::<GlobalVolume>()
+            .init_resource::<Time<Real>>()
+            .add_systems(PostUpdate, (volume, voices::limit).chain());
+        app.update();
+        app.world_mut().resource_mut::<Settings>().audio.volume = 0;
+        app.update();
+        let (mixer, _samples) =
+            rodio::mixer::mixer(2.try_into().unwrap(), 48_000.try_into().unwrap());
+        let spatial =
+            rodio::SpatialPlayer::connect_new(&mixer, [1., 0., 0.], [-1., 0., 0.], [1., 0., 0.]);
+        let id = app
+            .world_mut()
+            .spawn((
+                SpatialAudioSink::new(spatial),
+                PlaybackSettings::DESPAWN
+                    .with_volume(Volume::Linear(0.5))
+                    .with_spatial(true),
+                voices::Voice::new(Priority::Action),
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .advance_by(Duration::from_secs(3));
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<SpatialAudioSink>(id)
+                .unwrap()
+                .volume()
+                .to_linear(),
+            0.
+        );
+        app.world_mut().resource_mut::<Settings>().audio.volume = 50;
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<SpatialAudioSink>(id)
+                .unwrap()
+                .volume()
+                .to_linear(),
+            0.25
+        );
+    }
 
     #[test]
     fn late_sink_observes_mute_and_preserves_track_gain() {

@@ -4,7 +4,7 @@ Rust + Bevy のクライアントと Cloudflare Durable Objects の試合サー�
 
 ## デスクトップで遊ぶ
 
-`cargo run --locked -p edge-client -- --preset low` で起動します。60秒のソロチャレンジと、1台の PC を交代で使う2人モードがあります。[遊び方と配布手順](client/README.md) を参照してください。
+`cargo run --locked -p edge-client -- --preset low` で起動します。ソロチャレンジ、交代戦、CPU との1対1、1台の PC での画面分割対戦があります。[遊び方と配布手順](client/README.md) を参照してください。
 
 ## フォルダと持ち主
 
