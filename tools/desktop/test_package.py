@@ -1,4 +1,6 @@
 """配布物に必要な素材が揃い、検査に失敗しても以前の ZIP が残ることを確かめる。"""
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
 import re
 import shutil
@@ -112,13 +114,21 @@ class PackageTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux 版のみ")
     def test_window_test_runs_extracted_binary_and_keeps_previous_zip_on_error(self):
         self.archive.write_bytes(b"previous")
-        with mock.patch("package.subprocess.run") as run:
+        # 意図的な検査失敗を Actions 自体のエラーとして報告しない。
+        with (
+            mock.patch("package.subprocess.run") as run,
+            mock.patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}),
+            redirect_stdout(io.StringIO()) as output,
+        ):
             run.side_effect = [
                 subprocess.CompletedProcess([], 0, stdout=b"--assets --preset"),
-                subprocess.CalledProcessError(1, "xvfb-run"),
+                subprocess.CalledProcessError(1, "xvfb-run", output=b"startup 50%\r\nfailed"),
             ]
             with self.assertRaises(subprocess.CalledProcessError):
                 package(self.binary, self.archive, root=self.root, window=True)
+        self.assertEqual(output.getvalue().splitlines(), [
+            "::error::Linux 版の画面検査に失敗しました。startup 50%25%0D%0Afailed",
+        ])
         help_call, window_call = run.call_args_list
         temporary = Path(window_call.kwargs["cwd"])
         program = str(temporary / "edge-strike" / "edge-client")
