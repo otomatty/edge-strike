@@ -14,7 +14,7 @@ target/release/edge-relay --repeat-state
 別の端末で、[損失試験用の Python 環境](realtime-loss.md)から次を実行する。比較するときは中継をフラグなしで再起動し、別の出力先を使う。
 
 ```sh
-python3 tools/measurement/realtime_loss.py --players 8 --duration 60 \
+out/udp-venv/bin/python tools/measurement/realtime_loss.py --players 8 --duration 60 \
   --loss 3 --seed 701 --delay-ms 20 --out out/repeat-3-701
 ```
 
@@ -66,7 +66,7 @@ python3 tools/measurement/realtime_loss.py --players 8 --duration 60 \
 計測用のボットに限り、`--tick-hz 30` と `--tick-hz 60`、`--timer interval` と `--timer timeout` を組み合わせられる。指定しなければ従来の30 Hz と `interval`。実際の対戦を使う `--duel` は60 Hz と `timeout` で固定する。接続時にサーバーから通知された周波数は CSV の `connected` 行、試験時の設定は `udp.json` に記録する。
 
 ```sh
-python3 tools/measurement/realtime_loss.py --players 8 --duration 60 \
+out/udp-venv/bin/python tools/measurement/realtime_loss.py --players 8 --duration 60 \
   --tick-hz 60 --timer timeout --loss 3 --seed 701 --delay-ms 20 \
   --out out/60-timeout-3-701
 ```
