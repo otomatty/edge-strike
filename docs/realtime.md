@@ -18,6 +18,7 @@
 - [edge-relay](../realtime/relay/src/main.rs) は WebRTC を受け取り、**参加者ごとに専用の WebSocket 1本**で DO へ転送する。中継が試合結果を決める処理はない。SFU の WebSocket アダプターは PCM 音声と JPEG 映像向けで、DataChannel は中継できない。公式のゲーム例でもネイティブ端点を使う。
 - 制御用 WebSocket で接続を交渉し、チャンネルが開いたら既存のバージョンの `Hello` を検査して DO に接続する。最初の `Welcome` を制御経路で受け取ってから、`Input` と `Ping` を上り、`Snapshot` と `Pong` を下りの DataChannel へ流す。計測用 Ping はデータと同じ経路を往復する。重複や順序が逆転した入力は中継、古い位置情報は受信側で捨てる。連番の周回も扱う。
 - 双方向の DataChannel は `ordered: false`、`maxRetransmits: 0`。公開・購読の各 API と端点で設定をそろえる。WebRTC の内部には混雑制御などの待ちがあり、DO 側の区間には TCP の再送待ちも残る。停止時間や利用料が改善するかは別途計測が必要。
+- 中継からの状態更新と Pong、ローカルの SFU 代役での転送は、[送信バッファが満杯の場合](https://docs.rs/webrtc/0.21.4/webrtc/data_channel/trait.DataChannel.html#method.try_send)だけそのデータを破棄し、次の更新を待つ。切断や不正な長さはエラーにする。制御用 WebSocket はこの対象に含めない。送信元のボットは入力の送信を受け付けられなかった場合を引き続きエラーとして扱う。
 
 ## 実行と検証
 
@@ -25,6 +26,12 @@
 
 ```sh
 cargo test --locked -p edge-realtime -p edge-relay
+```
+
+追加で、同じホストの模擬 Connection API に実際の SDP を渡して2本の接続を交渉し、双方向のデータと両セッションのチャンネル解放まで照合できる。試験用の API と SFU はループバックで待ち受ける。クライアントと中継は実際の SFU に接続するときと同じく、ローカルの IPv4 インターフェースを使うため、通常のテストからは外している。クラウドのアカウントや資格情報は不要。
+
+```sh
+cargo test --locked -p edge-relay --bin edge-relay -- --ignored --exact cloudflare::tests::negotiates_real_sdp_through_mock_api_and_routes_both_ways
 ```
 
 [従来のサーバー起動手順](measurement.md#3-ローカルで動かす)で Wrangler をポート8787で起動し、別のターミナルで中継を起動する。

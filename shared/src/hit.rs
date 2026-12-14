@@ -14,6 +14,13 @@ pub struct Ray {
     pub dir: Vec3,
 }
 
+// 1 本のレイを複数の形状と照合するとき、検証と倍精度への変換を一度だけ行う。
+struct RayQuery {
+    origin: DVec3,
+    dir: DVec3,
+    max_distance: f32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sphere {
     pub center: Vec3,
@@ -37,7 +44,7 @@ impl Ray {
     pub fn new(origin: Vec3, dir: Vec3) -> Option<Self> {
         let dir = dir.as_dvec3();
         let length = dir.length();
-        if length == 0.0 || !(length as f32).is_finite() {
+        if !origin.is_finite() || length == 0.0 || !length.is_finite() {
             return None;
         }
         Some(Self {
@@ -54,27 +61,49 @@ impl Ray {
             dir: Vec3::new(-sin_yaw * cos_pitch, sin_pitch, -cos_yaw * cos_pitch),
         }
     }
+
+    // フィールドを直接指定した場合も、方向の長さと距離の単位を保証する。
+    fn query(&self, max_distance: f32) -> Option<RayQuery> {
+        if !self.origin.is_finite()
+            || !self.dir.is_normalized()
+            || !max_distance.is_finite()
+            || max_distance < 0.0
+        {
+            return None;
+        }
+        Some(RayQuery {
+            origin: self.origin.as_dvec3(),
+            dir: self.dir.as_dvec3(),
+            max_distance,
+        })
+    }
 }
 
 pub fn ray_sphere(ray: &Ray, sphere: &Sphere, max_distance: f32) -> Option<f32> {
-    if !valid_radius(sphere.radius) {
+    let ray = ray.query(max_distance)?;
+    if !sphere.center.is_finite() || !valid_radius(sphere.radius) {
         return None;
     }
-    let offset = ray.origin.as_dvec3() - sphere.center.as_dvec3();
+    let offset = ray.origin - sphere.center.as_dvec3();
     let radius_squared = f64::from(sphere.radius).powi(2);
-    let distance = sphere_entry(offset, ray.dir.as_dvec3(), radius_squared)?;
+    let distance = sphere_entry(offset, ray.dir, radius_squared)?;
     bounded_distance(distance, max_distance)
 }
 
 pub fn ray_capsule(ray: &Ray, capsule: &Capsule, max_distance: f32) -> Option<f32> {
-    if !valid_radius(capsule.radius) {
+    capsule_distance(&ray.query(max_distance)?, capsule)
+}
+
+fn capsule_distance(ray: &RayQuery, capsule: &Capsule) -> Option<f32> {
+    if !capsule.a.is_finite() || !capsule.b.is_finite() || !valid_radius(capsule.radius) {
         return None;
     }
     let a = capsule.a.as_dvec3();
     let segment = capsule.b.as_dvec3() - a;
     let length = segment.length();
-    let offset = ray.origin.as_dvec3() - a;
-    let dir = ray.dir.as_dvec3();
+    let offset = ray.origin - a;
+    let dir = ray.dir;
+    let max_distance = ray.max_distance;
     let radius_squared = f64::from(capsule.radius).powi(2);
     if length == 0.0 {
         return bounded_distance(sphere_entry(offset, dir, radius_squared)?, max_distance);
@@ -134,15 +163,19 @@ fn bounded_distance(distance: f64, max_distance: f32) -> Option<f32> {
 }
 
 pub fn ray_aabb(ray: &Ray, aabb: &Aabb, max_distance: f32) -> Option<f32> {
+    aabb_distance(&ray.query(max_distance)?, aabb)
+}
+
+fn aabb_distance(ray: &RayQuery, aabb: &Aabb) -> Option<f32> {
     if !aabb.min.is_finite() || !aabb.max.is_finite() || aabb.min.cmpgt(aabb.max).any() {
         return None;
     }
 
     let mut entry = 0.0_f64;
-    let mut exit = f64::from(max_distance);
+    let mut exit = f64::from(ray.max_distance);
     for axis in 0..3 {
-        let origin = f64::from(ray.origin[axis]);
-        let direction = f64::from(ray.dir[axis]);
+        let origin = ray.origin[axis];
+        let direction = ray.dir[axis];
         let min = f64::from(aabb.min[axis]);
         let max = f64::from(aabb.max[axis]);
         if direction == 0.0 {
@@ -161,7 +194,7 @@ pub fn ray_aabb(ray: &Ray, aabb: &Aabb, max_distance: f32) -> Option<f32> {
             return None;
         }
     }
-    bounded_distance(entry, max_distance)
+    bounded_distance(entry, ray.max_distance)
 }
 
 pub fn player_capsule(feet: Vec3) -> Capsule {
@@ -190,9 +223,10 @@ pub fn hitscan(
     targets: &[(PlayerId, Vec3)],
     blockers: &[Aabb],
 ) -> Option<Hit> {
+    let query = ray.query(max_distance)?;
     let blocker_distance = blockers
         .iter()
-        .filter_map(|blocker| ray_aabb(ray, blocker, max_distance))
+        .filter_map(|blocker| aabb_distance(&query, blocker))
         .reduce(f32::min);
 
     let mut nearest: Option<Hit> = None;
@@ -200,7 +234,7 @@ pub fn hitscan(
         if player == shooter {
             continue;
         }
-        if let Some(distance) = ray_capsule(ray, &player_capsule(feet), max_distance)
+        if let Some(distance) = capsule_distance(&query, &player_capsule(feet))
             && blocker_distance.is_none_or(|blocker| distance < blocker)
             && nearest.is_none_or(|hit| distance < hit.distance)
         {
@@ -239,6 +273,52 @@ mod tests {
         ] {
             assert_eq!(Ray::new(origin, dir), None);
         }
+    }
+
+    #[test]
+    fn invalid_rays_and_ranges_are_rejected_even_inside_a_shape() {
+        let sphere = Sphere {
+            center: Vec3::ZERO,
+            radius: 1.0,
+        };
+        let aabb = Aabb {
+            min: Vec3::NEG_ONE,
+            max: Vec3::ONE,
+        };
+        let reject = |ray: Ray, range| {
+            assert_eq!(ray_sphere(&ray, &sphere, range), None);
+            assert_eq!(ray_capsule(&ray, &CAPSULE, range), None);
+            assert_eq!(ray_aabb(&ray, &aabb, range), None);
+            assert_eq!(
+                hitscan(&ray, range, PlayerId(0), &[(PlayerId(1), Vec3::ZERO)], &[]),
+                None
+            );
+        };
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let origin = Vec3::splat(value);
+            assert!(Ray::new(origin, Vec3::X).is_none());
+            reject(
+                Ray {
+                    origin,
+                    dir: Vec3::X,
+                },
+                1.0,
+            );
+            reject(Ray::from_yaw_pitch(Vec3::ZERO, value, 0.0), 1.0);
+        }
+        for dir in [Vec3::ZERO, Vec3::X * 2.0, Vec3::splat(f32::NAN)] {
+            reject(
+                Ray {
+                    origin: Vec3::ZERO,
+                    dir,
+                },
+                1.0,
+            );
+        }
+        for range in [-1.0, f32::NAN, f32::INFINITY] {
+            reject(ray(Vec3::ZERO, Vec3::X), range);
+        }
+        assert!(ray(Vec3::ZERO, Vec3::splat(f32::MAX)).dir.is_normalized());
     }
 
     #[test]
@@ -388,6 +468,30 @@ mod tests {
                 .abs_diff_eq(feet + Vec3::Y * PLAYER_HEIGHT, 1e-6)
         );
         assert_eq!(eye_position(feet), feet + Vec3::Y * EYE_HEIGHT);
+    }
+
+    #[test]
+    fn one_invalid_shape_does_not_affect_the_other_intersections() {
+        let test_ray = ray(Vec3::Y, Vec3::NEG_Z);
+        let invalid = Aabb {
+            min: Vec3::splat(f32::NAN),
+            max: Vec3::ONE,
+        };
+        let feet = Vec3::NEG_Z * 3.0;
+        let target = PlayerId(2);
+        let targets = [(PlayerId(1), Vec3::splat(f32::INFINITY)), (target, feet)];
+        let distance = ray_capsule(&test_ray, &player_capsule(feet), 10.0).unwrap();
+        assert_eq!(
+            hitscan(&test_ray, 10.0, PlayerId(0), &targets, &[invalid]),
+            Some(Hit {
+                player: target,
+                distance
+            })
+        );
+        assert_eq!(
+            hitscan(&test_ray, 1.0, PlayerId(0), &targets, &[invalid]),
+            None
+        );
     }
 
     #[test]

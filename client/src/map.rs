@@ -6,7 +6,10 @@ use bevy::{
     asset::RenderAssetUsages, camera::visibility::VisibilitySystems, light::NotShadowCaster,
     mesh::PrimitiveTopology, prelude::*,
 };
-use edge_shared::movement::{Aabb, CollisionWorld};
+use edge_shared::{
+    duel::basin,
+    movement::{Aabb, CollisionWorld},
+};
 
 use crate::{ClientSet, player::PlayerCamera, settings::Settings};
 
@@ -42,68 +45,16 @@ pub enum SolidLook {
     Beam,
 }
 
-#[derive(Debug)]
-pub struct PropDef {
-    pub kind: PropKind,
-    /// 底面の中心（m）。
-    pub position: Vec3,
-    /// 当たり判定を軸平行に保つため、Y 軸の回転は 90 度単位に限る。
-    pub quarter_turns: u8,
-}
+pub use edge_shared::duel::basin::{PropDef, PropKind};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PropKind {
-    CrateWood,
-    BarrierConcrete,
-    DrumMetal,
-    SandbagWall,
-    WallConcrete,
-    ContainerSteel,
-}
-
-impl PropKind {
-    fn asset_and_size(self) -> (&'static str, Vec3) {
-        // 将来は箱の定義も assets/props/props.json から読む。
-        let (path, half_width_height_depth) = match self {
-            Self::CrateWood => ("props/crate_wood_lod0.glb", [0.5, 1.0, 0.5]),
-            Self::BarrierConcrete => ("props/barrier_concrete_lod0.glb", [1.0, 0.8, 0.3]),
-            Self::DrumMetal => ("props/drum_metal_lod0.glb", [0.3, 0.9, 0.3]),
-            Self::SandbagWall => ("props/sandbag_wall_lod0.glb", [1.25, 0.78, 0.18]),
-            Self::WallConcrete => ("props/wall_concrete_lod0.glb", [1.68, 2.5, 0.18]),
-            Self::ContainerSteel => ("props/container_steel_lod0.glb", [3.05, 2.59, 1.23]),
-        };
-        (path, Vec3::from_array(half_width_height_depth))
-    }
-
-    pub fn glb_path(self) -> &'static str {
-        self.asset_and_size().0
-    }
-
-    pub fn local_bounds(self) -> Aabb {
-        let (_, size) = self.asset_and_size();
-        Aabb::from_min_max(Vec3::new(-size.x, 0.0, -size.z), size)
-    }
-}
-
-impl PropDef {
-    pub fn aabb(&self) -> Aabb {
-        let Aabb { min, max } = self.kind.local_bounds();
-        let (min, max) = match self.quarter_turns % 4 {
-            0 => (min, max),
-            1 => (
-                Vec3::new(min.z, min.y, -max.x),
-                Vec3::new(max.z, max.y, -min.x),
-            ),
-            2 => (
-                Vec3::new(-max.x, min.y, -max.z),
-                Vec3::new(-min.x, max.y, -min.z),
-            ),
-            _ => (
-                Vec3::new(-max.z, min.y, min.x),
-                Vec3::new(-min.z, max.y, max.x),
-            ),
-        };
-        Aabb::from_min_max(self.position + min, self.position + max)
+fn glb_path(kind: PropKind) -> &'static str {
+    match kind {
+        PropKind::CrateWood => "props/crate_wood_lod0.glb",
+        PropKind::BarrierConcrete => "props/barrier_concrete_lod0.glb",
+        PropKind::DrumMetal => "props/drum_metal_lod0.glb",
+        PropKind::SandbagWall => "props/sandbag_wall_lod0.glb",
+        PropKind::WallConcrete => "props/wall_concrete_lod0.glb",
+        PropKind::ContainerSteel => "props/container_steel_lod0.glb",
     }
 }
 
@@ -202,12 +153,17 @@ fn solid(look: SolidLook, min: [f32; 3], max: [f32; 3]) -> SolidDef {
     }
 }
 
+/// 練習の当たり判定と同時に保持し、モードを変えても元の配置を汚さない。
+#[derive(Resource)]
+pub struct DuelCollision(pub CollisionWorld);
+
 pub struct MapPlugin;
 
 impl Plugin for MapPlugin {
     fn build(&self, app: &mut App) {
         let map = MapDef::practice();
         app.insert_resource(map.collision())
+            .insert_resource(DuelCollision(basin::collision()))
             .insert_resource(map.spawn)
             .insert_resource(map);
     }
@@ -220,11 +176,16 @@ impl Plugin for MapRenderPlugin {
         app.add_systems(PostStartup, harbor);
         app.add_systems(
             Startup,
-            (spawn_map_meshes, spawn_props, spawn_collision_lines),
+            (
+                spawn_map_meshes,
+                spawn_basin,
+                spawn_props,
+                spawn_collision_lines,
+            ),
         )
         .add_systems(
             PostUpdate,
-            cull_props
+            (cull_props, show_layout)
                 .after(ClientSet::Present)
                 .before(VisibilitySystems::VisibilityPropagate),
         );
@@ -247,12 +208,14 @@ pub(crate) fn spawn_map_meshes(
             SolidLook::Beam => Color::srgb(0.79, 0.48, 0.22),
         };
         commands.spawn((
+            Layout::Practice,
             Mesh3d(meshes.add(Cuboid::new(size.x, size.y, size.z))),
             MeshMaterial3d(materials.add(color)),
             Transform::from_translation(center),
         ));
         if solid.look == SolidLook::Floor {
             commands.spawn((
+                Layout::Practice,
                 Mesh3d(meshes.add(floor_markings(solid.aabb))),
                 MeshMaterial3d(materials.add(Color::srgb(0.42, 0.49, 0.54))),
                 NotShadowCaster,
@@ -298,34 +261,133 @@ fn floor_markings(floor: Aabb) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
 }
 
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Layout {
+    Practice,
+    Basin,
+}
+
+impl Layout {
+    fn active(round: Option<&crate::round::Round>) -> Self {
+        if round.is_some_and(|round| round.duel().is_some()) {
+            Self::Basin
+        } else {
+            Self::Practice
+        }
+    }
+}
+
+fn show_layout(
+    round: Option<Res<crate::round::Round>>,
+    mut last: Local<Option<Layout>>,
+    mut pieces: Query<(&Layout, &mut Visibility)>,
+) {
+    let layout = Layout::active(round.as_deref());
+    if *last == Some(layout) {
+        return;
+    }
+    *last = Some(layout);
+    for (piece, mut visibility) in &mut pieces {
+        visibility.set_if_neq(if *piece == layout {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+fn spawn_basin(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    use basin::Surface::*;
+    let cube = meshes.add(Cuboid::default());
+    let mut paint = std::collections::HashMap::new();
+    for part in basin::PARTS {
+        let material = paint.entry(part.surface).or_insert_with(|| {
+            let color = match part.surface {
+                Floor => Color::srgb(0.19, 0.30, 0.36),
+                Seawall => Color::srgb(0.53, 0.62, 0.67),
+                Deck => Color::srgb(0.26, 0.55, 0.55),
+                Frame => Color::srgb(0.10, 0.22, 0.30),
+                Crane => Color::srgb(1.00, 0.63, 0.08),
+                Blue => Color::srgb(0.08, 0.45, 0.85),
+                Orange => Color::srgb(0.94, 0.28, 0.10),
+                Stripe => Color::srgb(0.96, 0.78, 0.25),
+                Light => Color::srgb(0.57, 1., 0.97),
+            };
+            materials.add(StandardMaterial {
+                base_color: color,
+                emissive: if part.surface == Light {
+                    LinearRgba::rgb(0.42, 1.26, 1.27)
+                } else {
+                    LinearRgba::BLACK
+                },
+                ..default()
+            })
+        });
+        let Aabb { min, max } = part.bounds;
+        commands.spawn((
+            Layout::Basin,
+            Mesh3d(cube.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::from_translation((max + min) * 0.5).with_scale(max - min),
+        ));
+    }
+}
+
 #[derive(Component)]
-struct PropScene(u8);
+struct PropScene {
+    level: u8,
+    layout: Layout,
+}
 
 fn spawn_props(mut commands: Commands, map: Res<MapDef>, assets: Res<AssetServer>) {
-    for prop in &map.props {
-        let rotation = Quat::from_rotation_y(f32::from(prop.quarter_turns % 4) * FRAC_PI_2);
-        for level in 0..=2 {
-            let path = prop.kind.glb_path().replace("lod0", &format!("lod{level}"));
-            commands.spawn((
-                PropScene(level),
-                WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(path))),
-                Transform::from_translation(prop.position).with_rotation(rotation),
-                Visibility::Hidden,
-            ));
+    for (layout, props) in [
+        (Layout::Practice, map.props.as_slice()),
+        (Layout::Basin, basin::PROPS),
+    ] {
+        for prop in props {
+            let rotation = Quat::from_rotation_y(f32::from(prop.quarter_turns % 4) * FRAC_PI_2);
+            for level in 0..=2 {
+                let path = glb_path(prop.kind).replace("lod0", &format!("lod{level}"));
+                commands.spawn((
+                    PropScene { level, layout },
+                    WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(path))),
+                    Transform::from_translation(prop.position).with_rotation(rotation),
+                    Visibility::Hidden,
+                ));
+            }
         }
     }
 }
 
 fn cull_props(
+    round: Option<Res<crate::round::Round>>,
     settings: Res<Settings>,
     camera: Single<&Transform, With<PlayerCamera>>,
     mut props: Query<(&PropScene, &Transform, &mut Visibility)>,
 ) {
-    for (level, prop, mut visibility) in &mut props {
-        let d = camera.translation.distance(prop.translation);
+    // 画面分割では近い方のカメラに合わせ、2人目の周辺も表示する。
+    let other = round
+        .as_ref()
+        .and_then(|round| round.duel())
+        .filter(|session| session.opponent == crate::duel::Opponent::Local)
+        .map(|session| session.game.fighters()[1].eye());
+    let layout = Layout::active(round.as_deref());
+    for (scene, prop, mut visibility) in &mut props {
+        if scene.layout != layout {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        let mut d = camera.translation.distance(prop.translation);
+        if let Some(eye) = other {
+            d = d.min(eye.distance(prop.translation));
+        }
         let selected = u8::from(d >= 12.) + u8::from(d >= 24.);
         visibility.set_if_neq(
-            if d <= settings.graphics.view_distance && selected == level.0 {
+            if d <= settings.graphics.view_distance && selected == scene.level {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
@@ -343,24 +405,36 @@ fn spawn_collision_lines(
     if !settings.debug.show_collision {
         return;
     }
-    let mut lines = GizmoAsset::new();
-    for prop in &map.props {
-        let Aabb { min, max } = prop.aabb();
-        let size = max - min;
-        lines.cube(
-            Transform::from_translation(min + size * 0.5).with_scale(size),
-            Color::srgb(0.1, 1.0, 0.8),
-        );
+    for (layout, props) in [
+        (Layout::Practice, map.props.as_slice()),
+        (Layout::Basin, basin::PROPS),
+    ] {
+        let mut lines = GizmoAsset::new();
+        for prop in props {
+            let Aabb { min, max } = prop.aabb();
+            let size = max - min;
+            lines.cube(
+                Transform::from_translation(min + size * 0.5).with_scale(size),
+                Color::srgb(0.1, 1.0, 0.8),
+            );
+        }
+        commands.spawn((
+            layout,
+            Visibility::default(),
+            Gizmo {
+                handle: gizmos.add(lines),
+                depth_bias: -0.001,
+                ..default()
+            },
+        ));
     }
-    commands.spawn(Gizmo {
-        handle: gizmos.add(lines),
-        depth_bias: -0.001,
-        ..default()
-    });
 }
 
+#[derive(Component)]
+pub(crate) struct ViewModel;
+
 /// 外壁より外側の港のシルエット。プレイ領域の衝突には影響しない。
-fn harbor(
+pub(crate) fn harbor(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -380,6 +454,7 @@ fn harbor(
             ..default()
         })
         .with_child((
+            ViewModel,
             WorldAssetRoot(
                 assets.load(GltfAssetLabel::Scene(0).from_asset("weapons/ar_kite_lod0.glb")),
             ),
@@ -456,7 +531,7 @@ mod tests {
             PropKind::WallConcrete,
             PropKind::ContainerSteel,
         ] {
-            let path = assets.join(kind.glb_path());
+            let path = assets.join(glb_path(kind));
             assert!(
                 path.is_file(),
                 "小物の GLB が見つかりません: {}",

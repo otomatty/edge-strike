@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// サーバーと固定刻みを合わせるときは、ここの周波数（Hz）をそろえる。
-pub const SIM_HZ: f64 = 60.0;
+pub const SIM_HZ: f64 = edge_shared::duel::TICKS_PER_SECOND as f64;
 
 #[derive(Resource, Debug, Default)]
 pub struct SimTick(pub u64);
@@ -21,11 +21,8 @@ pub struct SimTick(pub u64);
 #[derive(Resource, Debug, Default)]
 pub struct MoveTuningRes(pub MoveTuning);
 
-#[derive(Resource, Debug, Default)]
-pub struct ViewKick {
-    pub pitch: f32,
-    pub yaw: f32,
-}
+#[derive(Resource, Debug, Default, Deref, DerefMut)]
+pub struct ViewKick(pub edge_shared::weapon::Recoil);
 
 impl ViewKick {
     pub(crate) fn rotation(&self, look: &LookAngles) -> Quat {
@@ -45,6 +42,25 @@ pub struct Player;
 pub struct SimState {
     pub previous: PlayerState,
     pub current: PlayerState,
+}
+
+impl SimState {
+    pub(crate) fn at_spawn(
+        spawn: &SpawnPoint,
+        collision: &MapCollision,
+        tuning: &MoveTuningRes,
+    ) -> Self {
+        let state = PlayerState {
+            position: spawn.position,
+            on_ground: spawn.position.y == collision.0.floor_y,
+            eye_height: target_eye_height(false, &tuning.0),
+            ..default()
+        };
+        Self {
+            previous: state,
+            current: state,
+        }
+    }
 }
 
 #[derive(Component)]
@@ -71,20 +87,11 @@ fn spawn_player(
     tuning: Res<MoveTuningRes>,
     mut look: ResMut<LookAngles>,
 ) {
-    let state = PlayerState {
-        position: spawn.position,
-        on_ground: spawn.position.y == collision.0.floor_y,
-        eye_height: target_eye_height(false, &tuning.0),
-        ..default()
-    };
     look.yaw = spawn.yaw;
     commands.spawn((
         Player,
-        SimState {
-            previous: state,
-            current: state,
-        },
-        Transform::from_translation(state.position),
+        SimState::at_spawn(&spawn, &collision, &tuning),
+        Transform::from_translation(spawn.position),
     ));
 }
 

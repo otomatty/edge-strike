@@ -146,9 +146,14 @@ async fn run(args: Args, epoch: Instant) -> Result<bool, Box<dyn Error>> {
 
     // 準備に失敗したボットも送信側を手放すため、残りのボットは計測を開始できる。
     ready_rx.recv().await;
-    let start = Instant::now();
-    let deadline = start.checked_add(duration).ok_or("計測時間が長すぎます")?;
-    start_tx.send_replace(Some(session::Window { start, deadline }));
+    // 開始時刻の取得から通知までに受信側が古い値を再度読むことを防ぐ。
+    start_tx.send_modify(|slot| {
+        let start = Instant::now();
+        *slot = start
+            .checked_add(duration)
+            .map(|deadline| session::Window { start, deadline });
+    });
+    let start = start_tx.borrow().ok_or("計測時間が長すぎます")?.start;
 
     let mut traffic = session::Traffic::default();
     while let Some(result) = bots.join_next().await {

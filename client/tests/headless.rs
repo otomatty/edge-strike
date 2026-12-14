@@ -87,6 +87,39 @@ fn player(app: &mut App) -> (PlayerState, PlayerState, Vec3) {
 }
 
 #[test]
+fn changed_movement_keys_take_effect_and_do_not_double_as_crouch() {
+    use edge_client::settings::Control;
+    let mut app = headless(true);
+    let dt = timestep(&app);
+    let mut settings = app.world_mut().resource_mut::<Settings>();
+    assert!(
+        settings
+            .controls
+            .bindings
+            .assign(Control::Forward, KeyCode::KeyC)
+    );
+    assert!(
+        settings
+            .controls
+            .bindings
+            .assign(Control::Sprint, KeyCode::KeyQ)
+    );
+    key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    assert_eq!(app.world().resource::<PlayerIntent>().forward, 0.);
+    key(&mut app, KeyCode::KeyC, ButtonState::Pressed);
+    key(&mut app, KeyCode::KeyQ, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    let intent = app.world().resource::<PlayerIntent>();
+    assert_eq!(intent.forward, 1.);
+    assert!(intent.sprint);
+    assert!(!intent.crouch);
+    key(&mut app, KeyCode::ControlLeft, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    assert!(app.world().resource::<PlayerIntent>().crouch);
+}
+
+#[test]
 fn walking_and_sprinting() {
     fn travel(sprint: bool) -> (PlayerState, f32, f32) {
         let mut app = headless(true);
@@ -556,6 +589,53 @@ fn shot_uses_current_eye_and_view_kick_recovers() {
 }
 
 #[test]
+fn view_kick_tracks_ticks_even_when_several_run_per_frame() {
+    fn simulate(ticks_per_frame: u32) -> (Vec<Vec3>, f32, f32) {
+        let mut app = headless(true);
+        let mut cursor = app.world().resource::<Messages<ShotFired>>().get_cursor();
+        let mut directions = Vec::new();
+        let dt = timestep(&app);
+        click(&mut app, ButtonState::Pressed);
+        for _ in 0..60 / ticks_per_frame {
+            frames(&mut app, dt * ticks_per_frame, 1);
+            let shots = app.world().resource::<Messages<ShotFired>>();
+            directions.extend(cursor.read(shots).map(|shot| shot.direction));
+        }
+        assert_eq!(app.world().resource::<SimTick>().0, 60);
+        assert!(directions.len() > 1);
+        let kick = app.world().resource::<ViewKick>();
+        (directions, kick.pitch, kick.yaw)
+    }
+    assert_eq!(simulate(1), simulate(4));
+}
+
+#[test]
+fn restart_resets_targets_and_player_before_the_first_tick() {
+    use edge_client::round::{RoundPlugin, Start};
+    let mut app = configured_headless(false, Some(Vec3::Y * 4.0));
+    app.add_plugins(RoundPlugin);
+    app.update();
+    let bounds = |app: &mut App| {
+        let world = app.world_mut();
+        let mut targets = world.query::<&Target>();
+        targets
+            .iter(world)
+            .find(|target| target.id == 0)
+            .unwrap()
+            .aabb
+    };
+    let initial = bounds(&mut app);
+    app.world_mut().write_message(Start::Solo);
+    let dt = timestep(&app);
+    frames(&mut app, dt, 20);
+    assert_ne!(bounds(&mut app), initial);
+    app.world_mut().write_message(Start::Solo);
+    frames(&mut app, Duration::ZERO, 1);
+    assert_eq!(bounds(&mut app), initial);
+    assert!(!player(&mut app).1.on_ground);
+}
+
+#[test]
 fn desktop_match_pauses_counts_hits_and_resets_for_next_player() {
     use edge_client::round::{Round, RoundPlugin, Screen, Start};
     let mut app = configured_headless(false, None);
@@ -570,12 +650,15 @@ fn desktop_match_pauses_counts_hits_and_resets_for_next_player() {
     frames(&mut app, dt, 12);
     click(&mut app, ButtonState::Released);
     assert_eq!(app.world().resource::<Round>().score, 1);
+    let pitch = app.world().resource::<ViewKick>().pitch;
+    assert!(pitch > 0.0);
     key(&mut app, KeyCode::Escape, ButtonState::Pressed);
     frames(&mut app, dt, 1);
     let tick = app.world().resource::<SimTick>().0;
     assert_eq!(app.world().resource::<Round>().screen, Screen::Pause);
     frames(&mut app, dt, 10);
     assert_eq!(app.world().resource::<SimTick>().0, tick);
+    assert_eq!(app.world().resource::<ViewKick>().pitch, pitch);
     app.world_mut().resource_mut::<Round>().screen = Screen::Playing;
     app.world_mut().resource_mut::<CursorGrab>().0 = true;
     frames(&mut app, Duration::from_millis(250), 241);
@@ -583,7 +666,7 @@ fn desktop_match_pauses_counts_hits_and_resets_for_next_player() {
     app.world_mut().write_message(Start::Next);
     frames(&mut app, dt, 1);
     let game = app.world().resource::<Round>();
-    assert_eq!(game.first, Some(1));
+    assert_eq!(game.first(), Some(1));
     assert_eq!(game.score, 0);
     assert_eq!(game.seconds(), 60);
     assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 0);
@@ -635,4 +718,152 @@ fn holding_menu_click_until_release_does_not_fire() {
     click(&mut app, ButtonState::Pressed);
     frames(&mut app, dt, 1);
     assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 1);
+}
+
+fn start_duel(opponent: edge_client::duel::Opponent) -> App {
+    use edge_client::round::{RoundPlugin, Start};
+    let mut app = configured_headless(false, None);
+    app.add_plugins(RoundPlugin);
+    app.update();
+    app.world_mut().write_message(Start::Duel(opponent));
+    app.update();
+    app
+}
+
+fn move_both_into_the_east_lane(app: &mut App) {
+    let dt = timestep(app);
+    for code in [KeyCode::KeyD, KeyCode::ArrowLeft] {
+        key(app, code, ButtonState::Pressed);
+    }
+    frames(app, dt * 5, 8);
+    for code in [KeyCode::KeyD, KeyCode::ArrowLeft] {
+        key(app, code, ButtonState::Released);
+    }
+    frames(app, dt * 5, 2);
+    for fighter in fighters(app) {
+        assert!(fighter.body.position.x > 2.8 && fighter.body.position.x < 3.5);
+    }
+}
+
+fn fighters(app: &App) -> &[edge_shared::duel::Fighter; 2] {
+    app.world()
+        .resource::<edge_client::round::Round>()
+        .duel()
+        .unwrap()
+        .game
+        .fighters()
+}
+
+#[test]
+fn second_player_can_move_with_logical_arrows_without_physical_codes() {
+    use bevy::input::keyboard::NativeKeyCode;
+    use edge_client::duel::Opponent;
+    let mut app = start_duel(Opponent::Local);
+    let dt = timestep(&app);
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::Unidentified(NativeKeyCode::Unidentified),
+            logical_key: Key::ArrowRight,
+            state,
+            window: Entity::PLACEHOLDER,
+            text: None,
+            repeat: false,
+        });
+        frames(&mut app, dt * 6, 3);
+    }
+    let [one, two] = fighters(&app);
+    assert_eq!(one.body.position.x, 0.);
+    assert!(two.body.position.x < -0.5);
+    assert!(two.body.velocity.x.abs() < 0.01);
+}
+
+#[test]
+fn local_duel_accepts_both_inputs_pauses_respawns_and_returns_to_practice() {
+    use edge_client::{
+        duel::Opponent,
+        round::{Round, Screen, Start},
+    };
+    use edge_shared::duel::{MAX_HEALTH, RESPAWN_TICKS};
+    let mut app = start_duel(Opponent::Local);
+    let dt = timestep(&app);
+    let before = target(&mut app, 0);
+    move_both_into_the_east_lane(&mut app);
+    key(&mut app, KeyCode::KeyU, ButtonState::Pressed);
+    frames(&mut app, dt, 11);
+    key(&mut app, KeyCode::KeyU, ButtonState::Released);
+    assert_eq!(fighters(&app)[1].score, 1);
+    assert_eq!(fighters(&app)[0].respawn_ticks, RESPAWN_TICKS);
+    assert_eq!(target(&mut app, 0), before);
+    key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+    frames(&mut app, dt, 6);
+    assert_eq!(app.world().resource::<Round>().screen, Screen::Pause);
+    assert_eq!(fighters(&app)[0].respawn_ticks, RESPAWN_TICKS);
+    key(&mut app, KeyCode::Escape, ButtonState::Released);
+    app.world_mut().resource_mut::<Round>().screen = Screen::Playing;
+    app.world_mut().resource_mut::<CursorGrab>().0 = true;
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt * 10, (RESPAWN_TICKS / 10) as usize);
+    assert_eq!(fighters(&app)[0].health, MAX_HEALTH);
+    assert_eq!(fighters(&app)[0].weapon.shots_fired, 0);
+    click(&mut app, ButtonState::Released);
+    key(&mut app, KeyCode::KeyD, ButtonState::Pressed);
+    frames(&mut app, dt * 5, 8);
+    key(&mut app, KeyCode::KeyD, ButtonState::Released);
+    frames(&mut app, dt * 5, 2);
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt, 11);
+    assert_eq!(fighters(&app)[0].score, 1);
+    assert_eq!(fighters(&app)[1].health, 0);
+    click(&mut app, ButtonState::Released);
+    app.world_mut().write_message(Start::Solo);
+    frames(&mut app, dt, 1);
+    assert!(app.world().resource::<Round>().duel().is_none());
+    assert_eq!(app.world().resource::<SimTick>().0, 0);
+    assert_eq!(app.world().resource::<Weapon>().state.shots_fired, 0);
+    click(&mut app, ButtonState::Pressed);
+    frames(&mut app, dt, 11);
+    assert_eq!(app.world().resource::<Round>().score, 1);
+}
+
+#[test]
+fn cpu_plays_to_a_result_and_retry_resets_both_sides() {
+    use edge_client::{
+        duel::Opponent,
+        round::{Round, Screen, Start},
+    };
+    let mut app = start_duel(Opponent::Cpu);
+    let dt = timestep(&app);
+    frames(&mut app, dt * 10, 7);
+    assert_eq!(fighters(&app)[1].weapon.shots_fired, 0);
+    frames(&mut app, dt * 10, 93);
+    assert!(fighters(&app)[1].score >= 1);
+    frames(&mut app, dt * 10, 330);
+    let game = app.world().resource::<Round>();
+    assert_eq!(game.screen, Screen::Results);
+    assert_eq!(game.outcome(), "DEFEAT");
+    assert!(!app.world().resource::<CursorGrab>().0);
+    app.world_mut().write_message(Start::Duel(Opponent::Cpu));
+    frames(&mut app, Duration::ZERO, 1);
+    assert_eq!(app.world().resource::<Round>().seconds(), 60);
+    for fighter in fighters(&app) {
+        assert_eq!(fighter.score, 0);
+        assert_eq!(fighter.health, 100);
+        assert_eq!(fighter.weapon.shots_fired, 0);
+    }
+}
+
+#[test]
+fn second_player_short_press_survives_without_a_fixed_tick() {
+    use edge_client::duel::Opponent;
+    let mut app = start_duel(Opponent::Local);
+    let dt = timestep(&app);
+    key(&mut app, KeyCode::KeyU, ButtonState::Pressed);
+    frames(&mut app, Duration::ZERO, 1);
+    key(&mut app, KeyCode::KeyU, ButtonState::Released);
+    key(&mut app, KeyCode::ArrowRight, ButtonState::Pressed);
+    frames(&mut app, dt * 10, 1);
+    assert_eq!(fighters(&app)[1].weapon.shots_fired, 1);
+    assert!(fighters(&app)[1].body.position.x < 0.);
+    // 開始時は中央の制御棟が射線を遮る。
+    assert_eq!(fighters(&app)[0].health, 100);
 }
