@@ -28,7 +28,7 @@ class PackageTests(unittest.TestCase):
         referenced = set()
         for source in (ROOT / "client/src").rglob("*.rs"):
             referenced.update(re.findall(
-                r'"((?:desktop|audio|props|weapons)/[^"]+\.(?:ogg|png|glb))"',
+                r'"((?:desktop|audio|props|weapons|textures)/[^"]+\.(?:ogg|png|glb|ktx2))"',
                 source.read_text(encoding="utf-8"),
             ))
         for name in list(referenced):
@@ -55,6 +55,8 @@ class PackageTests(unittest.TestCase):
         for asset, data in (
             ("desktop/play.ogg", None),
             ("desktop/port.png", b""),
+            ("textures/harbor/sky.ktx2", b"not a cubemap"),
+            ("textures/harbor/quay_normal.ktx2", (ROOT / "assets/textures/harbor/quay_normal.ktx2").read_bytes()[:104]),
             ("props/crate_wood_lod1.glb", b"glTFbroken"),
             ("audio/voice/ann_match_start.ogg", b"version https://git-lfs.github.com"),
         ):

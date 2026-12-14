@@ -1,4 +1,11 @@
-//! 試し撃ち用マップの配置と、当たり判定・描画への反映を扱う。
+//! 練習場と船溜まりの配置、当たり判定、港の描画を扱う。
+mod marks;
+mod material;
+mod scenery;
+mod texture;
+
+use basin::Surface;
+pub(crate) use material::HarborMaterials;
 
 use std::f32::consts::FRAC_PI_2;
 
@@ -173,13 +180,17 @@ pub struct MapRenderPlugin;
 
 impl Plugin for MapRenderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostStartup, harbor);
+        app.add_systems(PreStartup, material::prepare)
+            .add_observer(texture::finish_props)
+            .add_systems(PostStartup, harbor);
         app.add_systems(
             Startup,
             (
                 spawn_map_meshes,
                 spawn_basin,
                 spawn_props,
+                marks::spawn,
+                scenery::spawn,
                 spawn_collision_lines,
             ),
         )
@@ -192,47 +203,48 @@ impl Plugin for MapRenderPlugin {
     }
 }
 
-pub(crate) fn spawn_map_meshes(
+fn spawn_map_meshes(
     mut commands: Commands,
     map: Res<MapDef>,
+    collision: Res<MapCollision>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    paint: Res<HarborMaterials>,
 ) {
     for solid in &map.solids {
-        let size = solid.aabb.max - solid.aabb.min;
-        let center = solid.aabb.min + size * 0.5;
-        let color = match solid.look {
-            SolidLook::Floor => Color::srgb(0.29, 0.34, 0.39),
-            SolidLook::Wall => Color::srgb(0.49, 0.54, 0.58),
-            SolidLook::Block => Color::srgb(0.34, 0.62, 0.55),
-            SolidLook::Beam => Color::srgb(0.79, 0.48, 0.22),
+        let surface = match solid.look {
+            SolidLook::Floor => Surface::Floor,
+            SolidLook::Wall => Surface::Seawall,
+            SolidLook::Block => Surface::Deck,
+            SolidLook::Beam => Surface::Crane,
         };
         commands.spawn((
             Layout::Practice,
-            Mesh3d(meshes.add(Cuboid::new(size.x, size.y, size.z))),
-            MeshMaterial3d(materials.add(color)),
-            Transform::from_translation(center),
+            Mesh3d(meshes.add(texture::structure(solid.aabb, surface, &collision.0.boxes))),
+            MeshMaterial3d(paint.surfaces[&surface].clone()),
         ));
         if solid.look == SolidLook::Floor {
+            let mut marks = floor_markings(solid.aabb);
+            texture::project(&mut marks, 1.2);
             commands.spawn((
                 Layout::Practice,
-                Mesh3d(meshes.add(floor_markings(solid.aabb))),
-                MeshMaterial3d(materials.add(Color::srgb(0.42, 0.49, 0.54))),
+                Mesh3d(meshes.add(marks)),
+                MeshMaterial3d(paint.chalk.clone()),
                 NotShadowCaster,
             ));
         }
     }
-
     commands.insert_resource(GlobalAmbientLight {
-        brightness: 245.0,
+        brightness: 115.0,
+        color: Color::srgb_u8(198, 218, 234),
         ..default()
     });
     commands.spawn((
         DirectionalLight {
-            illuminance: 6500.0,
+            color: Color::srgb_u8(255, 238, 212),
+            illuminance: 8100.0,
             ..default()
         },
-        Transform::IDENTITY.looking_to(Vec3::new(-0.5, -1.0, -0.4), Vec3::Y),
+        Transform::IDENTITY.looking_to(Vec3::new(-0.5, -0.74, 0.45), Vec3::Y),
     ));
 }
 
@@ -298,42 +310,29 @@ fn show_layout(
 
 fn spawn_basin(
     mut commands: Commands,
+    collision: Res<DuelCollision>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    paint: Res<HarborMaterials>,
 ) {
-    use basin::Surface::*;
-    let cube = meshes.add(Cuboid::default());
-    let mut paint = std::collections::HashMap::new();
+    // 実寸で UV を割り当てた後、同じ材質の静止部材をまとめる。
+    let mut groups = std::collections::HashMap::<Surface, Mesh>::new();
     for part in basin::PARTS {
-        let material = paint.entry(part.surface).or_insert_with(|| {
-            let color = match part.surface {
-                Floor => Color::srgb(0.19, 0.30, 0.36),
-                Seawall => Color::srgb(0.53, 0.62, 0.67),
-                Deck => Color::srgb(0.26, 0.55, 0.55),
-                Frame => Color::srgb(0.10, 0.22, 0.30),
-                Crane => Color::srgb(1.00, 0.63, 0.08),
-                Blue => Color::srgb(0.08, 0.45, 0.85),
-                Orange => Color::srgb(0.94, 0.28, 0.10),
-                Stripe => Color::srgb(0.96, 0.78, 0.25),
-                Light => Color::srgb(0.57, 1., 0.97),
-            };
-            materials.add(StandardMaterial {
-                base_color: color,
-                emissive: if part.surface == Light {
-                    LinearRgba::rgb(0.42, 1.26, 1.27)
-                } else {
-                    LinearRgba::BLACK
-                },
-                ..default()
-            })
-        });
-        let Aabb { min, max } = part.bounds;
-        commands.spawn((
+        let mesh = texture::structure(part.bounds, part.surface, &collision.0.boxes);
+        if let Some(group) = groups.get_mut(&part.surface) {
+            group.merge(&mesh).expect("同じ面の頂点形式は共通");
+        } else {
+            groups.insert(part.surface, mesh);
+        }
+    }
+    for (surface, mesh) in groups {
+        let mut piece = commands.spawn((
             Layout::Basin,
-            Mesh3d(cube.clone()),
-            MeshMaterial3d(material.clone()),
-            Transform::from_translation((max + min) * 0.5).with_scale(max - min),
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(paint.surfaces[&surface].clone()),
         ));
+        if surface == Surface::Stripe {
+            piece.insert(NotShadowCaster);
+        }
     }
 }
 
@@ -343,7 +342,13 @@ struct PropScene {
     layout: Layout,
 }
 
-fn spawn_props(mut commands: Commands, map: Res<MapDef>, assets: Res<AssetServer>) {
+fn spawn_props(
+    mut commands: Commands,
+    map: Res<MapDef>,
+    assets: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    paint: Res<HarborMaterials>,
+) {
     for (layout, props) in [
         (Layout::Practice, map.props.as_slice()),
         (Layout::Basin, basin::PROPS),
@@ -352,12 +357,20 @@ fn spawn_props(mut commands: Commands, map: Res<MapDef>, assets: Res<AssetServer
             let rotation = Quat::from_rotation_y(f32::from(prop.quarter_turns % 4) * FRAC_PI_2);
             for level in 0..=2 {
                 let path = glb_path(prop.kind).replace("lod0", &format!("lod{level}"));
-                commands.spawn((
+                let mut scene = commands.spawn((
                     PropScene { level, layout },
                     WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(path))),
                     Transform::from_translation(prop.position).with_rotation(rotation),
                     Visibility::Hidden,
                 ));
+                if prop.kind == PropKind::ContainerSteel {
+                    // 表示距離で本体を隠したとき、文字や警戒帯だけを残さない。
+                    scene.with_child((
+                        Mesh3d(meshes.add(marks::Sheet::freight(level, prop.position.x > 0.))),
+                        MeshMaterial3d(paint.marks.clone()),
+                        NotShadowCaster,
+                    ));
+                }
             }
         }
     }
@@ -433,26 +446,17 @@ fn spawn_collision_lines(
 #[derive(Component)]
 pub(crate) struct ViewModel;
 
-/// 外壁より外側の港のシルエット。プレイ領域の衝突には影響しない。
+/// 主画面の空と霧。分割画面のカメラはこの後に設定する。
 pub(crate) fn harbor(
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    paint: Res<HarborMaterials>,
     camera: Single<Entity, With<PlayerCamera>>,
     assets: Res<AssetServer>,
 ) {
-    let sky = Color::srgb(0.65, 0.82, 0.86);
-    commands.insert_resource(ClearColor(sky));
+    commands.insert_resource(ClearColor(HarborMaterials::HAZE));
     commands
         .entity(*camera)
-        .insert(DistanceFog {
-            color: sky,
-            falloff: FogFalloff::Linear {
-                start: 18.,
-                end: 72.,
-            },
-            ..default()
-        })
+        .insert(paint.atmosphere())
         .with_child((
             ViewModel,
             WorldAssetRoot(
@@ -460,56 +464,6 @@ pub(crate) fn harbor(
             ),
             Transform::from_xyz(0.19, -0.205, -0.22).with_rotation(Quat::from_rotation_y(0.14)),
         ));
-
-    let cube = meshes.add(Cuboid::default());
-    let steel = materials.add(Color::srgb(0.13, 0.24, 0.30));
-    let ochre = materials.add(Color::srgb(0.97, 0.52, 0.13));
-    let glass = materials.add(Color::srgb(0.34, 0.56, 0.65));
-    let mut block = |pos: [f32; 3], size: [f32; 3], color: &Handle<StandardMaterial>, tilt: f32| {
-        commands.spawn((
-            Mesh3d(cube.clone()),
-            MeshMaterial3d(color.clone()),
-            Transform::from_translation(Vec3::from_array(pos))
-                .with_scale(Vec3::from_array(size))
-                .with_rotation(Quat::from_rotation_z(tilt)),
-            NotShadowCaster,
-        ));
-    };
-    for i in -5i32..=5 {
-        let x = i as f32 * 8.;
-        let height = 6. + (i * 7).rem_euclid(11) as f32;
-        block([x, height / 2., -46.], [7.6, height, 6.], &steel, 0.);
-        block([x, height - 1.5, -42.9], [7.5, 1.1, 0.15], &glass, 0.);
-        block([x - 2., height + 1., -46.], [1.5, 2., 2.], &glass, 0.);
-    }
-    for (x, z, h, sign) in [
-        (-24., -24., 17., 1.),
-        (23., -16., 13., -1.),
-        (-11., -39., 20., 1.),
-    ] {
-        for dx in [-1.5, 1.5] {
-            block([x + dx, h / 2., z], [0.7, h, 1.], &steel, 0.);
-        }
-        block([x, h, z], [5., 2., 3.], &ochre, 0.);
-        block([x + sign * 5., h + 1.5, z], [22., 0.75, 1.], &ochre, 0.);
-        block([x, h + 3., z], [0.45, 6., 0.45], &steel, 0.);
-        block(
-            [x + sign * 6., h + 3.7, z],
-            [13., 0.18, 0.2],
-            &steel,
-            -sign * 0.33,
-        );
-        let tip = x + sign * 13.;
-        block([tip, h - 1., z], [0.1, 5., 0.1], &steel, 0.);
-        block([tip, h - 4.5, z], [4., 2., 2.], &glass, 0.);
-    }
-    for i in -5..=5 {
-        let z = i as f32 * 5. - 8.;
-        for x in [-19.56, 19.56] {
-            block([x, 2., z], [0.07, 4., 0.4], &steel, 0.);
-            block([x, 4., z], [0.12, 0.25, 5.], &ochre, 0.);
-        }
-    }
 }
 
 #[cfg(test)]
