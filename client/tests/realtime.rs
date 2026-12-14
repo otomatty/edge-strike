@@ -250,6 +250,14 @@ fn two_desktops_join_move_respawn_and_see_opposite_results() {
         assert_eq!(status(app), Status::Finished);
         assert_eq!(round(app).screen, Screen::Results);
         assert_eq!(round(app).outcome(), outcome);
+        let history = round(app).duel().unwrap().recent_scores();
+        assert_eq!(history.lines().count(), 3);
+        let latest = history.lines().next().unwrap();
+        assert!(latest.ends_with(if scores == [5, 0] {
+            "YOU > RIVAL   5-0"
+        } else {
+            "RIVAL > YOU   0-5"
+        }));
         assert_eq!(
             round(app)
                 .duel()
