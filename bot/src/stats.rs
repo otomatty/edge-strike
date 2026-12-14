@@ -2,6 +2,7 @@ use std::{cmp::Reverse, collections::HashMap, time::Duration};
 
 use crate::{
     Args,
+    cost::Usage,
     record::{Kind, Record},
     session::Traffic,
 };
@@ -261,7 +262,6 @@ impl Summary {
             connected,
         );
 
-        let sent = traffic.hello + traffic.inputs + traffic.pings;
         println!(
             "送信 入力 {} 件、ping {} 件、Hello {} 件、計 {} バイト",
             traffic.inputs, traffic.pings, traffic.hello, traffic.sent_bytes
@@ -283,7 +283,8 @@ impl Summary {
             "受信 {} 件、{} バイト",
             traffic.received, traffic.received_bytes
         );
-        let requests = sent as f64 / 20.0 + connected as f64;
+        let usage = Usage::new(connected, traffic);
+        let requests = usage.requests();
         println!(
             "DO リクエスト数の見積もり {requests:.2} 件 (受信 20 件を 1 リクエストと数える。出典は docs/measurement.md)"
         );
@@ -302,6 +303,9 @@ impl Summary {
         println!("接続成功 {connected} 体、接続失敗 {failed} 体、途中切断 {interrupted} 体");
         if self.succeeded(args, traffic) {
             println!("判定 成功 (全 {connected} 体が接続し、途中切断なし)");
+            if args.estimate_cost {
+                usage.print_estimate();
+            }
         } else {
             let snapshots = if self.snapshots == 0 {
                 "、Snapshot 0 件"
@@ -309,6 +313,9 @@ impl Summary {
                 ""
             };
             println!("判定 失敗 (接続失敗 {failed} 体、途中切断 {interrupted} 体{snapshots})");
+            if args.estimate_cost {
+                println!("失敗した計測のため月額の試算を省略します");
+            }
         }
         println!("CSV {}", args.out.display());
     }

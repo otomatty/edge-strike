@@ -39,6 +39,7 @@ pub(crate) struct Window {
 
 #[derive(Default)]
 pub(crate) struct Traffic {
+    pub room_time: Duration,
     pub hello: u64,
     pub inputs: u64,
     pub pings: u64,
@@ -53,6 +54,8 @@ pub(crate) struct Traffic {
 
 impl AddAssign for Traffic {
     fn add_assign(&mut self, other: Self) {
+        // 全員が同じ部屋で共通の締切まで計測する。時間を人数分足さない。
+        self.room_time = self.room_time.max(other.room_time);
         self.hello += other.hello;
         self.inputs += other.inputs;
         self.pings += other.pings;
@@ -119,8 +122,8 @@ pub(crate) async fn run(
     let socket = session.prepare(&url).await;
     drop(ready);
 
-    let mut socket = match socket {
-        Ok(socket) => socket,
+    let (mut socket, welcomed_at) = match socket {
+        Ok(ready) => ready,
         Err(end) => {
             session.record(Instant::now(), end);
             return session.traffic;
@@ -166,6 +169,7 @@ pub(crate) async fn run(
             end
         }
     };
+    session.traffic.room_time = ended_at.duration_since(welcomed_at);
     session.record(ended_at, end);
     close(&mut socket).await;
     session.traffic
@@ -181,7 +185,7 @@ struct Session {
 }
 
 impl Session {
-    async fn prepare(&mut self, url: &str) -> Result<Socket, Kind> {
+    async fn prepare(&mut self, url: &str) -> Result<(Socket, Instant), Kind> {
         let begin = Instant::now();
         // ping や入力の小さな送信が TCP の ACK 待ちで遅れないようにする。
         let (mut socket, _) = time::timeout(
@@ -236,7 +240,7 @@ impl Session {
                 rtt: at.duration_since(begin),
             },
         );
-        Ok(socket)
+        Ok((socket, at))
     }
 
     async fn wait_for_start(

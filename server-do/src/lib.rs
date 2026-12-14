@@ -1,4 +1,6 @@
 mod room;
+#[cfg(any(test, feature = "usage-log"))]
+mod usage;
 
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
@@ -193,6 +195,8 @@ struct ActiveRoom {
     room: Room,
     sockets: [Option<WebSocket>; MAX_PLAYERS],
     timer: Option<TickTimer>,
+    #[cfg(feature = "usage-log")]
+    usage: usage::Usage,
 }
 
 impl ActiveRoom {
@@ -271,6 +275,13 @@ impl ActiveRoom {
     fn remove_socket(&mut self, ws: &WebSocket) {
         if let Some(id) = self.player_id(ws) {
             self.sockets[usize::from(id.0)] = None;
+            #[cfg(feature = "usage-log")]
+            if self.room.player_count() == 1 {
+                let summary = self
+                    .usage
+                    .finish(Date::now().as_millis(), self.room.inputs_received);
+                console_log!("{}", summary);
+            }
             self.room.leave(id);
             if self.room.player_count() == 0 {
                 self.timer = None;
@@ -297,6 +308,8 @@ impl MatchRoom {
                 && active.room.restore_player(id, settings)
             {
                 active.sockets[usize::from(id.0)] = Some(ws);
+                #[cfg(feature = "usage-log")]
+                active.usage.join(Date::now().as_millis(), true);
             }
         }
         drop(active);
@@ -349,6 +362,8 @@ impl MatchRoom {
             return Err(error);
         }
         active.sockets[usize::from(id.0)] = Some(server);
+        #[cfg(feature = "usage-log")]
+        active.usage.join(Date::now().as_millis(), false);
         drop(active);
         ActiveRoom::start(&self.active);
         Response::from_websocket(client)
@@ -415,6 +430,8 @@ impl DurableObject for MatchRoom {
         message: WebSocketIncomingMessage,
     ) -> Result<()> {
         self.restore();
+        #[cfg(feature = "usage-log")]
+        self.active.borrow_mut().usage.receive();
         let message = match message {
             WebSocketIncomingMessage::Binary(bytes) => ClientMessage::decode(&bytes).ok(),
             WebSocketIncomingMessage::String(_) => None,
