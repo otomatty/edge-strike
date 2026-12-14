@@ -164,7 +164,7 @@ cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 
 | `kind` | 記録の種類。`gap_at_start` は最初の `snapshot` の直前に同じ受信時刻で記録する。`gap_at_end` は直後の `closed` / `error` と同じ終了時刻で記録する。`ping_timeout` は、Ping が `--ping-timeout-ms` 以内に返らなかったとき（検出した時刻）と、計測終了・切断の時点で未応答だったとき（終了時刻）に記録する | 全行 |
 | `server_tick` | 受信した Snapshot のティック番号。`gap_at_start` は最初、`gap_at_end` は最後に受信した番号（受信なしなら空欄） | `snapshot`、`gap_at_start`、`gap_at_end` |
 | `tick_gap` | 同じボットの前回受信からのティック番号差。`timer=timeout` が予定を飛ばすと `1 + 飛ばした数` になる | `snapshot`（初回は空欄） |
-| `interval_ms` | 前回 Snapshot 受信からの間隔。`gap_at_start` は計測開始と準備中の最後の受信のうち遅い方から初回受信まで。`gap_at_end` は最後の受信から終了まで（受信なしなら計測開始から） | `snapshot`（初回は空欄）、`gap_at_start`、`gap_at_end` |
+| `interval_ms` | 前回 Snapshot 受信からの間隔。`gap_at_start` は計測開始から初回受信まで。`gap_at_end` は最後の受信から終了まで（受信なしなら計測開始から） | `snapshot`（初回は空欄）、`gap_at_start`、`gap_at_end` |
 | `rtt_ms` | 接続開始から Welcome 受信まで、または Ping から Pong まで | `connected`、`pong`（差を計算できたとき） |
 | `ack_delay_ms` | Input 送信から、その ack を含む Snapshot 受信まで | `snapshot`（ack の連番が増え、差を計算できたとき） |
 | `bytes` | 受信したバイナリメッセージのバイト数 | `snapshot`、`pong` |
@@ -188,6 +188,8 @@ cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 
 往復遅延の送信時刻は送信処理の前に読むので、送信待ちの時間も含む。返らなかった Ping は分布に入らないので、未応答の件数と合わせて読む。
 
 要約の時間集計は記録時刻が `--warmup-secs` 経過後の行を対象にする。百分位は最近傍順位法で、昇順の `ceil(p × n / 100)` 番目（`p` は百分率）。Snapshot 期待件数は `名目の --tick-hz × 対象秒数 × 接続成功数`。ウォームアップ後の対象秒数は `max(0, duration-secs − warmup-secs)`。
+
+全員の準備後に決めた共通の開始時刻以降の Snapshot を集計する。開始通知の受け取りと重なった Snapshot はボット側の受信時刻で区別し、開始前のものだけを除外する。
 
 最長の受信間隔と停止の回数は、開始から最初の受信までと、最後の受信から終了までの無音も含む。受信間隔の分布は計測中の連続する Snapshot の間隔だけで集計する。
 

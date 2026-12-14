@@ -131,14 +131,11 @@ pub(crate) async fn run(
     };
 
     let (ended_at, outcome) = match session.wait_for_start(&mut socket, &mut start).await {
-        Ok((window, preparation_snapshot)) => {
-            let gap_start = window
-                .start
-                .max(preparation_snapshot.unwrap_or(window.start));
+        Ok((window, buffered)) => {
             let mut last_snapshot = None;
             let result = time::timeout_at(
                 window.deadline.into(),
-                session.measure(&mut socket, &args, window, gap_start, &mut last_snapshot),
+                session.measure(&mut socket, &args, window, buffered, &mut last_snapshot),
             )
             .await;
             let now = Instant::now();
@@ -247,20 +244,20 @@ impl Session {
         &mut self,
         socket: &mut Socket,
         start: &mut watch::Receiver<Option<Window>>,
-    ) -> Result<(Window, Option<Instant>), Kind> {
-        let mut last_snapshot = None;
+    ) -> Result<(Window, Option<Received>), Kind> {
+        let mut buffered: Option<Received> = None;
         loop {
             if let Some(window) = *start.borrow_and_update() {
-                return Ok((window, last_snapshot));
+                return Ok((window, buffered.filter(|frame| frame.at >= window.start)));
             }
 
-            // 準備中の Snapshot が受信バッファーにたまらないように読み捨てる。
+            // 通知と受信が重なる場合に備え、開始時刻を再確認するまで最後の 1 件を残す。
             tokio::select! {
                 biased;
                 result = start.changed() => result.map_err(|_| error("計測開始が取り消されました"))?,
                 frame = self.receive(socket) => {
-                    if let Some(Received { at, message: ServerMessage::Snapshot(_), .. }) = frame? {
-                        last_snapshot = Some(at);
+                    if let Some(snapshot @ Received { message: ServerMessage::Snapshot(_), .. }) = frame? {
+                        buffered = Some(snapshot);
                     }
                 }
             }
@@ -272,7 +269,7 @@ impl Session {
         socket: &mut Socket,
         args: &Args,
         window: Window,
-        gap_start: Instant,
+        mut buffered: Option<Received>,
         last_snapshot: &mut Option<(u32, Instant)>,
     ) -> Result<(), Kind> {
         let mut input_tick = ticker(window.start, args.input_hz);
@@ -307,7 +304,12 @@ impl Session {
                     self.send(socket, message).await?;
                     self.pending_pings.push_back((ping_seq, sent_at));
                 }
-                result = self.receive(socket) => {
+                result = async {
+                    if let Some(frame) = buffered.take() {
+                        return Ok(Some(frame));
+                    }
+                    self.receive(socket).await
+                } => {
                     let Some(frame) = result? else { continue };
                     if frame.at >= window.deadline {
                         break;
@@ -322,7 +324,7 @@ impl Session {
                             } else {
                                 initial_gap = Some(Kind::GapAtStart {
                                     tick: snapshot.tick,
-                                    interval: frame.at.duration_since(gap_start),
+                                    interval: frame.at.duration_since(window.start),
                                 });
                                 (None, None)
                             };
@@ -880,6 +882,15 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn session_records_silence_at_start_and_through_deadline() {
+        verify_start_boundary(false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn snapshot_received_after_start_but_before_notification_is_counted_once() {
+        verify_start_boundary(true).await;
+    }
+
+    async fn verify_start_boundary(delayed_notification: bool) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (preparation_tx, preparation_rx) = tokio::sync::oneshot::channel();
@@ -909,7 +920,7 @@ mod tests {
             .encode(&mut bytes);
             socket.send(Message::Binary(bytes.into())).await.unwrap();
             socket.send(Message::Ping(Vec::new().into())).await.unwrap();
-            // 準備中の Snapshot が読み捨てられたことを、後続 Ping への応答で確かめる。
+            // 開始通知を送る前に Snapshot が読み取られたことを、後続 Ping への応答で確かめる。
             while let Some(message) = socket.next().await {
                 if matches!(message.unwrap(), Message::Pong(_)) {
                     preparation_tx.send(()).unwrap();
@@ -971,8 +982,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let start = Instant::now();
-        let deadline = start + Duration::from_millis(1200);
+        let now = Instant::now();
+        let start = if delayed_notification { epoch } else { now };
+        let deadline = now + Duration::from_millis(1200);
         start_tx.send_replace(Some(Window { start, deadline }));
 
         let traffic = time::timeout(Duration::from_secs(3), task)
@@ -988,6 +1000,39 @@ mod tests {
         let records: Vec<_> = std::iter::from_fn(|| records_rx.try_recv().ok())
             .flat_map(RecordBatch::into_records)
             .collect();
+        let elapsed: Duration = records
+            .iter()
+            .filter_map(|record| match record.kind {
+                Kind::GapAtStart { interval, .. } | Kind::GapAtEnd { interval, .. } => {
+                    Some(interval)
+                }
+                Kind::Snapshot { interval, .. } => interval,
+                _ => None,
+            })
+            .sum();
+        assert_eq!(elapsed, deadline.duration_since(start));
+        if delayed_notification {
+            let [_, start_gap, first, second, _, _, _, _] = &records[..] else {
+                panic!("開始通知と重なった Snapshot を含めて 4 件必要です");
+            };
+            assert!(
+                matches!(start_gap.kind, Kind::GapAtStart { tick: 0, interval } if interval == first.t)
+            );
+            assert!(matches!(
+                first.kind,
+                Kind::Snapshot {
+                    tick: 0,
+                    interval: None,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                second.kind,
+                Kind::Snapshot { tick: 1, gap: Some(1), interval: Some(interval), .. }
+                    if interval == second.t - first.t
+            ));
+            return;
+        }
         let [_, start_gap, first_snapshot, _, last_snapshot, gap, closed] = &records[..] else {
             panic!("接続、開始時の受信間隔、Snapshot 3 件、終了時の受信間隔、切断の記録が必要です");
         };
