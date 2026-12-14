@@ -42,6 +42,7 @@ pub(crate) struct Traffic {
     pub received: u64,
     pub sent_bytes: u64,
     pub received_bytes: u64,
+    pub discarded_state_bytes: u64,
     pub interrupted: u32,
 }
 
@@ -58,6 +59,7 @@ impl AddAssign for Traffic {
         self.received += other.received;
         self.sent_bytes += other.sent_bytes;
         self.received_bytes += other.received_bytes;
+        self.discarded_state_bytes += other.discarded_state_bytes;
         self.interrupted += other.interrupted;
     }
 }
@@ -161,6 +163,9 @@ pub(crate) async fn run(
         }
     };
     session.traffic.room_time = ended_at.duration_since(welcomed_at);
+    if let Socket::Realtime(link) = &socket {
+        session.traffic.discarded_state_bytes = link.discarded_state_bytes();
+    }
     session.record(ended_at, end);
     socket.close().await;
     session.traffic

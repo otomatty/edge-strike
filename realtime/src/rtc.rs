@@ -206,9 +206,11 @@ impl Pipe {
 
     /// 中継専用。古い状態や期限のある応答を、空きを待って送り直さない。
     /// 送信元の送信件数とバイト数は通常の send で受理を確認してから集計する。
-    pub async fn forward_lossy(&self, bytes: &[u8]) -> Result<()> {
+    /// 送信枠の不足で破棄した場合は false を返す。
+    pub async fn forward_lossy(&self, bytes: &[u8]) -> Result<bool> {
         match self.channel.try_send(Self::payload(bytes)?).await {
-            Ok(()) | Err(RtcError::ErrSendBufferFull) => Ok(()),
+            Ok(()) => Ok(true),
+            Err(RtcError::ErrSendBufferFull) => Ok(false),
             Err(error) => Err(error.into()),
         }
     }
@@ -254,16 +256,16 @@ mod tests {
             tokio::try_join!(relay.connected(), peer.connected())?;
             let (relay, mut peer) = tokio::try_join!(relay.channel(3), peer.channel(3))?;
 
-            relay.forward_lossy(b"old1").await?;
+            assert!(relay.forward_lossy(b"old1").await?);
             let error = relay.send(b"full").await.unwrap_err();
             assert!(matches!(
                 error.downcast_ref::<RtcError>(),
                 Some(RtcError::ErrSendBufferFull)
             ));
-            relay.forward_lossy(b"skip").await?;
+            assert!(!relay.forward_lossy(b"skip").await?);
             assert_eq!(peer.recv().await?, b"old1"[..]);
             relay.channel.writable().await?;
-            relay.forward_lossy(b"new2").await?;
+            assert!(relay.forward_lossy(b"new2").await?);
             assert_eq!(peer.recv().await?, b"new2"[..]);
 
             assert!(relay.forward_lossy(&[]).await.is_err());
