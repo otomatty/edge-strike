@@ -255,9 +255,12 @@ impl Default for ControlSettings {
 #[derive(Parser, Debug)]
 #[command(name = "edge-strike")]
 pub struct Cli {
-    /// ループバックの中継を使い、この部屋で通信対戦を開始する
+    /// この部屋で通信対戦を開始する
     #[arg(long, value_name = "NAME")]
-    pub realtime_room: Option<crate::duel::Room>,
+    realtime_room: Option<crate::duel::Room>,
+    /// 信頼する中継のルート（既定は ws://127.0.0.1:8790、外部は wss のみ）
+    #[arg(long, value_name = "URL", requires = "realtime_room")]
+    relay_url: Option<edge_realtime::Endpoint>,
     #[arg(long, default_value = "edge-strike.ron", value_name = "PATH")]
     config: PathBuf,
     #[arg(long, value_name = "DIR")]
@@ -348,6 +351,12 @@ struct FileSettings {
 }
 
 impl Cli {
+    pub fn realtime_room(&self) -> Option<crate::duel::Room> {
+        self.realtime_room
+            .clone()
+            .map(|room| room.with_relay(self.relay_url.clone().unwrap_or_default()))
+    }
+
     pub fn preferences(&self) -> Preferences {
         Preferences(self.config.with_extension("local.ron"))
     }

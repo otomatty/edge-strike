@@ -26,6 +26,15 @@ fn room_cannot_change_the_endpoint_or_query() {
     }
     let room: Room = "dock_12-A".parse().unwrap();
     assert_eq!(room.name(), "dock_12-A");
+    assert_eq!(
+        room.url(),
+        "ws://127.0.0.1:8790/room/dock_12-A/ws?map=duel&tick_hz=60&timer=timeout"
+    );
+    let remote = room.with_relay("wss://relay.example.com:8443/".parse().unwrap());
+    assert_eq!(
+        remote.url(),
+        "wss://relay.example.com:8443/room/dock_12-A/ws?map=duel&tick_hz=60&timer=timeout"
+    );
 }
 
 #[test]

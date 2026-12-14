@@ -1,4 +1,6 @@
 //! デスクトップと計測ボットで共用する Realtime SFU の接続処理。
+mod endpoint;
+pub use endpoint::Endpoint;
 mod protocol;
 pub use protocol::Mode;
 pub mod rtc;
@@ -73,6 +75,10 @@ impl Link {
             bail!("SFU のオファーがありません")
         };
         if local {
+            ensure!(
+                control.get_ref().get_ref().peer_addr()?.ip().is_loopback(),
+                "ローカル SFU を指定できるのは同じ PC の中継だけです"
+            );
             signaling::check_local_sdp(&sdp)?;
         }
         let mut peer = Peer::new(local, reserved).await?;

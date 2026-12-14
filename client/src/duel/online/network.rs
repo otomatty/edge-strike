@@ -35,10 +35,7 @@ impl Network {
     pub fn connect(room: &Room) -> Self {
         let (commands, input) = watch::channel(Command::default());
         let (output, updates) = watch::channel(Update::Connecting);
-        let url = format!(
-            "ws://127.0.0.1:8790/room/{}/ws?map=duel&tick_hz=60&timer=timeout",
-            room.name()
-        );
+        let url = room.url();
         let worker = std::thread::Builder::new()
             .name("edge-duel".to_string())
             .spawn(move || {

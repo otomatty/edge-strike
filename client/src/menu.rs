@@ -376,7 +376,7 @@ fn draw(
             let detail = match (round.duel(), round.first()) {
                 (Some(duel), _) => match duel.network_status() {
                     Some(Status::Unavailable) => {
-                        "CHECK RELAY   /   127.0.0.1:8790   +   ROOM".into()
+                        "CHECK RELAY ADDRESS   /   ROOM MAY BE FULL".into()
                     }
                     Some(Status::Interrupted) => "NO MATCH DATA   /   REJOIN TO RETRY".into(),
                     Some(Status::Abandoned) => "PLAYER LEFT OR TIMED OUT".into(),
