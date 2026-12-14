@@ -35,6 +35,26 @@ cargo run --locked --release -p edge-relay
 
 中継は `127.0.0.1:8790` だけで待ち受ける。既定ではローカルに SFU の代役を置き、2本の独立した WebRTC 接続間で転送する。ID 3 と 4 を使い、両端の割り当てが異なる場合も検証する。DO への接続先は `--upstream` で固定する。検証用のローカル WS または WSS のルートだけを受け付ける。
 
+## 同じボットで比べる
+
+サーバーと中継を上の手順で起動したまま、もう1つの端末から同じビルドのボットを使い、条件ごとに別の空の部屋へ接続する。
+
+```sh
+cargo run --locked --release -p edge-bot -- --players 8 --duration-secs 60 --room direct-01 --out out/direct-01.csv
+cargo run --locked --release -p edge-bot -- --transport realtime --players 8 --duration-secs 60 --room realtime-01 --out out/realtime-01.csv
+```
+
+| オプション | 接続先の既定値 | 試合データ |
+|---|---|---|
+| `--transport websocket`（既定） | `ws://127.0.0.1:8787` | DO への WebSocket 直結 |
+| `--transport realtime` | `ws://127.0.0.1:8790` | 中継を通る DataChannel |
+
+`--url` でルートを変更できる。Realtime のときは中継の URL を使う。出力にはボット0が確認した経路を記録し、ローカルの代役と実際の SFU を区別する。CSV の形式は既存と共通で、ファイル名を経路ごとに分ける。
+
+- `connected` は交渉開始から Welcome 受信まで。交渉とチャンネル準備を含み、試合中の通信遅延は `pong` で見る。
+- 全員の接続と途中切断に加え、各ボットが計測中に少なくとも1回は Snapshot を受け取ったことを検査する。制御経路だけが開き、データを受け取れない参加者がいる場合は失敗する。ウォームアップを含めて判定し、成否と性能の合格基準は分ける。
+- アプリのバイナリの送受信数に、シグナリングや WebRTC 内部のパケットは含まない。Realtime 経由の送信数は DO の受信数と一致しない場合がある。課金の比較は実際の SFU と中継を配置してから行う。
+
 ## Cloudflare Realtime を使う場合
 
 ここからは SFU アプリを用意した後の確認手順。今回のローカル検証では実施していない。中継を起動するときに `--cloudflare-app` でアプリ ID を指定し、シークレット管理ツールから App Secret を標準入力に1行だけ渡す。引数・リポジトリ・クライアントへ秘密情報を含めない。実際の SFU を使うと外部への通信と利用料金が発生し得る。

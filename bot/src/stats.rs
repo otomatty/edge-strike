@@ -79,11 +79,13 @@ pub(crate) struct Summary {
     skipped_ticks: u64,
     worst_interval_p99: Option<(u32, Duration)>,
     bots_without_intervals: usize,
+    bots_without_snapshots: usize,
     fewest_snapshots: Option<(u32, u64)>,
 }
 
 #[derive(Default)]
 struct BotSamples {
+    received: bool,
     snapshots: u64,
     intervals: Vec<Duration>,
 }
@@ -119,6 +121,7 @@ impl Summary {
             skipped_ticks: 0,
             worst_interval_p99: None,
             bots_without_intervals: 0,
+            bots_without_snapshots: 0,
             fewest_snapshots: None,
         };
         let mut by_bot: HashMap<_, BotSamples> = summary
@@ -138,6 +141,10 @@ impl Summary {
                     ack_delay,
                 } => {
                     summary.snapshots += 1;
+                    // 制御経路で接続できても、個別の DataChannel だけが無音の場合がある。
+                    if let Some(samples) = by_bot.get_mut(&bot) {
+                        samples.received = true;
+                    }
                     if t < cutoff {
                         continue;
                     }
@@ -175,6 +182,7 @@ impl Summary {
             .iter()
             .map(|(&bot, samples)| (bot, samples.snapshots))
             .min_by_key(|&(bot, count)| (count, bot));
+        summary.bots_without_snapshots = by_bot.values().filter(|b| !b.received).count();
         summary.bots_without_intervals = by_bot
             .values()
             .filter(|samples| samples.intervals.is_empty())
@@ -205,10 +213,22 @@ impl Summary {
     pub(crate) fn succeeded(&self, args: &Args, traffic: &Traffic) -> bool {
         self.connected.len() == args.players as usize
             && traffic.interrupted == 0
+            && self.bots_without_snapshots == 0
             && self.snapshots != 0
     }
 
     pub(crate) fn print(mut self, args: &Args, traffic: &Traffic) {
+        if args.transport == crate::Transport::Realtime {
+            println!(
+                "DO 料金の試算はボットの送信数を基準とし、途中の欠落や SFU と中継の料金は含みません。"
+            );
+        }
+        if self.bots_without_snapshots > 0 {
+            println!(
+                "接続後に Snapshot が届かなかったボット {} 体",
+                self.bots_without_snapshots
+            );
+        }
         println!("ウォームアップ後の集計 (ミリ秒)");
         println!("指標 | 件数 | 平均 | 中央値 | p95 | p99 | 最大");
         print_metric("受信間隔", &mut self.interval);
@@ -421,17 +441,20 @@ mod tests {
     }
 
     #[test]
-    fn success_requires_all_connections_no_interruptions_and_a_snapshot() {
+    fn success_requires_each_player_to_receive_a_snapshot() {
         let args = Args::parse_from(["edge-bot", "--players", "2"]);
         for (connected, interrupted, snapshots, expected) in [
-            (2, 0, 1, true),
+            (2, 0, 2, true),
+            (2, 0, 1, false),
             (1, 0, 1, false),
             (2, 1, 1, false),
             (2, 0, 0, false),
         ] {
             let samples = Samples {
                 connected: (0..connected).map(|bot| (bot, 30)).collect(),
-                timings: (0..snapshots).map(|_| snapshot(0, 500, 33, 1)).collect(),
+                timings: (0..snapshots)
+                    .map(|bot| snapshot(bot, 500, 33, 1))
+                    .collect(),
             };
             let traffic = Traffic {
                 interrupted,
