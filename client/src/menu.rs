@@ -3,7 +3,7 @@ use crate::{
     input::CursorGrab,
     player::PlayerCamera,
     round::{GOAL, Round, Screen, Start, begin},
-    settings::{Choices, Preferences, Settings},
+    settings::{Preferences, Settings},
     weapon::Weapon,
 };
 use bevy::{picking::hover::Hovered, prelude::*, text::FontSize, ui::GlobalZIndex};
@@ -132,22 +132,29 @@ fn configure(
     mut camera: Single<&mut Projection, With<PlayerCamera>>,
     path: Option<Res<Preferences>>,
     mut failed: ResMut<SaveFailed>,
+    mut previous: Local<Option<Settings>>,
 ) {
-    if !settings.is_changed() || settings.is_added() {
+    if !settings.is_changed() {
         return;
     }
+    let Some(before) = previous.as_ref() else {
+        *previous = Some(settings.clone());
+        return;
+    };
     if let Projection::Perspective(p) = &mut **camera {
         p.fov = settings.graphics.fov_degrees.to_radians();
     }
     let Some(path) = path else { return };
-    let choices = Choices {
-        fov: Some(settings.graphics.fov_degrees),
-        fps: Some(settings.graphics.fps_limit),
-        sensitivity: Some(settings.controls.mouse_sensitivity),
-        invert: Some(settings.controls.invert_y),
-        volume: Some(settings.audio.volume),
+    failed.0 = match path.save_changes(before, &settings) {
+        Ok(()) => {
+            *previous = Some(settings.clone());
+            false
+        }
+        Err(error) => {
+            warn!("設定を保存できませんでした ({}): {error}", path.0.display());
+            true
+        }
     };
-    failed.0 = path.save(&choices).is_err();
 }
 
 fn label(text: impl Into<String>, size: f32, color: Color) -> impl Bundle {
