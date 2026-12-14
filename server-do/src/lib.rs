@@ -581,16 +581,22 @@ impl DurableObject for MatchRoom {
             Action::Join(settings) => self.admit(ws, settings)?,
             Action::Input(id, frame) => self.active.borrow_mut().room.receive_input(id, frame),
             Action::Ping {
+                id,
                 seq,
                 client_time_us,
-            } => send_message(
-                &ws,
-                ServerMessage::Pong {
-                    seq,
-                    client_time_us,
-                    server_time_ms: now,
-                },
-            )?,
+            } => {
+                if let Some(game) = &mut self.active.borrow_mut().duel {
+                    game.ping(id, now);
+                }
+                send_message(
+                    &ws,
+                    ServerMessage::Pong {
+                        seq,
+                        client_time_us,
+                        server_time_ms: now,
+                    },
+                )?;
+            }
             Action::Close(code, reason) => self.disconnect(&ws, Some(code), Some(reason)),
         }
         Ok(())

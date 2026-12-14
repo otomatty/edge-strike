@@ -17,7 +17,8 @@ const FINAL_MS: u64 = 3_000;
 struct Controller {
     latest: Command,
     applied: Command,
-    last_ms: Option<u64>,
+    last_seen: Option<u64>,
+    last_input: Option<u64>,
 }
 
 impl Controller {
@@ -26,7 +27,8 @@ impl Controller {
             return false;
         }
         self.latest = command;
-        self.last_ms = Some(now);
+        self.last_seen = Some(now);
+        self.last_input = Some(now);
         true
     }
 
@@ -34,7 +36,7 @@ impl Controller {
         let mut input = self.latest.after(&self.applied);
         self.applied = self.latest;
         if self
-            .last_ms
+            .last_input
             .is_none_or(|at| now.saturating_sub(at) >= STOP_INPUT_MS)
         {
             // 通信が止まったときに移動と押しっぱなしだけが延々と続くことを避ける。
@@ -84,9 +86,14 @@ impl Match {
 
     pub(super) fn join(&mut self, id: PlayerId, now: u64) {
         self.controls[usize::from(id.0)] = Controller {
-            last_ms: Some(now),
+            last_seen: Some(now),
             ..Default::default()
         };
+    }
+
+    /// 描画が重い間に通信だけが生きていても、移動や操作を延長しない。
+    pub(super) fn ping(&mut self, id: PlayerId, now: u64) {
+        self.controls[usize::from(id.0)].last_seen = Some(now);
     }
 
     pub(super) fn receive(&mut self, id: PlayerId, command: Command, now: u64) -> bool {
@@ -115,7 +122,7 @@ impl Match {
             return (now.saturating_sub(end) < FINAL_MS).then_some(&self.state);
         }
         let timed_out = self.controls.iter().any(|c| {
-            c.last_ms
+            c.last_seen
                 .is_some_and(|at| now.saturating_sub(at) >= DISCONNECT_MS)
         });
         if timed_out || (self.waiting() && now.saturating_sub(self.created) >= WAIT_MS) {

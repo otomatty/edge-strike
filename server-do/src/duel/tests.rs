@@ -112,3 +112,34 @@ fn movement_score_respawn_and_final_result_are_authoritative() {
     assert_eq!(repeated.game.outcome(), Some(Outcome::First));
     assert!(game.advance(3900, 63_100).is_none());
 }
+
+#[test]
+fn ping_does_not_start_the_match_or_extend_movement() {
+    let mut game = joined();
+    for id in [PlayerId(0), PlayerId(1)] {
+        game.ping(id, 4000);
+    }
+    assert_eq!(game.advance(1, 5500).unwrap().phase, Phase::Waiting);
+    let pressed = frame(Input {
+        movement: MoveInput {
+            forward: 1.0,
+            ..Default::default()
+        },
+        weapon: WeaponInput {
+            trigger_held: true,
+            ..Default::default()
+        },
+    });
+    for id in [PlayerId(0), PlayerId(1)] {
+        game.receive(id, pressed, 5501);
+    }
+    assert_eq!(game.advance(2, 5501).unwrap().phase, Phase::Playing);
+    for id in [PlayerId(0), PlayerId(1)] {
+        game.ping(id, 8000);
+    }
+    let input = game.controls[0].take(8001);
+    assert_eq!(input.movement.forward, 0.);
+    assert!(!input.weapon.trigger_held);
+    assert_eq!(game.advance(3, 10_600).unwrap().phase, Phase::Playing);
+    assert_eq!(game.advance(4, 13_000).unwrap().phase, Phase::Abandoned);
+}

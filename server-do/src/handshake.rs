@@ -23,7 +23,11 @@ pub(super) enum Action {
     Join(Settings),
     Input(PlayerId, InputFrame),
     Duel(PlayerId, Command),
-    Ping { seq: u32, client_time_us: u64 },
+    Ping {
+        id: PlayerId,
+        seq: u32,
+        client_time_us: u64,
+    },
     Close(u16, &'static str),
 }
 
@@ -61,12 +65,13 @@ impl State {
             }
             (Self::Joined(id, _), Some(ClientMessage::Input(frame))) => Action::Input(id, frame),
             (
-                Self::Joined(..),
+                Self::Joined(id, _),
                 Some(ClientMessage::Ping {
                     seq,
                     client_time_us,
                 }),
             ) => Action::Ping {
+                id,
                 seq,
                 client_time_us,
             },
@@ -200,6 +205,7 @@ mod tests {
         assert_eq!(
             joined.receive(Some(PING), 20_000),
             Action::Ping {
+                id: PlayerId(4),
                 seq: 1,
                 client_time_us: 50
             }
