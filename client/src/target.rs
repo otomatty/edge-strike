@@ -160,6 +160,7 @@ fn attach_target_meshes(
 }
 
 fn present_targets(
+    round: Option<Res<crate::round::Round>>,
     time: Res<Time>,
     materials: Res<TargetMaterials>,
     mut hits: MessageReader<TargetHit>,
@@ -171,6 +172,13 @@ fn present_targets(
         &mut Transform,
     )>,
 ) {
+    if round.is_some_and(|round| round.duel().is_some()) {
+        for (_, mut flash, _, mut visibility, _) in &mut targets {
+            visibility.set_if_neq(Visibility::Hidden);
+            flash.0 = 0.;
+        }
+        return;
+    }
     for (_, mut flash, ..) in &mut targets {
         if flash.0 > 0.0 {
             flash.0 = (flash.0 - time.delta_secs()).max(0.0);

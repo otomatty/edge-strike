@@ -515,17 +515,14 @@ fn apply_camera_graphics(
     if let Projection::Perspective(perspective) = &mut *projection {
         perspective.far = graphics.view_distance;
     }
-    if graphics.resolution_scale >= 1.0 {
-        return;
-    }
-
-    // 3D を小さな画像に描き、実寸のウィンドウへ HUD の背景として合成する。
+    camera.order = -2;
+    // 等倍でも左右の描画を1枚の画像に合成してから UI に渡す。
+    // 同じウィンドウへ3台目のカメラで全画面の HUD を描くと左の視点が消える。
     let size = scene_image_size(&window, graphics.resolution_scale);
     let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
     image.copy_on_resize = false;
     let image = images.add(image);
     *target = RenderTarget::Image(image.clone().into());
-    camera.order = -1;
     commands.spawn((Camera2d, IsDefaultUiCamera));
     commands.spawn((
         Node {
@@ -694,6 +691,42 @@ mod tests {
         assert!(prefs.save(&Choices::default()).is_err());
         assert!(prefs.0.is_dir());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn fullscreen_hud_keeps_a_separate_scene_target_even_at_native_resolution() {
+        for scale in [0.6, 1.0] {
+            let mut settings = Settings::default();
+            settings.graphics.resolution_scale = scale;
+            let window = Window::default();
+            let size = scene_image_size(&window, scale);
+            let mut app = App::new();
+            app.insert_resource(settings)
+                .init_resource::<Assets<Image>>()
+                .add_systems(Startup, (spawn_camera, apply_camera_graphics).chain());
+            app.world_mut().spawn((window, PrimaryWindow));
+            app.update();
+            let world = app.world_mut();
+            let mut targets = world.query_filtered::<&RenderTarget, With<PlayerCamera>>();
+            let RenderTarget::Image(scene) = targets.single(world).unwrap() else {
+                panic!("HUD と対戦カメラの描画先が重なっている");
+            };
+            assert_eq!(
+                world
+                    .resource::<Assets<Image>>()
+                    .get(&scene.handle)
+                    .unwrap()
+                    .size(),
+                size
+            );
+            assert!(matches!(
+                world
+                    .query_filtered::<&RenderTarget, With<IsDefaultUiCamera>>()
+                    .single(world)
+                    .unwrap(),
+                RenderTarget::Window(_)
+            ));
+        }
     }
 
     #[test]

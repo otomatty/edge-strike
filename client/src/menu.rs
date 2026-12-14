@@ -1,5 +1,8 @@
 //! デスクトップ版の画面遷移とランタイム設定。
+mod duel_hud;
+
 use crate::{
+    duel::Opponent,
     input::CursorGrab,
     player::PlayerCamera,
     round::{GOAL, Round, Screen, Start, begin},
@@ -15,7 +18,7 @@ impl Plugin for MenuPlugin {
             .add_systems(Update, (actions, configure).chain().before(begin))
             .add_systems(
                 PostUpdate,
-                (draw, scoreboard)
+                (draw, scoreboard, duel_hud::update)
                     .chain()
                     .before(bevy::ui::UiSystems::Prepare),
             );
@@ -32,6 +35,7 @@ struct Scoreboard;
 enum Action {
     Solo,
     Versus,
+    Duel(Opponent),
     Next,
     Options,
     Back,
@@ -47,6 +51,16 @@ const INK: Color = Color::srgb(0.02, 0.075, 0.12);
 const MINT: Color = Color::srgb(0.24, 0.96, 0.83);
 const DIM: Color = Color::srgb(0.73, 0.81, 0.86);
 const ROW: Color = Color::srgb(0.10, 0.18, 0.23);
+
+fn replay(round: &Round) -> Action {
+    if let Some(duel) = round.duel() {
+        Action::Duel(duel.opponent)
+    } else if round.turns() {
+        Action::Versus
+    } else {
+        Action::Solo
+    }
+}
 
 fn actions(
     mut buttons: Query<(&Action, &Hovered, &mut BackgroundColor)>,
@@ -77,8 +91,7 @@ fn actions(
             Screen::Pause => Resume,
             Screen::Handoff => Next,
             Screen::Options => Back,
-            Screen::Results if round.versus => Versus,
-            Screen::Results => Solo,
+            Screen::Results => replay(&round),
             Screen::Playing => return,
         });
     } else if keys.just_pressed(KeyCode::Escape)
@@ -90,6 +103,9 @@ fn actions(
     match a {
         Solo => {
             starts.write(Start::Solo);
+        }
+        Duel(opponent) => {
+            starts.write(Start::Duel(opponent));
         }
         Versus => {
             starts.write(Start::Versus);
@@ -105,7 +121,7 @@ fn actions(
             grab.0 = true;
         }
         Options => round.screen = Screen::Options,
-        Back => round.screen = Screen::Home,
+        Back => round.return_home(),
         Volume => settings.audio.volume = (settings.audio.volume + 10) % 110,
         Invert => settings.controls.invert_y = !settings.controls.invert_y,
         Fov => {
@@ -187,6 +203,10 @@ fn draw(
         commands.entity(entity).despawn();
     }
     if round.screen == Screen::Playing {
+        if let Some(duel) = round.duel() {
+            duel_hud::spawn(&mut commands, duel);
+            return;
+        }
         commands.spawn((
             Overlay,
             Scoreboard,
@@ -208,6 +228,8 @@ fn draw(
         Screen::Home => {
             rows.extend([
                 (Solo, "PLAY SOLO".into()),
+                (Duel(Opponent::Cpu), "DUEL   /   VS CPU".into()),
+                (Duel(Opponent::Local), "DUEL   /   SPLIT SCREEN".into()),
                 (Versus, "TWO PLAYERS   /   TAKE TURNS".into()),
                 (Options, "SETTINGS".into()),
                 (Quit, "QUIT".into()),
@@ -273,10 +295,21 @@ fn draw(
             rows.extend([(Resume, "RESUME".into()), (Back, "END MATCH".into())]);
             (
                 "PAUSED",
-                format!(
-                    "{} TARGETS    /    {} SECONDS LEFT",
-                    round.score,
-                    round.seconds()
+                round.duel().map_or_else(
+                    || {
+                        format!(
+                            "{} TARGETS    /    {} SECONDS LEFT",
+                            round.score,
+                            round.seconds()
+                        )
+                    },
+                    |duel| {
+                        format!(
+                            "{}   /   {} SEC LEFT",
+                            duel_hud::scores(duel),
+                            round.seconds()
+                        )
+                    },
                 ),
             )
         }
@@ -289,15 +322,13 @@ fn draw(
         }
         Screen::Results => {
             rows.extend([
-                (
-                    if round.versus { Versus } else { Solo },
-                    "PLAY AGAIN".into(),
-                ),
+                (replay(&round), "PLAY AGAIN".into()),
                 (Back, "MAIN MENU".into()),
             ]);
-            let detail = match round.first {
-                Some(first) => format!("P1   {first:02}      /      P2   {:02}", round.score),
-                None => format!(
+            let detail = match (round.duel(), round.first()) {
+                (Some(duel), _) => duel_hud::scores(duel),
+                (_, Some(first)) => format!("P1   {first:02}      /      P2   {:02}", round.score),
+                _ => format!(
                     "{} TARGETS   /   {}% ACCURACY",
                     round.score,
                     u64::from(round.hits) * 100 / weapon.state.shots_fired.max(1)
@@ -366,7 +397,7 @@ fn draw(
                     "SPACE  JUMP     SHIFT  RUN     ESC  PAUSE"
                 );
                 panel.spawn((
-                    label(help, 1.9, DIM),
+                    label(duel_hud::control_hint(&round, help), 1.9, DIM),
                     Node {
                         margin: UiRect::top(vmin(2.5)),
                         ..default()
@@ -377,24 +408,27 @@ fn draw(
 }
 
 fn scoreboard(round: Res<Round>, mut text: Single<&mut Text, With<Scoreboard>>) {
-    let player = if round.first.is_some() {
+    let player = if round.first().is_some() {
         "P2"
-    } else if round.versus {
+    } else if round.turns() {
         "P1"
     } else {
         "SOLO"
     };
-    let goal = round.first.map_or(GOAL, |first| first + 1);
-    let score = if round.versus && round.first.is_none() {
+    let goal = round.first().map_or(GOAL, |first| first + 1);
+    let score = if round.turns() && round.first().is_none() {
         format!("{:02}", round.score)
     } else {
         format!("{:02} / {goal:02}", round.score)
     };
     let seconds = round.seconds();
-    text.0 = format!(
+    let next = format!(
         "{player}    {}:{:02}    {score}    {}",
         seconds / 60,
         seconds % 60,
         round.feedback
     );
+    if text.0 != next {
+        text.0 = next;
+    }
 }
