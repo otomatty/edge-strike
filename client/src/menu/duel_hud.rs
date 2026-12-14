@@ -1,14 +1,17 @@
 //! 対戦中の得点、残り時間、体力、復活待ちの表示。
 use super::{DIM, INK, MINT, Overlay, label};
 use crate::{
-    duel::{DuelSession, Opponent},
+    duel::{DuelSession, Opponent, Status},
+    input::CursorGrab,
     round::Round,
 };
 use bevy::{prelude::*, ui::GlobalZIndex};
 use edge_shared::duel::{SCORE_LIMIT, TICKS_PER_SECOND};
 
 pub(super) fn control_hint<'a>(round: &Round, standard: &'a str) -> &'a str {
-    if round.duel().is_some_and(|s| s.opponent == Opponent::Local) {
+    if round.duel().is_some_and(|s| s.opponent == Opponent::Online) {
+        "ENTER   REJOIN ROOM       ESC   MAIN MENU"
+    } else if round.duel().is_some_and(|s| s.opponent == Opponent::Local) {
         "P2   ARROWS  MOVE    IJKL  LOOK    U  FIRE\nO  RELOAD    N  JUMP    OR USE A GAMEPAD"
     } else {
         standard
@@ -28,6 +31,7 @@ pub(super) fn scores(duel: &DuelSession) -> String {
     let (left, right) = match duel.opponent {
         Opponent::Cpu => ("YOU", "CPU"),
         Opponent::Local => ("P1", "P2"),
+        Opponent::Online => ("YOU", "RIVAL"),
     };
     format!("{left}   {}    -    {}   {right}", one.score, two.score)
 }
@@ -103,6 +107,7 @@ pub(super) fn spawn(commands: &mut Commands, duel: &DuelSession) {
 
 pub(super) fn update(
     round: Res<Round>,
+    grab: Res<CursorGrab>,
     mut labels: Query<(
         &Display,
         &mut Text,
@@ -112,10 +117,17 @@ pub(super) fn update(
 ) {
     let Some(duel) = round.duel() else { return };
     let players = duel.game.fighters();
+    let waiting = match duel.network_status() {
+        Some(Status::Connecting) => Some("CONNECTING"),
+        Some(Status::Preparing) => Some("PREPARING MAP"),
+        Some(Status::Waiting) => Some("WAITING FOR PLAYER"),
+        _ => None,
+    };
     let local = duel.opponent == Opponent::Local;
     for (kind, mut text, mut color, background) in &mut labels {
         let mut ink = Color::WHITE;
         let next = match *kind {
+            Display::Score if waiting.is_some() => waiting.unwrap_or_default().to_string(),
             Display::Score => {
                 let seconds = round.seconds();
                 format!(
@@ -127,12 +139,29 @@ pub(super) fn update(
             }
             Display::Feedback => {
                 ink = MINT;
-                if !duel.feedback.is_empty() {
+                if duel.opponent == Opponent::Online && !grab.0 && waiting.is_none() {
+                    "CLICK TO RETURN    /    ESC TO LEAVE".into()
+                } else if !duel.feedback.is_empty() {
                     duel.feedback.to_string()
+                } else if let Some((room, _)) = duel.network() {
+                    let name = room.name();
+                    let (short, suffix) = if name.len() > 24 {
+                        (&name[..21], "...")
+                    } else {
+                        (name, "")
+                    };
+                    format!("ROOM   {short}{suffix}     /     ESC   LEAVE")
                 } else if local && round.seconds() > 54 {
                     "P2    ARROWS   /   IJKL   /   U   FIRE".into()
                 } else {
                     format!("FIRST TO {SCORE_LIMIT}     /     PORT DUEL")
+                }
+            }
+            Display::Vitals(_) if waiting.is_some() => {
+                if grab.0 {
+                    "PORT DUEL    /    1 v 1    /    60 SEC".into()
+                } else {
+                    "CLICK TO PLAY    /    1 v 1    /    60 SEC".into()
                 }
             }
             Display::Vitals(i) => {

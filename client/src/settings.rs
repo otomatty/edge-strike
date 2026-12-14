@@ -255,6 +255,9 @@ impl Default for ControlSettings {
 #[derive(Parser, Debug)]
 #[command(name = "edge-strike")]
 pub struct Cli {
+    /// ループバックの中継を使い、この部屋で通信対戦を開始する
+    #[arg(long, value_name = "NAME")]
+    pub realtime_room: Option<crate::duel::Room>,
     #[arg(long, default_value = "edge-strike.ron", value_name = "PATH")]
     config: PathBuf,
     #[arg(long, value_name = "DIR")]

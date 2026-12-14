@@ -2874,13 +2874,16 @@ dependencies = [
 name = "edge-client"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bevy",
  "clap",
+ "edge-realtime",
  "edge-shared",
  "rodio",
  "ron",
  "serde",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -99,10 +99,10 @@ pub(super) fn effects(
     }
 
     for (index, state) in motion.iter_mut().enumerate() {
-        // 分割画面では1P・2Pとも同じ条件で再生する。CPU 戦だけ相手の音に位置を付ける。
+        // 分割画面では1P・2Pとも同じ条件で再生する。1画面の対戦では相手の音に位置を付ける。
         let (body, reloading, alive, source) = if let Some(session) = round.duel() {
             let fighter = &session.game.fighters()[index];
-            let spatial = index == 1 && session.opponent == Opponent::Cpu;
+            let spatial = index == 1 && session.opponent != Opponent::Local;
             (
                 &fighter.body,
                 fighter.weapon.reload_remaining.is_some(),

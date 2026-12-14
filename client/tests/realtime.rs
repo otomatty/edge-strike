@@ -1,0 +1,222 @@
+//! 実際の通信処理に Bevy の入力を渡し、プレイヤーごとの画面遷移を検査する。
+use bevy::{
+    input::{
+        ButtonState, InputPlugin,
+        keyboard::{Key, KeyboardInput, NativeKey},
+        mouse::MouseButtonInput,
+    },
+    prelude::*,
+    time::TimeUpdateStrategy,
+};
+use clap::Parser;
+use edge_client::{
+    HeadlessClientPlugins,
+    duel::{Room, Status},
+    input::{CursorGrab, LookAngles},
+    round::{Round, RoundPlugin, Screen},
+    settings::Cli,
+};
+use std::time::{Duration, Instant};
+
+fn app(name: &str) -> App {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        InputPlugin,
+        HeadlessClientPlugins,
+        RoundPlugin,
+    ));
+    let cli = Cli::try_parse_from(["edge-client", "--realtime-room", name]).unwrap();
+    app.insert_resource(cli.realtime_room.unwrap());
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        1.0 / 60.0,
+    )));
+    app.update();
+    assert_eq!(round(&app).screen, Screen::Playing);
+    app
+}
+
+fn round(app: &App) -> &Round {
+    app.world().resource::<Round>()
+}
+
+fn status(app: &App) -> Status {
+    round(app).duel().unwrap().network_status().unwrap()
+}
+
+fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
+    app.world_mut().write_message(KeyboardInput {
+        key_code,
+        logical_key: Key::Unidentified(NativeKey::Unidentified),
+        state,
+        window: Entity::PLACEHOLDER,
+        text: None,
+        repeat: false,
+    });
+}
+
+fn press(app: &mut App, code: KeyCode, pressed: bool) {
+    if app.world().resource::<ButtonInput<KeyCode>>().pressed(code) != pressed {
+        key(
+            app,
+            code,
+            if pressed {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            },
+        );
+    }
+}
+
+fn control(app: &mut App, first: bool) {
+    let [me, other] = round(app).duel().unwrap().game.fighters();
+    let x = me.body.position.x;
+    let difference = other.body.position - me.body.position;
+    let in_lane = (2.1..3.6).contains(&x) && (2.1..3.6).contains(&other.body.position.x);
+    let ready = in_lane && me.alive() && other.alive() && other.shield_ticks == 0;
+    let move_right = x < 2.5;
+    let yaw = if in_lane {
+        (-difference.x).atan2(-difference.z)
+    } else if first {
+        0.
+    } else {
+        std::f32::consts::PI
+    };
+    app.world_mut().resource_mut::<LookAngles>().yaw = yaw;
+    press(
+        app,
+        if first { KeyCode::KeyD } else { KeyCode::KeyA },
+        move_right,
+    );
+    let trigger = first && ready;
+    if app
+        .world()
+        .resource::<ButtonInput<MouseButton>>()
+        .pressed(MouseButton::Left)
+        != trigger
+    {
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state: if trigger {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            },
+            window: Entity::PLACEHOLDER,
+        });
+    }
+}
+
+fn wait_for_first_player(app: &mut App) {
+    let start = Instant::now();
+    while status(app) == Status::Connecting && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(16));
+        app.update();
+    }
+    assert_eq!(status(app), Status::Waiting);
+    assert_eq!(round(app).seconds(), 60);
+}
+
+#[test]
+fn cli_only_joins_a_room_when_requested() {
+    let normal = Cli::try_parse_from(["edge-client"]).unwrap();
+    assert!(normal.realtime_room.is_none());
+    let invalid = Cli::try_parse_from(["edge-client", "--realtime-room", "a/b"]);
+    assert!(invalid.is_err());
+    let valid = Cli::try_parse_from(["edge-client", "--realtime-room", "b-1"]).unwrap();
+    assert_eq!(valid.realtime_room, Some("b-1".parse::<Room>().unwrap()));
+}
+
+#[test]
+#[ignore = "ローカルの Wrangler と edge-relay が必要"]
+fn two_desktops_join_move_respawn_and_see_opposite_results() {
+    let name = format!("bevy-duel-{}", std::process::id());
+    let mut one = app(&name);
+    wait_for_first_player(&mut one);
+    let mut two = app(&name);
+    let start = Instant::now();
+    let mut saw_respawn = false;
+    let mut saw_down = false;
+    while start.elapsed() < Duration::from_secs(75) {
+        for (client, first) in [(&mut one, true), (&mut two, false)] {
+            assert!(!status(client).failed(), "中断 {:?}", status(client));
+            if status(client) == Status::Playing {
+                control(client, first);
+            }
+            client.update();
+        }
+        let me = &round(&two).duel().unwrap().game.fighters()[0];
+        saw_down |= !me.alive();
+        saw_respawn |= saw_down && me.alive() && me.shield_ticks > 0;
+        if round(&one).screen == Screen::Results && round(&two).screen == Screen::Results {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(saw_down && saw_respawn);
+    for (app, outcome, scores) in [(&one, "VICTORY", [5, 0]), (&two, "DEFEAT", [0, 5])] {
+        assert_eq!(status(app), Status::Finished);
+        assert_eq!(round(app).screen, Screen::Results);
+        assert_eq!(round(app).outcome(), outcome);
+        assert_eq!(
+            round(app)
+                .duel()
+                .unwrap()
+                .game
+                .fighters()
+                .each_ref()
+                .map(|f| f.score),
+            scores
+        );
+        assert!(!app.world().resource::<CursorGrab>().0);
+    }
+}
+
+#[test]
+#[ignore = "ローカルの Wrangler と edge-relay が必要"]
+fn escape_leaves_immediately_and_ends_the_opponents_match() {
+    let name = format!("bevy-quit-{}", std::process::id());
+    let mut one = app(&name);
+    wait_for_first_player(&mut one);
+    let mut two = app(&name);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(12) && status(&one) != Status::Playing {
+        one.update();
+        two.update();
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    assert_eq!(status(&one), Status::Playing);
+    press(&mut one, KeyCode::Escape, true);
+    one.update();
+    assert_eq!(round(&one).screen, Screen::Home);
+    assert!(round(&one).duel().is_none());
+    assert!(!one.world().resource::<CursorGrab>().0);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) && round(&two).screen == Screen::Playing {
+        std::thread::sleep(Duration::from_millis(16));
+        two.update();
+    }
+    assert_eq!(status(&two), Status::Abandoned);
+    assert_eq!(round(&two).screen, Screen::Results);
+    assert_eq!(round(&two).outcome(), "MATCH ENDED");
+}
+
+#[test]
+#[ignore = "ローカルの Wrangler と edge-relay が必要"]
+fn stalled_rendering_does_not_expire_a_waiting_player() {
+    let room = format!("bevy-wait-{}", std::process::id());
+    let mut client = app(&room);
+    wait_for_first_player(&mut client);
+    // 通信スレッドだけで5秒の失効期限を越える。操作は再送しない。
+    std::thread::sleep(Duration::from_secs(6));
+    for _ in 0..5 {
+        client.update();
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    assert_eq!(status(&client), Status::Waiting);
+    assert_eq!(round(&client).seconds(), 60);
+    press(&mut client, KeyCode::Escape, true);
+    client.update();
+    assert!(round(&client).duel().is_none());
+}

@@ -156,6 +156,7 @@ fn spawn_hud(mut commands: Commands, weapon: Res<Weapon>) {
 fn present_weapon(
     weapon: Res<Weapon>,
     grab: Res<CursorGrab>,
+    round: Option<Res<crate::round::Round>>,
     mut ammo: Single<&mut Text, With<AmmoText>>,
     mut last_ammo: Local<Option<(u32, u32)>>,
     mut notices: Query<(&HudNotice, &mut Visibility)>,
@@ -169,7 +170,8 @@ fn present_weapon(
     for (notice, mut visibility) in &mut notices {
         let visible = match notice {
             HudNotice::Reloading => weapon.state.reload_remaining.is_some(),
-            HudNotice::Capture => !grab.0,
+            // 通信対戦の操作案内は得点欄に出す。Esc の動作も練習時と異なる。
+            HudNotice::Capture => !grab.0 && round.as_ref().is_none_or(|r| r.duel().is_none()),
         };
         visibility.set_if_neq(if visible {
             Visibility::Inherited
