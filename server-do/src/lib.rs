@@ -29,6 +29,20 @@ fn room_route(path: &str) -> Option<(&str, &str)> {
     matches!(endpoint, "ws" | "info").then_some((name, endpoint))
 }
 
+fn valid_colo(code: &str) -> bool {
+    code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+// 単体の workerd では cf が存在しても colo がないことがある。
+// worker 0.9 の Cf::colo はこの場合にパニックするため、任意の値として読む。
+fn entry_colo(req: &Request) -> Option<String> {
+    let cf = js_sys::Reflect::get(req.inner().as_ref(), &"cf".into()).ok()?;
+    js_sys::Reflect::get(&cf, &"colo".into())
+        .ok()?
+        .as_string()
+        .filter(|code| valid_colo(code))
+}
+
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if req.method() != Method::Get {
@@ -67,7 +81,7 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         None => namespace.get_by_name(name)?,
     };
     let colo = if endpoint == "info" {
-        req.cf().map(Cf::colo)
+        entry_colo(&req)
     } else {
         None
     };
@@ -461,6 +475,16 @@ impl DurableObject for MatchRoom {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entry_colo_accepts_only_airport_codes() {
+        for code in ["NRT", "KIX", "SFO"] {
+            assert!(valid_colo(code));
+        }
+        for code in ["", "JP", "nrt", "123", "NRT0", "NRT\n", "   ", "港"] {
+            assert!(!valid_colo(code));
+        }
+    }
 
     #[test]
     fn parses_default_and_custom_settings() {
