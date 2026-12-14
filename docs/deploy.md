@@ -80,3 +80,16 @@ Wrangler を更新するときは [deploy.yml](../.github/workflows/deploy.yml) 
 ## デスクトップ版の配布物（確認日 2026-12-13）
 
 [actions/upload-artifact v7.0.2 の入力定義](https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/action.yml) に従い、Desktop では OS ごとに作成した ZIP を `archive: false` でそのまま保存する。この指定ではファイル名が成果物の名前になる。実行方法は [クライアントの配布手順](../client/README.md#配布ファイルと素材の再作成) を参照。
+
+### 展開後の検査（確認日 2026-12-14）
+
+Windows と Linux の両方で、作成直後の ZIP を一時フォルダーに展開し、`--help` で起動する。Linux では続いて [Xvfb](https://manpages.debian.org/stable/xvfb/xvfb-run.1.en.html) の専用画面で展開したゲームを開く。別の作業フォルダーから `--assets` を省略して起動し、[ImageMagick](https://imagemagick.org/script/import.php) でタイトル画面に十分な色数があることを調べ、[xdotool](https://manpages.debian.org/stable/xdotool/xdotool.1.en.html) で上矢印と Enter を送り正常終了を確認する。タイムアウトや異常終了があれば配布物を更新しない。
+
+Linux で同じ検査を行うときは、通常のビルド環境に `xvfb xauth xdotool imagemagick mesa-vulkan-drivers` を加え、次のコマンドを実行する。
+
+```sh
+cargo build --release --locked -p edge-client
+python3 tools/desktop/package.py target/release/edge-client edge-strike-Linux.zip --window-test
+```
+
+背景が読み込まれない、入力を受け付けないといった問題を検出するための検査。実機での操作感、音声、描画性能、Windows の画面表示、本番への接続は別に確認する。
