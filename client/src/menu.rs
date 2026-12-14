@@ -6,15 +6,19 @@ use crate::{
     input::CursorGrab,
     player::PlayerCamera,
     round::{GOAL, Round, Screen, Start, begin},
-    settings::{Preferences, Settings},
+    settings::{Control, Preferences, Settings, ShadowQuality},
     weapon::Weapon,
 };
 use bevy::{picking::hover::Hovered, prelude::*, text::FontSize, ui::GlobalZIndex};
+
+mod controls;
+use controls::{Editor, Navigation, Row};
 
 pub struct MenuPlugin;
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SaveFailed>()
+            .init_resource::<Editor>()
             .add_systems(Update, (actions, configure).chain().before(begin))
             .add_systems(
                 PostUpdate,
@@ -46,6 +50,12 @@ enum Action {
     Volume,
     Fps,
     Invert,
+    Vsync,
+    Fullscreen,
+    Shadows,
+    Keys,
+    Assign(Control),
+    ResetKeys,
 }
 const INK: Color = Color::srgb(0.02, 0.075, 0.12);
 const MINT: Color = Color::srgb(0.24, 0.96, 0.83);
@@ -63,8 +73,8 @@ fn replay(round: &Round) -> Action {
 }
 
 fn actions(
-    mut buttons: Query<(&Action, &Hovered, &mut BackgroundColor)>,
-    (mouse, keys): (Res<ButtonInput<MouseButton>>, Res<ButtonInput<KeyCode>>),
+    mut nav: Navigation,
+    mut editor: ResMut<Editor>,
     mut round: ResMut<Round>,
     mut grab: ResMut<CursorGrab>,
     mut starts: MessageWriter<Start>,
@@ -72,20 +82,27 @@ fn actions(
     mut settings: ResMut<Settings>,
 ) {
     use Action::*;
-    let mut action = None;
-    for (&a, hovered, mut color) in &mut buttons {
-        if hovered.0 && mouse.just_pressed(MouseButton::Left) {
-            action = Some(a);
+    if let Some(control) = editor.pending() {
+        if nav.cancel() {
+            *editor = Editor::List;
+            return;
         }
-        let primary = matches!(a, Solo | Resume | Next);
-        color.set_if_neq(BackgroundColor(match (primary, hovered.0) {
-            (true, true) => Color::WHITE,
-            (true, false) => MINT,
-            (false, true) => Color::srgb(0.15, 0.38, 0.42),
-            _ => ROW,
-        }));
+        let mut pressed = nav.keys.get_just_pressed();
+        if let Some(&key) = pressed.next() {
+            let mut keys = settings.controls.bindings;
+            *editor = if pressed.next().is_none() && keys.assign(control, key) {
+                if keys != settings.controls.bindings {
+                    settings.controls.bindings = keys;
+                }
+                Editor::List
+            } else {
+                Editor::Rejected(control)
+            };
+            return;
+        }
     }
-    if keys.just_pressed(KeyCode::Enter) {
+    let mut action = nav.choose(round.screen, *editor);
+    if nav.enter() && action.is_none() {
         action = Some(match round.screen {
             Screen::Home => Solo,
             Screen::Pause => Resume,
@@ -94,12 +111,14 @@ fn actions(
             Screen::Results => replay(&round),
             Screen::Playing => return,
         });
-    } else if keys.just_pressed(KeyCode::Escape)
-        && matches!(round.screen, Screen::Options | Screen::Results)
-    {
+    } else if nav.cancel() && matches!(round.screen, Screen::Options | Screen::Results) {
         action = Some(Back);
     }
     let Some(a) = action else { return };
+    if a == Back && *editor != Editor::Closed {
+        *editor = Editor::Closed;
+        return;
+    }
     match a {
         Solo => {
             starts.write(Start::Solo);
@@ -131,6 +150,21 @@ fn actions(
         Sensitivity => {
             let s = settings.controls.mouse_sensitivity;
             settings.controls.mouse_sensitivity = if s >= 0.0059 { 0.001 } else { s + 0.0005 };
+        }
+        Keys => *editor = Editor::List,
+        Assign(control) => *editor = Editor::Waiting(control),
+        ResetKeys => {
+            settings.controls.bindings = default();
+            *editor = Editor::List;
+        }
+        Vsync => settings.graphics.vsync = !settings.graphics.vsync,
+        Fullscreen => settings.graphics.fullscreen = !settings.graphics.fullscreen,
+        Shadows => {
+            settings.graphics.shadow_quality = match settings.graphics.shadow_quality {
+                ShadowQuality::Off => ShadowQuality::Low,
+                ShadowQuality::Low => ShadowQuality::High,
+                ShadowQuality::High => ShadowQuality::Off,
+            };
         }
         Fps => {
             settings.graphics.fps_limit = match settings.graphics.fps_limit {
@@ -189,13 +223,13 @@ fn draw(
     mut commands: Commands,
     assets: Res<AssetServer>,
     round: Res<Round>,
-    settings: Res<Settings>,
+    (settings, editor): (Res<Settings>, Res<Editor>),
     weapon: Res<Weapon>,
     old: Query<Entity, With<Overlay>>,
     (mut previous, failed): (Local<Option<Screen>>, Res<SaveFailed>),
 ) {
     use Action::*;
-    if *previous == Some(round.screen) && !settings.is_changed() {
+    if *previous == Some(round.screen) && !settings.is_changed() && !editor.is_changed() {
         return;
     }
     *previous = Some(round.screen);
@@ -239,7 +273,11 @@ fn draw(
                 format!("60 SEC   /   {GOAL} TARGETS   /   BEST {:02}", round.best),
             )
         }
+        Screen::Options if *editor != Editor::Closed => {
+            editor.menu(&mut rows, &settings.controls.bindings, failed.0)
+        }
         Screen::Options => {
+            let on_off = |value: bool| if value { "ON" } else { "OFF" };
             let fps = settings.graphics.fps_limit;
             rows.extend([
                 (
@@ -251,14 +289,7 @@ fn draw(
                 ),
                 (
                     Invert,
-                    format!(
-                        "INVERT Y         {}",
-                        if settings.controls.invert_y {
-                            "ON"
-                        } else {
-                            "OFF"
-                        }
-                    ),
+                    format!("INVERT Y         {}", on_off(settings.controls.invert_y)),
                 ),
                 (
                     Fov,
@@ -276,9 +307,23 @@ fn draw(
                     ),
                 ),
                 (
+                    Vsync,
+                    format!("VSYNC            {}", on_off(settings.graphics.vsync)),
+                ),
+                (
+                    Fullscreen,
+                    format!("FULLSCREEN       {}", on_off(settings.graphics.fullscreen)),
+                ),
+                (
+                    Shadows,
+                    format!("SHADOWS          {:?}", settings.graphics.shadow_quality)
+                        .to_uppercase(),
+                ),
+                (
                     Volume,
                     format!("VOLUME           {}%", settings.audio.volume),
                 ),
+                (Keys, "KEY BINDINGS    >".into()),
                 (Back, "BACK".into()),
             ]);
             (
@@ -348,13 +393,14 @@ fn draw(
         height: percent(100),
         ..default()
     };
+    let compact = rows.len() > 7;
     let panel = Node {
         width: vmin(68),
         height: percent(100),
         padding: UiRect::horizontal(vmin(6)),
         flex_direction: FlexDirection::Column,
         justify_content: JustifyContent::Center,
-        row_gap: vmin(1.4),
+        row_gap: vmin(if compact { 1.0 } else { 1.4 }),
         ..default()
     };
     let backdrop = BackgroundColor(Color::srgba(0.013, 0.053, 0.09, 0.94));
@@ -377,11 +423,11 @@ fn draw(
                         ..default()
                     },
                 ));
-                for (action, title) in rows {
+                for (index, (action, title)) in rows.into_iter().enumerate() {
                     let primary = matches!(action, Solo | Resume | Next);
                     let button = Node {
                         width: percent(100),
-                        height: vmin(6.8),
+                        height: vmin(if compact { 5.4 } else { 6.8 }),
                         align_items: AlignItems::Center,
                         padding: UiRect::left(vmin(2.3)),
                         ..default()
@@ -389,13 +435,10 @@ fn draw(
                     let fill = BackgroundColor(if primary { MINT } else { ROW });
                     let ink = if primary { INK } else { Color::WHITE };
                     panel
-                        .spawn((action, Hovered::default(), fill, button))
+                        .spawn((action, Row(index), Hovered::default(), fill, button))
                         .with_child(label(title, 2.45, ink));
                 }
-                let help = concat!(
-                    "WASD  MOVE     LMB  FIRE     R  RELOAD\n",
-                    "SPACE  JUMP     SHIFT  RUN     ESC  PAUSE"
-                );
+                let help = &controls::hint(&settings.controls.bindings, *editor);
                 panel.spawn((
                     label(duel_hud::control_hint(&round, help), 1.9, DIM),
                     Node {

@@ -87,6 +87,39 @@ fn player(app: &mut App) -> (PlayerState, PlayerState, Vec3) {
 }
 
 #[test]
+fn changed_movement_keys_take_effect_and_do_not_double_as_crouch() {
+    use edge_client::settings::Control;
+    let mut app = headless(true);
+    let dt = timestep(&app);
+    let mut settings = app.world_mut().resource_mut::<Settings>();
+    assert!(
+        settings
+            .controls
+            .bindings
+            .assign(Control::Forward, KeyCode::KeyC)
+    );
+    assert!(
+        settings
+            .controls
+            .bindings
+            .assign(Control::Sprint, KeyCode::KeyQ)
+    );
+    key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    assert_eq!(app.world().resource::<PlayerIntent>().forward, 0.);
+    key(&mut app, KeyCode::KeyC, ButtonState::Pressed);
+    key(&mut app, KeyCode::KeyQ, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    let intent = app.world().resource::<PlayerIntent>();
+    assert_eq!(intent.forward, 1.);
+    assert!(intent.sprint);
+    assert!(!intent.crouch);
+    key(&mut app, KeyCode::ControlLeft, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    assert!(app.world().resource::<PlayerIntent>().crouch);
+}
+
+#[test]
 fn walking_and_sprinting() {
     fn travel(sprint: bool) -> (PlayerState, f32, f32) {
         let mut app = headless(true);
