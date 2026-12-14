@@ -75,7 +75,7 @@ fn snapshot(tick: u32) -> Message {
     }))
 }
 
-async fn exercise() -> Result<()> {
+async fn exercise(wait_for_players: Duration) -> Result<()> {
     let upstream = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("ws://{}", upstream.local_addr()?);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -105,6 +105,7 @@ async fn exercise() -> Result<()> {
         client.send(&hello).await?;
         assert!(client.send(&hello).await.is_err());
         assert!(valid_welcome(&client.recv().await?));
+        tokio::time::sleep(wait_for_players).await;
         for tick in [4, 5] {
             assert!(
                 matches!(ServerMessage::decode(&client.recv().await?)?, ServerMessage::Snapshot(s) if s.tick == tick)
@@ -161,5 +162,11 @@ async fn exercise() -> Result<()> {
 
 #[tokio::test]
 async fn two_webrtc_legs_share_one_match_socket_and_filter_stale_frames() -> Result<()> {
-    timeout(Duration::from_secs(12), exercise()).await?
+    timeout(Duration::from_secs(12), exercise(Duration::ZERO)).await?
+}
+
+#[tokio::test]
+async fn early_player_can_wait_for_others_before_first_input() -> Result<()> {
+    let wait = IO_TIMEOUT + Duration::from_millis(250);
+    timeout(Duration::from_secs(12) + wait, exercise(wait)).await?
 }
