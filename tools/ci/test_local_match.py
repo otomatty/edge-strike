@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-RUN = [sys.executable, Path(__file__).with_name("local_match.py")]
+RUN = [sys.executable, Path(__file__).resolve().with_name("local_match.py")]
 HOST = "127.0.0.1"
 
 
@@ -41,6 +41,16 @@ class LocalMatchTest(unittest.TestCase):
         self.assertEqual(result.returncode, 37)
         with socket.socket() as sock:
             sock.bind((HOST, port))
+
+    def test_uses_shared_cargo_target_outside_the_repository(self):
+        target = Path(os.environ.get("CARGO_TARGET_DIR") or "target").resolve()
+        with tempfile.TemporaryDirectory() as empty:
+            result = subprocess.run(
+                [*RUN, "--port", str(free_port()), "--", sys.executable, "-c", "pass"],
+                cwd=empty, env={**os.environ, "CARGO_TARGET_DIR": str(target)},
+                capture_output=True, timeout=25,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_cancel_while_waiting_for_notice(self):
         with tempfile.TemporaryDirectory() as directory:

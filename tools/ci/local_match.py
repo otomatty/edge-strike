@@ -103,7 +103,8 @@ def run(workerd, relay, port, command, stopped):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workerd", default="workerd")
-    parser.add_argument("--relay", type=Path, default=Path("target/debug/edge-relay"))
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or "target")
+    parser.add_argument("--relay", type=Path, default=target / "debug/edge-relay")
     parser.add_argument("--port", type=int, default=8790)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
