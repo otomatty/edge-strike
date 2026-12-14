@@ -63,13 +63,23 @@ Wrangler を更新するときは [deploy.yml](../.github/workflows/deploy.yml) 
 
 ### 展開後の検査（確認日 2026-12-14）
 
-Windows と Linux の両方で、作成直後の ZIP を一時フォルダーに展開し、`--help` で起動する。Linux では続いて [Xvfb](https://manpages.debian.org/stable/xvfb/xvfb-run.1.en.html) の専用画面で展開したゲームを開く。別の作業フォルダーから `--assets` を省略して起動し、[ImageMagick](https://imagemagick.org/script/import.php) でタイトル画面に十分な色数があることを調べ、[xdotool](https://manpages.debian.org/stable/xdotool/xdotool.1.en.html) で上矢印と Enter を送り正常終了を確認する。タイムアウトや異常終了があれば配布物を更新しない。
+Windows と Linux の両方で、作成直後の ZIP を一時フォルダーに展開し、`--help` とゲーム画面の起動を確認する。別の作業フォルダーから `--assets` を省略して起動し、960×540 のタイトル画面から取った96×54個の画素が1,200色を超えるまで待つ。タイムアウトや異常終了があれば配布物を更新しない。
 
-Linux で同じ検査を行うときは、通常のビルド環境に `xvfb xauth xdotool imagemagick libxkbcommon-x11-0 libxi6 libxcursor1 libxrandr2 libvulkan1 mesa-vulkan-drivers` を加え、次のコマンドを実行する。
+- Windows は PowerShell 7（`pwsh`）を使う。DirectX 12 のソフトウェア描画を選び、起動したプロセスのゲーム画面を [PrintWindow](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-printwindow) で取得する。ウィンドウを閉じて終了コードを確認する。[Windows での実行結果](https://github.com/otomatty/edge-strike/actions/runs/49274620827)
+- Linux は [Xvfb](https://manpages.debian.org/stable/xvfb/xvfb-run.1.en.html) の専用画面を使う。[ImageMagick](https://imagemagick.org/script/import.php) でゲーム画面を縮小し、色数の確認後に [xdotool](https://manpages.debian.org/stable/xdotool/xdotool.1.en.html) で上矢印と Enter を送って正常終了を確認する。通常のビルド環境に `xvfb xauth xdotool imagemagick libxkbcommon-x11-0 libxi6 libxcursor1 libxrandr2 libvulkan1 mesa-vulkan-drivers` を加える。
+
+Windows での実行例
+
+```powershell
+cargo build --release --locked -p edge-client
+python tools/desktop/package.py target/release/edge-client.exe edge-strike-Windows.zip --window-test
+```
+
+Linux での実行例
 
 ```sh
 cargo build --release --locked -p edge-client
 python3 tools/desktop/package.py target/release/edge-client edge-strike-Linux.zip --window-test
 ```
 
-背景が読み込まれない、入力を受け付けないといった問題を検出するための検査。実機での操作感、音声、描画性能、Windows の画面表示、本番への接続は別に確認する。
+背景が読み込まれず空のウィンドウになる、正常に終了できないといった問題を検出する。表示内容の細部、実機での操作感、音声、描画性能、本番への接続は別に確認する。

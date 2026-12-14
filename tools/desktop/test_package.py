@@ -105,11 +105,28 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(self.archive.read_bytes(), b"previous")
                 shutil.copyfile(ROOT / "assets" / asset, path)
 
-    def test_window_test_rejects_windows_binary(self):
+    def test_window_test_rejects_another_platform(self):
         windows = self.binary.rename(self.root / "edge-client.exe")
-        with self.assertRaisesRegex(ValueError, "Linux"):
+        with mock.patch("package.sys.platform", "linux"), self.assertRaisesRegex(ValueError, "OS"):
             package(windows, self.archive, root=self.root, window=True)
         self.assertFalse(self.archive.exists())
+
+    def test_windows_test_uses_only_the_extracted_executable(self):
+        windows = self.binary.rename(self.root / "edge-client.exe")
+        with mock.patch("package.sys.platform", "win32"), mock.patch("package.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, stdout=b"--assets --preset")
+            package(windows, self.archive, root=self.root, window=True)
+        help_call, window_call = run.call_args_list
+        temporary = Path(window_call.kwargs["cwd"])
+        program = str(temporary / "edge-strike" / "edge-client.exe")
+        self.assertEqual(help_call.args[0], [program, "--help"])
+        command = window_call.args[0]
+        self.assertEqual(command[0], "pwsh")
+        self.assertEqual(Path(command[-3]), ROOT / "tools/desktop/check_windows.ps1")
+        self.assertEqual(command[-2:], ["-Program", program])
+        self.assertTrue(window_call.kwargs["check"])
+        self.assertFalse(temporary.exists())
+        self.assertTrue(self.archive.is_file())
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux 版のみ")
     def test_window_test_runs_extracted_binary_and_keeps_previous_zip_on_error(self):

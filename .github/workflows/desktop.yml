@@ -36,8 +36,7 @@ jobs:
       - name: ゲームと素材をまとめて展開後の起動を確認する
         run: >-
           python tools/desktop/package.py target/release/${{ matrix.binary }}
-          edge-strike-${{ runner.os }}.zip --smoke-test
-          ${{ runner.os == 'Linux' && '--window-test' || '' }}
+          edge-strike-${{ runner.os }}.zip --window-test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: edge-strike-${{ runner.os }}.zip
