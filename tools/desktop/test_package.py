@@ -50,7 +50,8 @@ class PackageTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        # Windows の一時ディレクトリは短縮名を含む場合がある。展開前に絶対パスを揃える。
+        self.root = Path(tmp.name).resolve()
         self.archive = self.root / "game.zip"
         self.binary = self.root / "edge-client"
         self.binary.write_bytes(b"client")
