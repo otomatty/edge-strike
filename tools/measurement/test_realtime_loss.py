@@ -1,11 +1,13 @@
 """ループバックだけを使う試験の入力検証と損失集計。"""
 
 import asyncio
+from contextlib import redirect_stderr
+import io
 import json
 import unittest
 from unittest.mock import Mock
 
-from realtime_loss import DUEL_PATH, HOST, Circuit, redirect
+from realtime_loss import DUEL_PATH, HOST, Circuit, benchmark_path, parse_args, redirect
 
 
 def offer(candidate, local=True):
@@ -23,6 +25,28 @@ class LossTest(unittest.TestCase):
             path.replace("duel", "benchmark"), path.replace("timeout", "interval"),
         ]:
             self.assertIsNone(DUEL_PATH.fullmatch(bad))
+
+    def test_timer_and_frequency_only_change_the_benchmark(self):
+        base = ["--loss", "3", "--out", "out/unused"]
+        self.assertEqual(
+            benchmark_path(parse_args(base), "a"),
+            "/room/a/ws?tick_hz=30&timer=interval&rays=0&rewind=0",
+        )
+        for hz in (30, 60):
+            for timer in ("interval", "timeout"):
+                args = parse_args([*base, "--tick-hz", str(hz), "--timer", timer])
+                self.assertEqual(
+                    benchmark_path(args, "a"),
+                    f"/room/a/ws?tick_hz={hz}&timer={timer}&rays=0&rewind=0",
+                )
+        duel = parse_args([*base, "--duel"])
+        self.assertEqual((duel.tick_hz, duel.timer), (60, "timeout"))
+        for invalid in [
+            ["--tick-hz", "120"], ["--timer", "other"],
+            ["--duel", "--tick-hz", "30"], ["--duel", "--timer", "interval"],
+        ]:
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                parse_args([*base, *invalid])
 
     def test_delay_queue_cannot_grow_without_limit(self):
         async def run():
