@@ -21,11 +21,19 @@ class WindowTests(unittest.TestCase):
                 check_window("edge-client")
         launch.assert_not_called()
 
+    def test_detects_game_exit_before_waiting_for_a_window(self):
+        game = mock.Mock(pid=24, returncode=101)
+        game.poll.return_value = 101
+        with mock.patch("check_window.subprocess.run") as run:
+            with self.assertRaisesRegex(RuntimeError, "101"):
+                inspect_title(game)
+        run.assert_not_called()
+
     def test_does_not_send_keys_when_title_stays_blank(self):
         game = mock.Mock(pid=24)
         game.poll.return_value = None
-        with mock.patch("check_window.subprocess.check_output",
-                        side_effect=["12\n", bytes(96 * 54 * 3)]), \
+        with mock.patch("check_window.game_window", return_value="12"), \
+                mock.patch("check_window.subprocess.check_output", return_value=bytes(96 * 54 * 3)), \
                 mock.patch("check_window.subprocess.run") as run, \
                 mock.patch("check_window.time.monotonic", side_effect=[0, 1, 52]), \
                 mock.patch("check_window.time.sleep"):

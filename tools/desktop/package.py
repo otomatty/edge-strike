@@ -1,5 +1,6 @@
 """ビルド済みの実行ファイルと必要な素材を ZIP にまとめる。"""
 import argparse
+import os
 from pathlib import Path
 import stat
 import subprocess
@@ -59,11 +60,23 @@ def smoke_test(archive: Path, executable: str, directory: Path, *, window: bool 
     if window:
         auth = directory.resolve() / "window-test.auth"
         auth.touch(mode=0o600)
-        subprocess.run([
+        command = [
             "xvfb-run", "-a", "-f", str(auth), "-s", "-screen 0 960x540x24 -nolisten tcp",
             sys.executable, str(Path(__file__).resolve().with_name("check_window.py")),
             str(program.resolve()),
-        ], cwd=directory, check=True, timeout=135)
+        ]
+        try:
+            subprocess.run(command, cwd=directory, check=True, timeout=135,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            # ランナーの要約でもゲームの起動失敗と入力待ちの時間切れを区別できるようにする。
+            detail = (error.output or b"")[-3000:].decode(errors="replace")
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                safe = detail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                print(f"::error::Linux 版の画面検査に失敗しました。{safe}", flush=True)
+            else:
+                print(detail, file=sys.stderr)
+            raise
 
 
 def package(binary: Path, archive: Path, *, root: Path = ROOT,

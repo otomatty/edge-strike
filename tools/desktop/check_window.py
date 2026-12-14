@@ -6,12 +6,27 @@ import sys
 import time
 
 
+def game_window(game: subprocess.Popen) -> str:
+    deadline = time.monotonic() + 35
+    while time.monotonic() < deadline:
+        if game.poll() is not None:
+            raise RuntimeError(f"ウィンドウ作成前にクライアントが終了しました ({game.returncode})")
+        result = subprocess.run(
+            ["xdotool", "search", "--onlyvisible", "--pid", str(game.pid)],
+            stdout=subprocess.PIPE, text=True, timeout=3,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.splitlines()[0]
+        # 表示中のウィンドウがまだないとき、search は 1 を返す。
+        if result.returncode != 1:
+            result.check_returncode()
+        time.sleep(0.25)
+    raise TimeoutError("クライアントのウィンドウを確認できませんでした")
+
+
 def inspect_title(game: subprocess.Popen) -> None:
     # Xvfb にはウィンドウマネージャーがないので、起動したゲームにだけフォーカスを渡す。
-    window = subprocess.check_output([
-        "xdotool", "search", "--sync", "--onlyvisible", "--all",
-        "--pid", str(game.pid), "--name", "^edge-strike$",
-    ], text=True, timeout=35).splitlines()[0]
+    window = game_window(game)
     subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True, timeout=5)
     deadline = time.monotonic() + 50
     while time.monotonic() < deadline:
@@ -45,6 +60,15 @@ def check_window(program: str) -> None:
     env = os.environ.copy()
     env.pop("WAYLAND_DISPLAY", None)
     env.pop("WAYLAND_SOCKET", None)
+    runtime = Path.cwd() / "window-runtime"
+    runtime.mkdir(mode=0o700)
+    env["XDG_RUNTIME_DIR"] = str(runtime)
+    # 描画ハードウェアのない Linux ランナーでは Mesa のソフトウェア描画を使う。
+    drivers = sorted(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
+    if drivers:
+        env["VK_DRIVER_FILES"] = str(drivers[0])
+    env["WGPU_BACKEND"] = "vulkan"
+    env["LP_NUM_THREADS"] = "2"
     with subprocess.Popen([
         program, "--preset", "low", "--width", "960", "--height", "540",
         "--fps-limit", "30",
