@@ -111,7 +111,7 @@ cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 
 | `--tick-hz` | 要求する配信レート（30 / 60 Hz） | `30` |
 | `--input-hz` | ボット 1 体あたりの Input 送信レート（1〜240 Hz） | `60` |
 | `--duration-secs` | ウォームアップを含む計測時間（秒） | `30` |
-| `--estimate-cost` | 成功した計測1回を1試合として、月1,000・10,000試合の DO 費用を表示する | 無効 |
+| `--estimate-cost` | 成功した計測1回を1試合として、月1,000・10,000試合の DO 費用と、案 B では [SFU の通信量と費用](realtime-cost.md)も表示する | 無効 |
 | `--out` | CSV の出力先（既存ファイルは上書き） | `out/bot.csv` |
 | `--room` | 部屋名 | `bench` |
 | `--timer` | DO のタイマー（`interval` / `timeout`） | `interval` |
