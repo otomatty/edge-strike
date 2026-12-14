@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import sys
 import unittest
+import weakref
 from unittest.mock import Mock
 
 from realtime_loss import DUEL_PATH, HOST, Circuit, redirect
@@ -99,6 +101,34 @@ class LossTest(unittest.TestCase):
             self.assertFalse(circuit.pending)
             self.assertEqual(transport.sendto.call_count, 2)
             self.assertEqual(circuit.counts[1]["dropped"], 0)
+
+        asyncio.run(run())
+
+    @unittest.skipUnless(sys.implementation.name == "cpython", "参照カウントによる解放を確認する")
+    def test_delivered_datagram_does_not_keep_circuit_alive_until_gc(self):
+        import gc
+
+        # 循環参照の自動回収に頼らず、送信済みのタイマーから回線への参照が外れることを調べる。
+        if gc.isenabled():
+            self.addCleanup(gc.enable)
+            gc.disable()
+
+        async def run():
+            delivered = asyncio.Event()
+            transport = Mock()
+            transport.sendto.side_effect = lambda *_: delivered.set()
+            circuit = Circuit(0, 701, 1)
+            circuit.active = True
+            circuit.endpoints = [(HOST, 5000), (HOST, 5001)]
+            circuit.connection_made(transport)
+            circuit.datagram_received(b"up", circuit.endpoints[0])
+            await asyncio.wait_for(delivered.wait(), timeout=5)
+            transport.sendto.assert_called_once_with(b"up", circuit.endpoints[1])
+            self.assertFalse(circuit.pending)
+            circuit.close()
+            ref = weakref.ref(circuit)
+            del circuit
+            self.assertIsNone(ref())
 
         asyncio.run(run())
 
