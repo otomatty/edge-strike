@@ -16,7 +16,7 @@
 | メッセージ形式 | 自前の固定長リトルエンディアン（Snapshot は固定長の要素を人数分並べる） | 土台が管理する `shared/Cargo.toml` の依存を増やさず、`wasm32-unknown-unknown` でそのまま動く。小さく、サイズを事前に計算できる | [protocol.rs](../shared/src/protocol.rs)、[shared/Cargo.toml](../shared/Cargo.toml) |
 | 往復遅延 | ボットが `seq` と単調時計の `client_time_us` を付ける。DO は値を解釈せず Ping → Pong、Input → Snapshot の `ack_input_seq` / `ack_client_time_us` で返す | 送受信の差をボットの同じ時計で測れる | [session.rs](../bot/src/session.rs)、[lib.rs](../server-do/src/lib.rs)、[room.rs](../server-do/src/room.rs) |
 | ティック | DO 内の JS タイマー。部屋ごとに `timer=interval`（既定の `setInterval`）か `timer=timeout`（絶対目標時刻に合わせて `setTimeout` をかけ直す） | `interval` の整数 ms への丸めで 30 Hz → 33 ms（約 30.3 Hz）、60 Hz → 17 ms（約 58.8 Hz）。`timeout` は毎回目標時刻までの差を求め、遅れが大きいと過ぎた目標を飛ばす | [lib.rs](../server-do/src/lib.rs)、[A](#出典) |
-| WebSocket | Hibernation API の `accept_web_socket` | タイマーが動く試合中は休止しない。待機中のタイマーはアイドル退去も防ぐ。全員が抜けるとタイマーを止め、休止・退去できる。接続の attachment に部屋設定とプレイヤー ID を保存し、DO 再起動時に残存接続から復元する（本番未確認）。標準 API の `accept()` では休止できない | [lib.rs](../server-do/src/lib.rs)、[B](#出典) |
+| WebSocket | Hibernation API の `accept_web_socket` | タイマーが動く試合中は休止しない。待機中のタイマーはアイドル退去も防ぐ。最後の参加者が抜けると試合のタイマーを止める。確認待ちのタイマーもなくなると休止・退去できる。接続の attachment に確認済みのバージョン・部屋設定・プレイヤー ID を保存し、DO 再起動時に残存接続から復元する（本番未確認）。標準 API の `accept()` では休止できない | [lib.rs](../server-do/src/lib.rs)、[B](#出典) |
 | workers-rs 0.9.0 | Hibernation API と `wasm_bindgen` のタイマー束縛 | 手元の `durable.rs`、`websocket.rs` で `State::accept_web_socket`、`State::get_websockets`、`WebSocket::serialize_attachment`、`DurableObject::websocket_message` / `websocket_close` / `websocket_error` を確認。`#[durable_object(websocket)]` はマクロ側で確認。`delay.rs` のタイマーは `setTimeout`（解除は `clearTimeout`）で、`setInterval` は自前で束縛 | [workers-rs](https://github.com/cloudflare/workers-rs)、[lib.rs](../server-do/src/lib.rs) |
 
 アラームは 1 DO に 1 つで、少なくとも 1 回実行され、失敗時は指数バックオフで再試行する。時刻は ms 精度で指定できるが、旧 KV ストレージの資料では通常は数 ms 以内、保守や障害で最大約 1 分遅れる場合がある。33 ms ごとに `setAlarm` をかけ直すと毎回ストレージに書くとみられ、間隔の保証もないため採用しなかった。 [A](#出典)
@@ -125,6 +125,10 @@ cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 
 
 ## 6. サーバーの URL とクエリ
 
+WebSocket 接続後は 10 秒以内に、最初の 1 件としてサーバーと同じバージョンの `Hello` を送る。確認に成功すると参加枠が決まり、`Welcome`、続いて `Snapshot` を受け取れる。確認前の接続は `/info` の `players` に含めず、試合の設定を確定したりティックを開始したりしない。既存のボットは接続直後に送信する。これは通信形式の確認であり、利用者の認証は行わない。
+
+10 秒はサーバーが切断を開始するまでの期限で、相手側で接続の終了を観測するまでにはさらに時間がかかる場合がある。サーバーの復元時に確認済みのバージョンが残っていない場合（導入前の接続を含む）は再接続して `Hello` からやり直す。
+
 | GET パス | 応答 |
 |---|---|
 | `/health` | `ok` |
@@ -145,11 +149,15 @@ cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 
 |---|---|
 | HTTP `400` | 部屋名や `hint` の形式が不正、または空の部屋への接続で設定値が不正 |
 | HTTP `426` | `/ws` に WebSocket の Upgrade がない |
-| HTTP `503` | 部屋が満員（16 人） |
+| HTTP `503` | 部屋が満員、または `Hello` 待ちが既に 16 件 |
 | WS `4000` | `Hello` のプロトコルバージョンが不一致 |
 | WS `4001` | 不正なバイナリメッセージ、またはテキストメッセージ |
+| WS `4002` | `Hello` より先に別のメッセージ、`Hello` の重複、期限切れ、または接続の再確認が必要 |
+| WS `4003` | 接続から `Hello` の間に部屋が満員になった |
 
-出典は [lib.rs](../server-do/src/lib.rs)、[room.rs](../server-do/src/room.rs)、[G](#出典)。
+§3 のローカルサーバーを起動した状態で、リポジトリのルートから Node.js 24 の `node --test tools/measurement/check-handshake.mjs` を実行すると、未確認・重複・期限切れ・満員と通常の通信を確認できる。
+
+出典は [lib.rs](../server-do/src/lib.rs)、[handshake.rs](../server-do/src/handshake.rs)、[room.rs](../server-do/src/room.rs)、[G](#出典)。
 
 ## 7. CSV の列と要約の読み方
 
@@ -374,11 +382,11 @@ npx wrangler dev --local --config build/wrangler-usage.toml --port 8787
 cargo run --locked -p edge-bot -- --room cost-8 --players 8 --duration-secs 600 --tick-hz 30 --input-hz 60 --ping-hz 2 --estimate-cost --out out/cost-8.csv
 ```
 
-`active_ms` は最初の接続の準備完了から最後の退出まで。`connections` は新規接続数、`messages` は WebSocket の受信イベント数、`inputs` はそのうちの入力数。ボットの送信数とサーバーの受信数が一致するか確かめる。復元前の件数は記録に含められないので、`restored` が正なら再計測する。
+`active_ms` は最初の参加確定から最後の退出まで。`connections` は新規参加数、`messages` は参加が確定した `Hello` と参加中の WebSocket 受信イベントの合計、`inputs` はそのうちの入力数。ボットの送信数とサーバーの受信数が一致するか確かめる。復元前の件数は記録に含められないので、`restored` が正なら再計測する。
 
 #### 8人・10分の試算（2026-12-13）
 
-Linux、Wrangler 4.173.1 のローカル実行、worker-build 0.9.0 で最適化した WASM、`interval` 30 Hz、入力 60 Hz、Ping 2 Hz、600 秒。1 部屋につき 8 体が接続し、2 回とも途中切断 0、Ping 未応答 0。1 回目は通常のビルド、2 回目は `usage-log` を有効にした。端末上で別のビルドやゲームの起動確認も行ったため、この 2 回から配信の安定性やログの負荷は比較しない。
+参加前の `Hello` 確認を必須にする前の計測。Linux、Wrangler 4.173.1 のローカル実行、worker-build 0.9.0 で最適化した WASM、`interval` 30 Hz、入力 60 Hz、Ping 2 Hz、600 秒。1 部屋につき 8 体が接続し、2 回とも途中切断 0、Ping 未応答 0。1 回目は通常のビルド、2 回目は `usage-log` を有効にした。端末上で別のビルドやゲームの起動確認も行ったため、この 2 回から配信の安定性やログの負荷は比較しない。
 
 | 条件 | Input / Ping / Hello | 秒 | 課金換算リクエスト | 推定 GB-s | 月 1,000 試合 | 月 10,000 試合 |
 |---|---:|---:|---:|---:|---:|---:|

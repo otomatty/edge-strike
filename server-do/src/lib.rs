@@ -1,3 +1,4 @@
+mod handshake;
 mod room;
 #[cfg(any(test, feature = "usage-log"))]
 mod usage;
@@ -112,6 +113,7 @@ fn write_attachment(ws: &WebSocket, id: PlayerId, settings: Settings) -> Result<
         ("player_id", id.0.to_string()),
         ("tick_hz", settings.tick_hz.to_string()),
         ("timer", settings.timer.as_str().to_owned()),
+        ("protocol_version", PROTOCOL_VERSION.to_string()),
         ("rays", settings.rays.to_string()),
         ("rewind", settings.rewind.to_string()),
     ]))
@@ -121,6 +123,9 @@ fn read_attachment(ws: &WebSocket) -> Option<(PlayerId, Settings)> {
     let data = ws
         .deserialize_attachment::<BTreeMap<String, String>>()
         .ok()??;
+    if data.get("protocol_version")?.parse::<u16>().ok()? != PROTOCOL_VERSION {
+        return None;
+    }
     let id = PlayerId(data.get("player_id")?.parse().ok()?);
     let settings = Settings {
         tick_hz: data.get("tick_hz")?.parse().ok()?,
@@ -178,9 +183,53 @@ impl Drop for TickTimer {
     }
 }
 
+// 未確認の接続にはプレイヤー ID を割り当てず、試合のタイマーも動かさない。
+struct PendingHello {
+    socket: WebSocket,
+    state: handshake::State,
+    timeout: JsValue,
+    _callback: Closure<dyn FnMut()>,
+}
+
+impl PendingHello {
+    fn new(owner: &Rc<RefCell<ActiveRoom>>, socket: WebSocket, settings: Settings) -> Self {
+        let weak = Rc::downgrade(owner);
+        let waiting = socket.clone();
+        let callback = Closure::own_assert_unwind_safe(move || {
+            if let Some(owner) = weak.upgrade()
+                && owner.borrow_mut().take_pending(&waiting).is_some()
+            {
+                let (code, reason) = handshake::TIMEOUT;
+                let _ = waiting.close(Some(code), Some(reason));
+            }
+        });
+        let deadline_ms = Date::now().as_millis() + u64::from(handshake::TIMEOUT_MS);
+        let timeout = set_timeout(
+            callback.as_ref().unchecked_ref(),
+            handshake::TIMEOUT_MS as i32,
+        );
+        Self {
+            socket,
+            state: handshake::State::Waiting {
+                settings,
+                deadline_ms,
+            },
+            timeout,
+            _callback: callback,
+        }
+    }
+}
+
+impl Drop for PendingHello {
+    fn drop(&mut self) {
+        clear_timeout(&self.timeout);
+    }
+}
+
 #[derive(Default)]
 struct ActiveRoom {
     room: Room,
+    pending: Vec<PendingHello>,
     sockets: [Option<WebSocket>; MAX_PLAYERS],
     timer: Option<TickTimer>,
     #[cfg(feature = "usage-log")]
@@ -260,7 +309,13 @@ impl ActiveRoom {
             .map(|index| PlayerId(index as u16))
     }
 
+    fn take_pending(&mut self, ws: &WebSocket) -> Option<handshake::State> {
+        let index = self.pending.iter().position(|item| &item.socket == ws)?;
+        Some(self.pending.swap_remove(index).state)
+    }
+
     fn remove_socket(&mut self, ws: &WebSocket) {
+        self.take_pending(ws);
         if let Some(id) = self.player_id(ws) {
             self.sockets[usize::from(id.0)] = None;
             #[cfg(feature = "usage-log")]
@@ -287,17 +342,23 @@ pub struct MatchRoom {
 impl MatchRoom {
     fn restore(&self) {
         let mut active = self.active.borrow_mut();
-        if active.room.player_count() != 0 {
+        if active.room.player_count() != 0 || !active.pending.is_empty() {
             return;
         }
         for ws in self.state.get_websockets() {
-            if ws.as_ref().ready_state() == web_sys::WebSocket::OPEN
-                && let Some((id, settings)) = read_attachment(&ws)
+            if ws.as_ref().ready_state() != web_sys::WebSocket::OPEN {
+                continue;
+            }
+            if let Some((id, settings)) = read_attachment(&ws)
                 && active.room.restore_player(id, settings)
             {
                 active.sockets[usize::from(id.0)] = Some(ws);
                 #[cfg(feature = "usage-log")]
                 active.usage.join(Date::now().as_millis(), true);
+            } else {
+                // 再起動時に確認済みのバージョンを復元できない接続は参加させない。
+                let (code, reason) = handshake::RECONNECT;
+                let _ = ws.close(Some(code), Some(reason));
             }
         }
         drop(active);
@@ -328,11 +389,29 @@ impl MatchRoom {
         } else {
             active.room.settings
         };
+        if active.pending.len() >= MAX_PLAYERS {
+            return Response::error("Too many pending connections", 503);
+        }
         let WebSocketPair { client, server } = WebSocketPair::new()?;
-        let Some(id) = active.room.join(settings) else {
-            return Response::error("Room is full", 503);
-        };
+        let response = Response::from_websocket(client)?;
         self.state.accept_web_socket(&server);
+        active
+            .pending
+            .push(PendingHello::new(&self.active, server, settings));
+        Ok(response)
+    }
+
+    fn admit(&self, server: WebSocket, requested: Settings) -> Result<()> {
+        let mut active = self.active.borrow_mut();
+        // Hello を待っている間に別の接続が試合を開始した場合は、その部屋の設定にそろえる。
+        let settings = if active.room.player_count() == 0 {
+            requested
+        } else {
+            active.room.settings
+        };
+        let Some(id) = active.room.join(settings) else {
+            return server.close(Some(4003), Some("Room is full"));
+        };
         let handshake = write_attachment(&server, id, settings).and_then(|()| {
             send_message(
                 &server,
@@ -351,10 +430,13 @@ impl MatchRoom {
         }
         active.sockets[usize::from(id.0)] = Some(server);
         #[cfg(feature = "usage-log")]
-        active.usage.join(Date::now().as_millis(), false);
+        {
+            active.usage.join(Date::now().as_millis(), false);
+            active.usage.receive();
+        }
         drop(active);
         ActiveRoom::start(&self.active);
-        Response::from_websocket(client)
+        Ok(())
     }
 
     fn info(&self) -> Result<Response> {
@@ -416,40 +498,39 @@ impl DurableObject for MatchRoom {
         ws: WebSocket,
         message: WebSocketIncomingMessage,
     ) -> Result<()> {
+        use handshake::{Action, State as Phase};
+
         self.restore();
-        #[cfg(feature = "usage-log")]
-        self.active.borrow_mut().usage.receive();
+        let phase = {
+            let mut active = self.active.borrow_mut();
+            if let Some(id) = active.player_id(&ws) {
+                #[cfg(feature = "usage-log")]
+                active.usage.receive();
+                Phase::Joined(id)
+            } else {
+                active.take_pending(&ws).unwrap_or(Phase::Unknown)
+            }
+        };
         let message = match message {
             WebSocketIncomingMessage::Binary(bytes) => ClientMessage::decode(&bytes).ok(),
             WebSocketIncomingMessage::String(_) => None,
         };
-        match message {
-            Some(ClientMessage::Hello { protocol_version })
-                if protocol_version != PROTOCOL_VERSION =>
-            {
-                self.disconnect(&ws, Some(4000), Some("Unsupported protocol version"));
-            }
-            Some(ClientMessage::Hello { .. }) => {}
-            Some(ClientMessage::Input(frame)) => {
-                let mut active = self.active.borrow_mut();
-                if let Some(id) = active.player_id(&ws) {
-                    active.room.receive_input(id, frame);
-                }
-            }
-            Some(ClientMessage::Ping {
+        let now = Date::now().as_millis();
+        match phase.receive(message, now) {
+            Action::Join(settings) => self.admit(ws, settings)?,
+            Action::Input(id, frame) => self.active.borrow_mut().room.receive_input(id, frame),
+            Action::Ping {
                 seq,
                 client_time_us,
-            }) => {
-                send_message(
-                    &ws,
-                    ServerMessage::Pong {
-                        seq,
-                        client_time_us,
-                        server_time_ms: Date::now().as_millis(),
-                    },
-                )?;
-            }
-            None => self.disconnect(&ws, Some(4001), Some("Invalid binary message")),
+            } => send_message(
+                &ws,
+                ServerMessage::Pong {
+                    seq,
+                    client_time_us,
+                    server_time_ms: now,
+                },
+            )?,
+            Action::Close(code, reason) => self.disconnect(&ws, Some(code), Some(reason)),
         }
         Ok(())
     }
