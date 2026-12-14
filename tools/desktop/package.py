@@ -22,10 +22,20 @@ ASSETS = (
     "audio/music/jingle_defeat.ogg",
     "audio/music/jingle_victory.ogg",
     "desktop/port.png",
+    "textures/harbor/sky.ktx2",
+    "textures/harbor/irradiance.ktx2",
+    "textures/harbor/reflection.ktx2",
+    "textures/harbor/marks.ktx2",
+    *(f"textures/harbor/{surface}_{kind}.ktx2"
+      for surface in ("quay", "wall", "steel", "timber", "canvas")
+      for kind in ("color", "normal", "orm")),
     *(f"desktop/{sound}.ogg" for sound in SOUNDS),
     *(f"props/{prop}_lod{level}.glb" for prop in PROPS for level in range(3)),
 )
-SIGNATURES = {".glb": b"glTF", ".ogg": b"OggS", ".png": b"\x89PNG\r\n\x1a\n"}
+SIGNATURES = {
+    ".glb": b"glTF", ".ogg": b"OggS", ".png": b"\x89PNG\r\n\x1a\n",
+    ".ktx2": b"\xabKTX 20\xbb\r\n\x1a\n",
+}
 
 
 def validate(path: Path) -> None:
@@ -34,9 +44,15 @@ def validate(path: Path) -> None:
         raise FileNotFoundError(path)
     signature = SIGNATURES.get(path.suffix)
     with path.open("rb") as source:
-        header = source.read(12)
+        header = source.read(104)
     if not header or (signature and not header.startswith(signature)):
         raise ValueError(f"素材またはファイルが不正です: {path}")
+    if path.suffix == ".ktx2":
+        # 港の KTX2 は最大解像度のデータが末尾。先頭のレベル索引で切り詰めを検出。
+        offset = int.from_bytes(header[80:88], "little")
+        size = int.from_bytes(header[88:96], "little")
+        if offset < 104 or not size or offset + size != path.stat().st_size:
+            raise ValueError(f"KTX2 のファイル長が一致しません: {path}")
     if path.suffix == ".glb" and int.from_bytes(header[8:12], "little") != path.stat().st_size:
         raise ValueError(f"GLB のファイル長が一致しません: {path}")
 

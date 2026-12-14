@@ -2,7 +2,7 @@
 use super::{Opponent, Status};
 use crate::{
     ClientSet,
-    map::{ViewModel, harbor},
+    map::{HarborMaterials, ViewModel, harbor},
     player::PlayerCamera,
     round::Round,
 };
@@ -67,9 +67,10 @@ struct SecondCamera;
 
 fn spawn_cameras(
     mut commands: Commands,
-    primary: Single<(Entity, &RenderTarget, &Projection, &DistanceFog), With<PlayerCamera>>,
+    paint: Res<HarborMaterials>,
+    primary: Single<(Entity, &RenderTarget, &Projection), With<PlayerCamera>>,
 ) {
-    let (main, target, projection, fog) = primary.into_inner();
+    let (main, target, projection) = primary.into_inner();
     commands
         .entity(main)
         .insert(RenderLayers::from_layers(&[0, 2]));
@@ -83,7 +84,7 @@ fn spawn_cameras(
         },
         target.clone(),
         projection.clone(),
-        fog.clone(),
+        paint.atmosphere(),
         RenderLayers::from_layers(&[0, 1]),
     ));
 }
