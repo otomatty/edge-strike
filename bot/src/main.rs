@@ -1,3 +1,4 @@
+mod cost;
 mod record;
 mod session;
 mod stats;
@@ -47,6 +48,9 @@ struct Args {
     input_hz: u32,
     #[arg(long, default_value_t = 30)]
     duration_secs: u64,
+    /// 成功した計測を1試合として Workers Paid の DO 月額を試算する
+    #[arg(long)]
+    estimate_cost: bool,
     #[arg(long, default_value = "out/bot.csv")]
     out: PathBuf,
     #[arg(long, default_value = "bench")]
