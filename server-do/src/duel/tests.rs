@@ -143,3 +143,27 @@ fn ping_does_not_start_the_match_or_extend_movement() {
     assert_eq!(game.advance(3, 10_600).unwrap().phase, Phase::Playing);
     assert_eq!(game.advance(4, 13_000).unwrap().phase, Phase::Abandoned);
 }
+
+#[test]
+fn first_press_is_applied_once_for_both_seats_regardless_of_arrival_order() {
+    for first in [0, 1] {
+        let mut game = joined();
+        let command = frame(Input {
+            weapon: WeaponInput {
+                trigger_pressed: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        game.receive(PlayerId(first), command, 10);
+        let waiting = game.advance(1, 20).unwrap();
+        assert_eq!(waiting.phase, Phase::Waiting);
+        assert_eq!(waiting.ack, [0, 0]);
+        game.receive(PlayerId(1 - first), command, 30);
+        for (tick, now) in [(2, 30), (3, 50)] {
+            let state = game.advance(tick, now).unwrap();
+            assert_eq!(state.ack, [1, 1]);
+            assert_eq!(state.cues.map(|cue| cue.fired), [1, 1]);
+        }
+    }
+}
