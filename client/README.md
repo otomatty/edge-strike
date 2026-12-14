@@ -48,7 +48,7 @@ cargo run --locked --release -p edge-client -- --realtime-room port-01
 
 舞台は **船溜まり** です。中央の制御棟を左右に回り込みます。両岸の荷役デッキには、端から0.6 mずつ3回ジャンプすると上がれます。陣地の青とオレンジの色帯が目印です。ソロと交代戦では元の練習場を使います。
 
-- **DUEL / VS CPU** はオレンジの港湾ロボットとの対戦です。相手が見えていない間は物陰を使って位置を変えられます。
+- **DUEL / VS CPU** はオレンジの港湾ロボットとの対戦です。**SETTINGS → CPU LEVEL** で EASY、NORMAL、HARD を切り替えます。EASY は見つかってからの猶予が長く、HARD は相手が早く反応します。初期値の NORMAL は従来と同じ強さです。体力、得点、制限時間はすべての難度で同じです。画面分割と通信対戦には影響しません。
 - **DUEL / SPLIT SCREEN** は1台の PC での同時対戦です。左画面が P1（青）、右画面が P2（オレンジ）です。P1 は通常のキーボードとマウス、P2 は次のキーかゲームパッドで操作します。キーボードの同時押し数に制限がある場合はゲームパッドを使ってください。
 
 先に5点取るか、60秒後に得点の高い方が勝ちます。HP が0になると相手に1点が入り、3秒後に復活します。緑色の機体と **SHIELD** 表示は復活直後の保護を示します。同点なら引き分けです。Esc で2人とも一時停止します。
@@ -94,6 +94,7 @@ cargo run --locked --release -p edge-client -- --realtime-room port-01
 | `--fov DEG` | 垂直視野角（度） |
 | `--width PX`、`--height PX` | ウィンドウの幅と高さ |
 | `--fullscreen[=true\|false]` | 枠なし全画面 |
+| `--cpu-level easy\|normal\|hard` | CPU 対戦の難度をこの起動中だけ変更 |
 | `--sensitivity N` | マウス感度（rad/px） |
 | `--invert-y[=true\|false]` | マウスの上下を反転 |
 | `--debug-collision` | 小物の当たり判定の箱を線で表示 |
@@ -113,6 +114,7 @@ cargo run --locked --release -p edge-client -- --realtime-room port-01
 
 ```ron
 (
+    cpu_level: Normal,
     graphics: (
         preset: Medium,
         fps_limit: 90,

@@ -76,6 +76,9 @@ impl Preferences {
         if before.controls.invert_y != after.controls.invert_y {
             choices.invert = Some(after.controls.invert_y);
         }
+        if before.cpu_level != after.cpu_level {
+            choices.cpu_level = Some(after.cpu_level);
+        }
         if before.audio.volume != after.audio.volume {
             choices.volume = Some(after.audio.volume);
         }
@@ -108,6 +111,8 @@ struct Choices {
     pub fov: Option<f32>,
     pub sensitivity: Option<f32>,
     pub volume: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_level: Option<CpuLevel>,
     pub fps: Option<u32>,
     pub invert: Option<bool>,
     pub vsync: Option<bool>,
@@ -128,6 +133,7 @@ impl Choices {
         c.bindings = self.bindings.unwrap_or(c.bindings);
         c.mouse_sensitivity = self.sensitivity.unwrap_or(c.mouse_sensitivity);
         c.invert_y = self.invert.unwrap_or(c.invert_y);
+        settings.cpu_level = self.cpu_level.unwrap_or(settings.cpu_level);
         settings.audio.volume = self.volume.unwrap_or(settings.audio.volume).min(100);
     }
 }
@@ -139,12 +145,40 @@ pub struct Settings {
     #[serde(default)]
     pub audio: AudioSettings,
     #[serde(default)]
+    pub cpu_level: CpuLevel,
+    #[serde(default)]
     pub debug: DebugSettings,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DebugSettings {
     pub show_collision: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+pub enum CpuLevel {
+    Easy,
+    #[default]
+    Normal,
+    Hard,
+}
+
+impl CpuLevel {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Easy => "EASY",
+            Self::Normal => "NORMAL",
+            Self::Hard => "HARD",
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Easy => Self::Normal,
+            Self::Normal => Self::Hard,
+            Self::Hard => Self::Easy,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
@@ -268,6 +302,9 @@ pub struct Cli {
     sensitivity: Option<f32>,
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     invert_y: Option<bool>,
+    /// ローカル対戦の CPU の強さ
+    #[arg(long, value_enum)]
+    cpu_level: Option<CpuLevel>,
     #[arg(long)]
     debug_collision: bool,
 }
@@ -343,6 +380,7 @@ impl ControlOverrides {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct FileSettings {
+    cpu_level: CpuLevel,
     graphics: GraphicsOverrides,
     controls: ControlOverrides,
 }
@@ -415,10 +453,14 @@ fn parse_file(contents: &str) -> Result<FileSettings, SpannedError> {
 }
 
 fn merge_settings(file: FileSettings, choices: Choices, cli: &Cli) -> Settings {
-    let mut settings = Settings::default();
+    let mut settings = Settings {
+        cpu_level: file.cpu_level,
+        ..default()
+    };
     file.graphics.apply(&mut settings.graphics);
     file.controls.apply(&mut settings.controls);
     choices.apply(&mut settings);
+    settings.cpu_level = cli.cpu_level.unwrap_or(settings.cpu_level);
     cli.graphics.apply(&mut settings.graphics);
     ControlOverrides {
         mouse_sensitivity: cli.sensitivity,
@@ -653,6 +695,31 @@ fn limit_frame_rate(settings: Res<Settings>, mut previous: Local<Option<Instant>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_level_survives_restart_and_respects_temporary_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("range.ron");
+        let path = config.to_str().unwrap();
+        let cli = Cli::parse_from(["game", "--config", path]);
+        let prefs = cli.preferences();
+        assert_eq!(cli.load_settings().cpu_level, CpuLevel::Normal);
+        fs::write(&config, "(cpu_level: Hard)").unwrap();
+        let before = cli.load_settings();
+        assert_eq!(before.cpu_level, CpuLevel::Hard);
+        let mut after = before.clone();
+        after.cpu_level = before.cpu_level.next();
+        prefs.save_changes(&before, &after).unwrap();
+        assert_eq!(cli.load_settings().cpu_level, CpuLevel::Easy);
+        let temporary = Cli::parse_from(["game", "--config", path, "--cpu-level", "normal"]);
+        let before = temporary.load_settings();
+        assert_eq!(before.cpu_level, CpuLevel::Normal);
+        let mut after = before.clone();
+        after.audio.volume = 10;
+        prefs.save_changes(&before, &after).unwrap();
+        assert_eq!(cli.load_settings().cpu_level, CpuLevel::Easy);
+        assert_eq!(cli.load_settings().audio.volume, 10);
+    }
 
     #[test]
     fn volume_change_keeps_saved_choices_and_does_not_persist_cli_overrides() {

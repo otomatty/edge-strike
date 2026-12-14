@@ -826,6 +826,24 @@ fn local_duel_accepts_both_inputs_pauses_respawns_and_returns_to_practice() {
 }
 
 #[test]
+fn cpu_level_changes_the_response_time_in_the_same_arena() {
+    use edge_client::{duel::Opponent, settings::CpuLevel};
+    let times = [CpuLevel::Hard, CpuLevel::Normal, CpuLevel::Easy].map(|level| {
+        let mut app = start_duel(Opponent::Cpu);
+        app.world_mut().resource_mut::<Settings>().cpu_level = level;
+        let dt = timestep(&app);
+        for block in 1..=120 {
+            frames(&mut app, dt * 5, 1);
+            if fighters(&app)[1].weapon.shots_fired != 0 {
+                return block * 5;
+            }
+        }
+        panic!("CPU が反応しませんでした {level:?}");
+    });
+    assert!(times[0] < times[1] && times[1] < times[2], "{times:?}");
+}
+
+#[test]
 fn cpu_plays_to_a_result_and_retry_resets_both_sides() {
     use edge_client::{
         duel::Opponent,
