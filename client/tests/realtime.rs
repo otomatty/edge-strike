@@ -19,6 +19,10 @@ use edge_client::{
 use std::time::{Duration, Instant};
 
 fn app(name: &str) -> App {
+    app_from_cli(Cli::try_parse_from(["edge-client", "--realtime-room", name]).unwrap())
+}
+
+fn app_from_cli(cli: Cli) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -26,8 +30,7 @@ fn app(name: &str) -> App {
         HeadlessClientPlugins,
         RoundPlugin,
     ));
-    let cli = Cli::try_parse_from(["edge-client", "--realtime-room", name]).unwrap();
-    app.insert_resource(cli.realtime_room.unwrap());
+    app.insert_resource(cli.realtime_room().unwrap());
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1.0 / 60.0,
     )));
@@ -138,11 +141,78 @@ fn wait_for_first_player(app: &mut App) {
 #[test]
 fn cli_only_joins_a_room_when_requested() {
     let normal = Cli::try_parse_from(["edge-client"]).unwrap();
-    assert!(normal.realtime_room.is_none());
+    assert!(normal.realtime_room().is_none());
+    let prefilled =
+        Cli::try_parse_from(["edge-client", "--relay-url", "ws://localhost:9100"]).unwrap();
+    assert!(prefilled.realtime_room().is_none());
+    assert_eq!(
+        prefilled.preferred_relay().0.as_str(),
+        "ws://localhost:9100"
+    );
+    let relay = ["edge-client", "--realtime-room", "b-1", "--relay-url"];
+    for invalid in ["ws://example.com", "wss://x/room/foo", "wss://x?token=123"] {
+        assert!(Cli::try_parse_from(relay.into_iter().chain([invalid])).is_err());
+    }
+    let cli = Cli::try_parse_from(relay.into_iter().chain(["ws://localhost:9100/"])).unwrap();
+    let room = cli.realtime_room().unwrap();
+    assert_eq!(room.name(), "b-1");
+    assert_eq!(room.relay().as_str(), "ws://localhost:9100");
     let invalid = Cli::try_parse_from(["edge-client", "--realtime-room", "a/b"]);
     assert!(invalid.is_err());
     let valid = Cli::try_parse_from(["edge-client", "--realtime-room", "b-1"]).unwrap();
-    assert_eq!(valid.realtime_room, Some("b-1".parse::<Room>().unwrap()));
+    assert_eq!(valid.realtime_room(), Some("b-1".parse::<Room>().unwrap()));
+}
+
+#[test]
+fn custom_relay_receives_the_fixed_duel_route_and_failure_allows_retry() {
+    use std::{
+        io::{BufRead, BufReader, ErrorKind},
+        net::TcpListener,
+    };
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let endpoint = format!("ws://{}", server.local_addr().unwrap());
+    let cli = Cli::try_parse_from([
+        "edge-client",
+        "--realtime-room",
+        "north-01",
+        "--relay-url",
+        &endpoint,
+    ])
+    .unwrap();
+    let mut game = app_from_cli(cli);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let stream = loop {
+        match server.accept() {
+            Ok((stream, _)) => break stream,
+            Err(err) if err.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => panic!("指定した中継に接続できませんでした ({err})"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut request = String::new();
+    BufReader::new(stream).read_line(&mut request).unwrap();
+    assert_eq!(
+        request,
+        "GET /room/north-01/ws?map=duel&tick_hz=60&timer=timeout HTTP/1.1\r\n"
+    );
+    // 応答しないで切断した後も、接続先と部屋は次の試合のために残す。
+    while round(&game).screen == Screen::Playing && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        game.update();
+    }
+    assert_eq!(round(&game).screen, Screen::Results);
+    assert_eq!(status(&game), Status::Unavailable);
+    assert!(!game.world().resource::<CursorGrab>().0);
+    let room = game.world().resource::<Room>();
+    assert_eq!(room.name(), "north-01");
+    assert_eq!(room.relay().as_str(), endpoint);
 }
 
 #[test]

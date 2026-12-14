@@ -25,7 +25,6 @@ use tokio_tungstenite::{
     tungstenite::{
         Message,
         handshake::server::{Request, Response},
-        http::Uri,
     },
 };
 
@@ -53,21 +52,10 @@ struct Args {
 }
 
 fn upstream(value: &str) -> Result<String, String> {
-    let uri = value
-        .parse::<Uri>()
-        .map_err(|_| "試合サーバーの URL が不正です")?;
-    let local = matches!(uri.host(), Some("127.0.0.1" | "localhost" | "[::1]"));
-    if !matches!(
-        (uri.scheme_str(), local),
-        (Some("wss"), _) | (Some("ws"), true)
-    ) || uri.authority().is_none_or(|a| a.as_str().contains('@'))
-        || uri.query().is_some()
-        || uri.path() != "/"
-        || value.contains('#')
-    {
-        return Err("試合サーバーのルートを wss またはローカルの ws で指定してください".into());
-    }
-    Ok(value.trim_end_matches('/').to_owned())
+    value
+        .parse::<edge_realtime::Endpoint>()
+        .map(|url| url.as_str().to_owned())
+        .map_err(str::to_owned)
 }
 
 fn route(req: &Request) -> Option<&str> {
