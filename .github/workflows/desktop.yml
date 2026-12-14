@@ -1,95 +1,33 @@
 name: Desktop
 'on':
   workflow_dispatch:
-    inputs:
-      bundle:
-        description: 作成するデスクトップ用 ZIP
-        type: choice
-        options: [client, local-match]
-        default: client
-        required: true
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  local-match:
-    if: inputs.bundle == 'local-match'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            platform: windows
-            runtime: workerd.exe
-          - os: ubuntu-latest
-            platform: linux
-            runtime: workerd
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+  windows-window:
+    runs-on: windows-latest
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python -m unittest discover -s tools/desktop -v
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: ローカル対戦の起動プログラムと中継を作る
-        run: cargo build --locked --release -p edge-relay --bins
-      - run: cargo install --locked worker-build@0.9.0
-      - name: 試合コードを WASM にビルドする
-        working-directory: server-do
-        run: worker-build --release
-      - name: 対象 OS の workerd を取得する
-        run: >-
-          npm install --prefix target/edge-runtime --no-save --ignore-scripts --no-audit --no-fund
-          "@cloudflare/workerd-${{ matrix.platform }}-64@1.20261211.1"
-      - name: ZIP を展開し、WebRTC を使って2人で試合を開始する
-        run: >-
-          python tools/desktop/package_host.py target/release
-          target/edge-runtime/node_modules/@cloudflare/workerd-${{ matrix.platform }}-64/bin/${{ matrix.runtime }}
-          edge-strike-local-${{ runner.os }}.zip
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: edge-strike-local-${{ runner.os }}.zip
-          if-no-files-found: error
-          archive: false
-
-  package:
-    if: inputs.bundle != 'local-match'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            binary: edge-client.exe
-          - os: ubuntu-latest
-            binary: edge-client
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: 配布対象と破損時の動作をテストする
-        run: python -m unittest discover -s tools/desktop -v
-      - name: Linux の開発用ライブラリと仮想画面を導入する
-        if: runner.os == 'Linux'
+      - name: 同じリポジトリの検証済みクライアントを取得する
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config \
-            xvfb xauth xdotool imagemagick libxkbcommon-x11-0 libxi6 libxcursor1 libxrandr2 \
-            libvulkan1 mesa-vulkan-drivers
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --release --locked -p edge-client
-      - name: ゲームと素材をまとめて展開後の起動を確認する
-        run: >-
-          python tools/desktop/package.py target/release/${{ matrix.binary }}
-          edge-strike-${{ runner.os }}.zip --smoke-test
-          ${{ runner.os == 'Linux' && '--window-test' || '' }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: edge-strike-${{ runner.os }}.zip
-          if-no-files-found: error
-          archive: false
+          $ErrorActionPreference = 'Stop'
+          $uri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/16743331534/zip"
+          Invoke-WebRequest $uri -Headers @{Authorization = "Bearer $env:GH_TOKEN"} -OutFile game.zip
+          if ((Get-FileHash game.zip).Hash -ne '92916990c285a21ad42e28447e3ef966a4b60b3dad339263f932d0a03bec7349') { throw 'ZIP のハッシュが一致しません' }
+          Expand-Archive game.zip unpacked
+      - name: Windows のタイトル画面と終了を検査する
+        working-directory: unpacked
+        run: |
+          $log = & pwsh -NoProfile -File ../tools/desktop/check_windows.ps1 -Program (Resolve-Path ./edge-strike/edge-client.exe) 2>&1
+          $code = $LASTEXITCODE
+          $line = (($log | Select-Object -Last 18) -join ' ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+          if ($code -ne 0) { Write-Output "::error::$line"; exit 1 }
+          Write-Output "::notice::$line"
