@@ -70,9 +70,14 @@ async fn two_players_receive_the_same_final_score_over_webrtc() -> Result<()> {
     );
     timeout(Duration::from_secs(90), async {
         let (one, first) = join(&url).await?;
-        let (two, second) = join(&url).await?;
-        assert_eq!([first, second], [0, 1]);
-        let (a, b) = tokio::try_join!(play(one, first), play(two, second))?;
+        assert_eq!(first, 0);
+        let (a, b) = tokio::try_join!(play(one, first), async {
+            // 切断判定の5秒を超えても先着者の入力が続くことを確認する。
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            let (two, second) = join(&url).await?;
+            assert_eq!(second, 1);
+            play(two, second).await
+        })?;
         for state in [&a, &b] {
             assert_eq!(state.game.outcome(), Some(Outcome::First));
             assert_eq!(state.game.fighters()[0].score, SCORE_LIMIT);

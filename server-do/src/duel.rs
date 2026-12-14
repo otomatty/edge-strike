@@ -131,10 +131,7 @@ impl Match {
         }
         if self.waiting() {
             if self.controls.iter().any(|c| c.latest.seq == 0) {
-                for (i, control) in self.controls.iter_mut().enumerate() {
-                    control.applied = control.latest;
-                    self.state.ack[i] = control.latest.seq;
-                }
+                // 最初の刻みで両者の押下を適用してから処理済みの連番を返す。
                 return Some(&self.state);
             }
             self.state.phase = Phase::Playing;
