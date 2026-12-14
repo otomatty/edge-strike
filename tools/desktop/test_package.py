@@ -2,12 +2,38 @@
 from pathlib import Path
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 import zipfile
 
+from check_window import check_window, inspect_title
 from package import ASSETS, ROOT, package
+
+
+class WindowTests(unittest.TestCase):
+    def test_refuses_to_send_keys_on_an_unrelated_display(self):
+        with mock.patch.dict("os.environ", {"XAUTHORITY": "elsewhere"}), \
+                mock.patch("check_window.subprocess.Popen") as launch:
+            with self.assertRaisesRegex(RuntimeError, "--window-test"):
+                check_window("edge-client")
+        launch.assert_not_called()
+
+    def test_does_not_send_keys_when_title_stays_blank(self):
+        game = mock.Mock(pid=24)
+        game.poll.return_value = None
+        with mock.patch("check_window.subprocess.check_output",
+                        side_effect=["12\n", bytes(96 * 54 * 3)]), \
+                mock.patch("check_window.subprocess.run") as run, \
+                mock.patch("check_window.time.monotonic", side_effect=[0, 1, 52]), \
+                mock.patch("check_window.time.sleep"):
+            with self.assertRaisesRegex(TimeoutError, "タイトル"):
+                inspect_title(game)
+        run.assert_called_once_with(["xdotool", "windowfocus", "--sync", "12"],
+                                    check=True, timeout=5)
+        game.wait.assert_not_called()
 
 
 class PackageTests(unittest.TestCase):
@@ -68,6 +94,32 @@ class PackageTests(unittest.TestCase):
                     package(self.binary, self.archive, root=self.root)
                 self.assertEqual(self.archive.read_bytes(), b"previous")
                 shutil.copyfile(ROOT / "assets" / asset, path)
+
+    def test_window_test_rejects_windows_binary(self):
+        windows = self.binary.rename(self.root / "edge-client.exe")
+        with self.assertRaisesRegex(ValueError, "Linux"):
+            package(windows, self.archive, root=self.root, window=True)
+        self.assertFalse(self.archive.exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux 版のみ")
+    def test_window_test_runs_extracted_binary_and_keeps_previous_zip_on_error(self):
+        self.archive.write_bytes(b"previous")
+        with mock.patch("package.subprocess.run") as run:
+            run.side_effect = [
+                subprocess.CompletedProcess([], 0, stdout=b"--assets --preset"),
+                subprocess.CalledProcessError(1, "xvfb-run"),
+            ]
+            with self.assertRaises(subprocess.CalledProcessError):
+                package(self.binary, self.archive, root=self.root, window=True)
+        help_call, window_call = run.call_args_list
+        temporary = Path(window_call.kwargs["cwd"])
+        program = str(temporary / "edge-strike" / "edge-client")
+        self.assertEqual(help_call.args[0], [program, "--help"])
+        self.assertEqual(window_call.args[0][0], "xvfb-run")
+        self.assertEqual(window_call.args[0][-1], program)
+        self.assertTrue(window_call.kwargs["check"])
+        self.assertFalse(temporary.exists())
+        self.assertEqual(self.archive.read_bytes(), b"previous")
 
     def test_failed_smoke_test_keeps_previous_archive(self):
         self.archive.write_bytes(b"previous")

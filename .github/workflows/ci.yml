@@ -34,6 +34,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: 配布物の構成と検査失敗時の動作を確かめる
+        run: python3 -m unittest discover -s tools/desktop -v
       - name: Rust の書式を確かめる
         run: cargo fmt --all --check
       - name: 試合の負荷を比較する WASM の実行例と集計を検査する

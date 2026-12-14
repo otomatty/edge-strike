@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -39,7 +40,7 @@ def validate(path: Path) -> None:
         raise ValueError(f"GLB のファイル長が一致しません: {path}")
 
 
-def smoke_test(archive: Path, executable: str, directory: Path) -> None:
+def smoke_test(archive: Path, executable: str, directory: Path, *, window: bool = False) -> None:
     # この処理で直前に作った ZIP を展開し、CRC と起動時の依存関係を確かめる。
     with zipfile.ZipFile(archive) as bundle:
         bundle.extractall(directory)
@@ -55,9 +56,20 @@ def smoke_test(archive: Path, executable: str, directory: Path) -> None:
     )
     if b"--preset" not in result.stdout or b"--assets" not in result.stdout:
         raise ValueError("クライアントの起動オプションを確認できません")
+    if window:
+        auth = directory.resolve() / "window-test.auth"
+        auth.touch(mode=0o600)
+        subprocess.run([
+            "xvfb-run", "-a", "-f", str(auth), "-s", "-screen 0 960x540x24 -nolisten tcp",
+            sys.executable, str(Path(__file__).resolve().with_name("check_window.py")),
+            str(program.resolve()),
+        ], cwd=directory, check=True, timeout=135)
 
 
-def package(binary: Path, archive: Path, *, root: Path = ROOT, smoke: bool = False) -> None:
+def package(binary: Path, archive: Path, *, root: Path = ROOT,
+            smoke: bool = False, window: bool = False) -> None:
+    if window and binary.suffix == ".exe":
+        raise ValueError("画面の検査は Linux 版専用です")
     if binary.name not in ("edge-client", "edge-client.exe"):
         raise ValueError(f"対象外の実行ファイルです: {binary}")
     files = {
@@ -75,8 +87,8 @@ def package(binary: Path, archive: Path, *, root: Path = ROOT, smoke: bool = Fal
         with zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as out:
             for name, path in files.items():
                 out.write(path, f"edge-strike/{name}")
-        if smoke:
-            smoke_test(staging, f"edge-strike/{binary.name}", Path(tmp) / "unpacked")
+        if smoke or window:
+            smoke_test(staging, f"edge-strike/{binary.name}", Path(tmp) / "unpacked", window=window)
         staging.replace(archive)
 
 
@@ -85,5 +97,6 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--smoke-test", action="store_true", help="展開後に --help で起動する")
+    parser.add_argument("--window-test", action="store_true", help="--help に加え Xvfb でタイトルと終了操作を検査する")
     args = parser.parse_args()
-    package(args.binary, args.archive, smoke=args.smoke_test)
+    package(args.binary, args.archive, smoke=args.smoke_test, window=args.window_test)
