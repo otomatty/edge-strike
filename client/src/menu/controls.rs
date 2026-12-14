@@ -119,7 +119,8 @@ impl Navigation<'_, '_> {
         let click = self.mouse.just_pressed(MouseButton::Left);
         let enter = self.enter();
         let selection = self.focus.row;
-        if click {
+        // 参加画面では Tab は入力欄を移動し、Enter は常に参加する。
+        if click || screen == Screen::Network {
             self.focus.row = None;
         } else if self
             .keys
@@ -139,7 +140,7 @@ impl Navigation<'_, '_> {
                 action = Some(a);
             }
             let highlight = selected || (self.focus.row.is_none() && hovered.0);
-            let primary = matches!(a, Action::Solo | Action::Resume | Action::Next);
+            let primary = a.primary();
             color.set_if_neq(BackgroundColor(match (primary, highlight) {
                 (true, true) => Color::WHITE,
                 (true, false) => MINT,
@@ -171,8 +172,7 @@ mod tests {
             .reset_all();
     }
 
-    #[test]
-    fn keyboard_selects_visible_rows_and_escape_cancels_without_leaving_the_editor() {
+    fn menu() -> App {
         let mut app = App::new();
         app.init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<Key>>()
@@ -181,8 +181,16 @@ mod tests {
             .init_resource::<Round>()
             .init_resource::<CursorGrab>()
             .add_message::<Start>()
-            .insert_resource(Editor::List)
+            .add_message::<crate::menu::rooms::Submit>()
+            .init_resource::<Editor>()
             .add_systems(Update, actions);
+        app
+    }
+
+    #[test]
+    fn keyboard_selects_visible_rows_and_escape_cancels_without_leaving_the_editor() {
+        let mut app = menu();
+        app.insert_resource(Editor::List);
         app.world_mut().resource_mut::<Round>().screen = Screen::Options;
         // エンティティ追加順を逆にして、目に見える行の順で移動することを確認する。
         for (index, action) in [(1, Action::ResetKeys), (0, Action::Assign(Control::Jump))] {
@@ -222,5 +230,85 @@ mod tests {
         assert_eq!(app.world().resource::<Round>().screen, Screen::Options);
         press(&mut app, KeyCode::Escape);
         assert_eq!(app.world().resource::<Round>().screen, Screen::Home);
+    }
+
+    #[test]
+    fn network_form_validates_both_inputs_before_joining() {
+        use crate::{
+            duel::Room,
+            menu::{
+                DIM,
+                rooms::{self, Field, Hint},
+            },
+        };
+        use bevy::{input_focus::InputFocus, text::EditableText};
+        let mut app = menu();
+        app.init_resource::<InputFocus>()
+            .add_systems(PostUpdate, rooms::update);
+        let open = app
+            .world_mut()
+            .spawn((
+                Action::Rooms,
+                Row(0),
+                Hovered::default(),
+                BackgroundColor(ROW),
+            ))
+            .id();
+        press(&mut app, KeyCode::ArrowDown);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.world().resource::<Round>().screen, Screen::Network);
+        assert!(app.world().resource::<Messages<Start>>().is_empty());
+        app.world_mut().despawn(open);
+        let hint = app
+            .world_mut()
+            .spawn((Hint, Text::default(), TextColor(DIM)))
+            .id();
+        let mut field = |field, value| {
+            app.world_mut()
+                .spawn((field, EditableText::new(value), BorderColor::all(ROW)))
+                .id()
+        };
+        let relay = field(Field::Relay, "ws://example.com");
+        let code = field(Field::Code, "invalid/code");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(code));
+        assert!(
+            app.world()
+                .get::<Text>(hint)
+                .unwrap()
+                .0
+                .contains("ROOM CODE")
+        );
+        assert!(!app.world().contains_resource::<Room>());
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(relay));
+        app.world_mut()
+            .entity_mut(code)
+            .insert(EditableText::new("port-01"));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.world().get::<Text>(hint).unwrap().0.contains("WSS"));
+        assert!(!app.world().contains_resource::<Room>());
+        assert!(app.world().resource::<Messages<Start>>().is_empty());
+        app.world_mut()
+            .entity_mut(relay)
+            .insert(EditableText::new("ws://127.0.0.1:9100/"));
+        app.update();
+        assert!(!app.world().contains_resource::<Room>());
+        press(&mut app, KeyCode::Enter);
+        let room = app.world().resource::<Room>();
+        assert_eq!(room.name(), "port-01");
+        assert_eq!(room.relay().as_str(), "ws://127.0.0.1:9100");
+        assert_eq!(app.world().resource::<Messages<Start>>().len(), 1);
+        assert_eq!(app.world().resource::<InputFocus>().get(), None);
+    }
+
+    #[test]
+    fn escape_in_network_form_never_starts_a_match() {
+        let mut app = menu();
+        app.world_mut().resource_mut::<Round>().screen = Screen::Network;
+        press(&mut app, KeyCode::Escape);
+        assert_eq!(app.world().resource::<Round>().screen, Screen::Home);
+        assert!(app.world().resource::<Messages<Start>>().is_empty());
+        assert!(!app.world().contains_resource::<crate::duel::Room>());
     }
 }

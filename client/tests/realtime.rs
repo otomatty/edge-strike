@@ -142,6 +142,13 @@ fn wait_for_first_player(app: &mut App) {
 fn cli_only_joins_a_room_when_requested() {
     let normal = Cli::try_parse_from(["edge-client"]).unwrap();
     assert!(normal.realtime_room().is_none());
+    let prefilled =
+        Cli::try_parse_from(["edge-client", "--relay-url", "ws://localhost:9100"]).unwrap();
+    assert!(prefilled.realtime_room().is_none());
+    assert_eq!(
+        prefilled.preferred_relay().0.as_str(),
+        "ws://localhost:9100"
+    );
     let relay = ["edge-client", "--realtime-room", "b-1", "--relay-url"];
     for invalid in ["ws://example.com", "wss://x/room/foo", "wss://x?token=123"] {
         assert!(Cli::try_parse_from(relay.into_iter().chain([invalid])).is_err());
