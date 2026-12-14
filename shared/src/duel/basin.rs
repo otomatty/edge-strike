@@ -1,0 +1,210 @@
+//! 2人用の船溜まり。描画側とサーバーから同じ配置を参照する。
+use super::Spawn;
+use crate::movement::{Aabb, CollisionWorld};
+use glam::Vec3;
+
+mod layout;
+pub use layout::{PARTS, PROPS, SPAWNS};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Surface {
+    Floor,
+    Seawall,
+    Deck,
+    Crane,
+    Frame,
+    Blue,
+    Orange,
+    Stripe,
+    Light,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Part {
+    pub bounds: Aabb,
+    pub surface: Surface,
+}
+
+impl Part {
+    const fn new(surface: Surface, min: [f32; 3], max: [f32; 3]) -> Self {
+        Self {
+            surface,
+            bounds: Aabb::from_min_max(Vec3::from_array(min), Vec3::from_array(max)),
+        }
+    }
+
+    // 白線と灯りは装飾だけ。床の高さは CollisionWorld 側で一度だけ処理する。
+    pub fn solid(&self) -> bool {
+        !matches!(
+            self.surface,
+            Surface::Floor | Surface::Stripe | Surface::Light
+        )
+    }
+}
+
+pub fn collision() -> CollisionWorld {
+    let boxes = PARTS
+        .iter()
+        .filter(|p| p.solid())
+        .map(|p| p.bounds)
+        .chain(PROPS.iter().map(PropDef::aabb))
+        .collect();
+    CollisionWorld {
+        floor_y: 0.0,
+        boxes,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PropDef {
+    pub kind: PropKind,
+    /// 底面の中心（m）。
+    pub position: Vec3,
+    /// 当たり判定を軸平行に保つため、Y 軸の回転は 90 度単位に限る。
+    pub quarter_turns: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropKind {
+    CrateWood,
+    BarrierConcrete,
+    DrumMetal,
+    SandbagWall,
+    WallConcrete,
+    ContainerSteel,
+}
+
+impl PropKind {
+    pub fn local_bounds(self) -> Aabb {
+        // 素材の底面中心から、保守的に軸平行な箱で近似する。
+        let size = Vec3::from_array(match self {
+            Self::CrateWood => [0.5, 1.0, 0.5],
+            Self::BarrierConcrete => [1.0, 0.8, 0.3],
+            Self::DrumMetal => [0.3, 0.9, 0.3],
+            Self::SandbagWall => [1.25, 0.78, 0.18],
+            Self::WallConcrete => [1.68, 2.5, 0.18],
+            Self::ContainerSteel => [3.05, 2.59, 1.23],
+        });
+        Aabb::from_min_max(Vec3::new(-size.x, 0.0, -size.z), size)
+    }
+}
+
+impl PropDef {
+    pub fn aabb(&self) -> Aabb {
+        let Aabb { min, max } = self.kind.local_bounds();
+        let (min, max) = match self.quarter_turns % 4 {
+            0 => (min, max),
+            1 => (
+                Vec3::new(min.z, min.y, -max.x),
+                Vec3::new(max.z, max.y, -min.x),
+            ),
+            2 => (
+                Vec3::new(-max.x, min.y, -max.z),
+                Vec3::new(-min.x, max.y, -min.z),
+            ),
+            _ => (
+                Vec3::new(-max.z, min.y, min.x),
+                Vec3::new(-min.z, max.y, max.x),
+            ),
+        };
+        Aabb::from_min_max(self.position + min, self.position + max)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        duel::{Duel, clear_path},
+        movement::{MoveInput, MoveTuning, PlayerState, player_aabb, step},
+    };
+
+    const TUNING: MoveTuning = MoveTuning::DEFAULT;
+
+    fn overlaps(a: &Aabb, b: &Aabb) -> bool {
+        a.min.cmplt(b.max).all() && a.max.cmpgt(b.min).all()
+    }
+
+    #[test]
+    fn spawns_have_space_and_cannot_see_each_other() {
+        let world = collision();
+        let game = Duel::new(SPAWNS, &world, &TUNING);
+        let [first, second] = game.fighters();
+        for player in [first, second] {
+            let body = player_aabb(&player.body, &TUNING);
+            assert!(!world.boxes.iter().any(|b| overlaps(&body, b)));
+        }
+        assert!(!clear_path(first.eye(), second.eye(), &world));
+        let east = Vec3::X * 3.;
+        assert!(clear_path(first.eye() + east, second.eye() + east, &world));
+        assert!(clear_path(first.eye() - east, second.eye() - east, &world));
+    }
+
+    #[test]
+    fn all_collision_boxes_have_a_rotated_counterpart() {
+        let world = collision();
+        for b in &world.boxes {
+            let low = Vec3::new(-b.max.x, b.min.y, -b.max.z);
+            let high = Vec3::new(-b.min.x, b.max.y, -b.min.z);
+            assert!(
+                world.boxes.iter().any(|other| {
+                    low.abs_diff_eq(other.min, 0.001) && high.abs_diff_eq(other.max, 0.001)
+                }),
+                "{b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn both_teams_reach_the_center_lane_in_the_same_time() {
+        let world = collision();
+        let ticks = SPAWNS.map(|spawn| {
+            let mut state = PlayerState {
+                position: spawn.position,
+                on_ground: true,
+                ..PlayerState::default()
+            };
+            let mut input = MoveInput {
+                right: 1.0,
+                yaw: spawn.yaw,
+                ..MoveInput::default()
+            };
+            for tick in 1..=300 {
+                if state.position.x.abs() >= 2.8 {
+                    input.right = 0.0;
+                    input.forward = 1.0;
+                }
+                state = step(&state, &input, 1.0 / 60.0, &world, &TUNING);
+                if state.position.z.abs() < 0.1 {
+                    return tick;
+                }
+            }
+            panic!("通路が塞がっています: {state:?}");
+        });
+        assert_eq!(ticks[0], ticks[1]);
+        assert!((165..=195).contains(&ticks[0]), "{ticks:?}");
+    }
+
+    #[test]
+    fn the_loading_deck_is_reachable_with_three_jumps() {
+        let world = collision();
+        let mut state = PlayerState {
+            position: Vec3::new(12.5, 0., 14.),
+            on_ground: true,
+            ..PlayerState::default()
+        };
+        for level in 1..=3 {
+            for tick in 0..40 {
+                let input = MoveInput {
+                    forward: 1.,
+                    jump: tick == 0,
+                    ..MoveInput::default()
+                };
+                state = step(&state, &input, 1.0 / 60.0, &world, &TUNING);
+            }
+            assert!(
+                state.on_ground && (state.position.y - level as f32 * 0.6).abs() < 0.01,
+                "{level}: {state:?}"
+            );
+        }
+    }
+}

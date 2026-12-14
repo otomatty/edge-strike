@@ -4,14 +4,14 @@ mod view;
 
 use crate::{
     input::{CursorGrab, LookAngles, PlayerIntent},
-    map::{MapCollision, SpawnPoint},
+    map::DuelCollision,
     player::{MoveTuningRes, Player, SimState, SimTick, ViewKick},
     round::{Round, Screen},
     weapon::{Weapon, WeaponInput},
 };
 use bevy::prelude::*;
 use edge_shared::{
-    duel::{Duel, Events, Input, Outcome, Spawn, TICKS_PER_SECOND},
+    duel::{Duel, Events, Input, Outcome, TICKS_PER_SECOND, basin},
     movement::{MoveInput, PlayerState},
 };
 
@@ -45,21 +45,10 @@ pub struct DuelSession {
 impl DuelSession {
     pub(crate) fn new(
         opponent: Opponent,
-        spawn: &SpawnPoint,
-        collision: &MapCollision,
+        collision: &DuelCollision,
         tuning: &MoveTuningRes,
     ) -> Self {
-        let spawns = [
-            Spawn {
-                position: spawn.position,
-                yaw: spawn.yaw,
-            },
-            Spawn {
-                position: spawn.position + Quat::from_rotation_y(spawn.yaw) * Vec3::NEG_Z * 12.,
-                yaw: spawn.yaw + std::f32::consts::PI,
-            },
-        ];
-        let game = Duel::new(spawns, &collision.0, &tuning.0);
+        let game = Duel::new(basin::SPAWNS, &collision.0, &tuning.0);
         Self {
             previous: std::array::from_fn(|index| game.fighters()[index].body),
             game,
@@ -130,7 +119,7 @@ pub(crate) fn advance_duel(
     (mut first, mut second): (ResMut<PlayerIntent>, ResMut<SecondInput>),
     (mut look, mut kick, mut weapon): (ResMut<LookAngles>, ResMut<ViewKick>, ResMut<Weapon>),
     (mut tick, mut grab): (ResMut<SimTick>, ResMut<CursorGrab>),
-    (world, tuning): (Res<MapCollision>, Res<MoveTuningRes>),
+    (world, tuning): (Res<DuelCollision>, Res<MoveTuningRes>),
     mut cues: MessageWriter<DuelCue>,
 ) {
     let Some(session) = round.duel_mut() else {

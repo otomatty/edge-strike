@@ -9,7 +9,7 @@ use edge_shared::{
 use worker::wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use worker::*;
 
-use room::{Room, Settings, TimerMode};
+use room::{Layout, Room, Settings, TimerMode};
 
 #[wasm_bindgen(wasm_bindgen = worker::wasm_bindgen)]
 extern "C" {
@@ -88,10 +88,19 @@ fn parse_timer(value: &str) -> Option<TimerMode> {
     }
 }
 
+fn parse_layout(value: &str) -> Option<Layout> {
+    match value {
+        "benchmark" => Some(Layout::Benchmark),
+        "basin" => Some(Layout::Basin),
+        _ => None,
+    }
+}
+
 fn parse_query(query: &str) -> Option<Settings> {
     let mut settings = Settings::default();
     for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
         match key.as_ref() {
+            "map" => settings.layout = parse_layout(&value)?,
             "tick_hz" => settings.tick_hz = value.parse().ok()?,
             "timer" => settings.timer = parse_timer(&value)?,
             "rays" => settings.rays = value.parse().ok()?,
@@ -108,6 +117,7 @@ fn parse_query(query: &str) -> Option<Settings> {
 fn write_attachment(ws: &WebSocket, id: PlayerId, settings: Settings) -> Result<()> {
     ws.serialize_attachment(BTreeMap::from([
         ("player_id", id.0.to_string()),
+        ("map", settings.layout.as_str().to_owned()),
         ("tick_hz", settings.tick_hz.to_string()),
         ("timer", settings.timer.as_str().to_owned()),
         ("rays", settings.rays.to_string()),
@@ -121,6 +131,8 @@ fn read_attachment(ws: &WebSocket) -> Option<(PlayerId, Settings)> {
         .ok()??;
     let id = PlayerId(data.get("player_id")?.parse().ok()?);
     let settings = Settings {
+        // map のない従来の接続は計測用の部屋として復元する。
+        layout: parse_layout(data.get("map").map_or("benchmark", String::as_str))?,
         tick_hz: data.get("tick_hz")?.parse().ok()?,
         timer: parse_timer(data.get("timer")?)?,
         rays: data.get("rays")?.parse().ok()?,
@@ -303,7 +315,7 @@ impl MatchRoom {
         }
         let mut active = self.active.borrow_mut();
         let count = active.room.player_count();
-        if count == MAX_PLAYERS {
+        if count >= active.room.settings.layout.capacity() {
             return Response::error("Room is full", 503);
         }
         let settings = if count == 0 {
@@ -327,7 +339,7 @@ impl MatchRoom {
                     protocol_version: PROTOCOL_VERSION,
                     player_id: id,
                     tick_hz: settings.tick_hz as u8,
-                    max_players: MAX_PLAYERS as u8,
+                    max_players: settings.layout.capacity() as u8,
                 },
             )
         });
@@ -347,7 +359,8 @@ impl MatchRoom {
         let room = &active.room;
         let settings = room.settings;
         let mut response = Response::ok(format!(
-            "{{\"tick_hz\":{},\"timer\":\"{}\",\"rays\":{},\"rewind\":{},\"players\":{},\"tick\":{},\"server_time_ms\":{},\"inputs_received\":{},\"snapshots_sent\":{},\"ticks_skipped\":{}}}",
+            "{{\"map\":\"{}\",\"tick_hz\":{},\"timer\":\"{}\",\"rays\":{},\"rewind\":{},\"players\":{},\"tick\":{},\"server_time_ms\":{},\"inputs_received\":{},\"snapshots_sent\":{},\"ticks_skipped\":{}}}",
+            settings.layout.as_str(),
             settings.tick_hz,
             settings.timer.as_str(),
             settings.rays,
@@ -465,9 +478,12 @@ mod tests {
     #[test]
     fn parses_default_and_custom_settings() {
         assert_eq!(parse_query("hint=apac"), Some(Settings::default()));
+        assert_eq!(parse_query("map=basin").unwrap().layout, Layout::Basin);
+        assert_eq!(parse_query("map=benchmark"), Some(Settings::default()));
         assert_eq!(
             parse_query("tick_hz=60&timer=time%6Fut&rays=4096&rewind=64"),
             Some(Settings {
+                layout: Layout::Benchmark,
                 tick_hz: 60,
                 timer: TimerMode::Timeout,
                 rays: 4096,
@@ -483,6 +499,9 @@ mod tests {
             "tick_hz",
             "tick_hz=30.0",
             "timer=Interval",
+            "map=unknown",
+            "map=basin&rays=1",
+            "rewind=1&map=basin",
             "rays=4097",
             "rays=-1",
             "rewind=65",
