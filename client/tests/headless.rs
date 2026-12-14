@@ -841,10 +841,21 @@ fn cpu_plays_to_a_result_and_retry_resets_both_sides() {
     let game = app.world().resource::<Round>();
     assert_eq!(game.screen, Screen::Results);
     assert_eq!(game.outcome(), "DEFEAT");
+    let history = game.duel().unwrap().recent_scores();
+    assert!(history.contains("CPU > YOU"));
+    assert!((1..=3).contains(&history.lines().count()));
     assert!(!app.world().resource::<CursorGrab>().0);
     app.world_mut().write_message(Start::Duel(Opponent::Cpu));
     frames(&mut app, Duration::ZERO, 1);
     assert_eq!(app.world().resource::<Round>().seconds(), 60);
+    assert!(
+        app.world()
+            .resource::<Round>()
+            .duel()
+            .unwrap()
+            .recent_scores()
+            .is_empty()
+    );
     for fighter in fighters(&app) {
         assert_eq!(fighter.score, 0);
         assert_eq!(fighter.health, 100);

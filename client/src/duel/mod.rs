@@ -1,5 +1,6 @@
 //! ローカル・通信の1対1を入力、画面、音に接続する。
 mod controls;
+mod history;
 mod online;
 mod view;
 
@@ -54,6 +55,7 @@ pub struct DuelSession {
     online: Option<online::Online>,
     pub feedback: &'static str,
     feedback_ticks: u32,
+    history: history::History,
     pub hit_ticks: [u32; 2],
     pub firing_ticks: [u32; 2],
 }
@@ -74,6 +76,7 @@ impl DuelSession {
             online: room.map(online::Online::connect),
             feedback: "",
             feedback_ticks: 0,
+            history: default(),
             hit_ticks: [0; 2],
             firing_ticks: [0; 2],
         }
@@ -85,6 +88,10 @@ impl DuelSession {
 
     pub fn network_status(&self) -> Option<Status> {
         self.network().map(|(_, status)| status)
+    }
+
+    pub fn recent_scores(&self) -> &str {
+        self.history.text()
     }
 
     pub fn outcome(&self) -> &'static str {
@@ -129,6 +136,11 @@ impl DuelSession {
                 self.previous[i] = self.game.fighters()[i].body;
             }
         }
+        self.history.record(
+            self.opponent,
+            self.game.seconds(),
+            self.game.fighters().each_ref().map(|fighter| fighter.score),
+        );
         if cue.defeated.contains(&true) {
             self.feedback_ticks = 2 * TICKS_PER_SECOND;
             self.feedback = match (self.opponent, cue.defeated) {
