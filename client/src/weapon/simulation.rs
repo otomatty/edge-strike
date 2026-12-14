@@ -43,12 +43,13 @@ impl Plugin for WeaponPlugin {
             .add_message::<ShotFired>()
             .add_systems(
                 FixedUpdate,
-                advance_weapon
+                // 射撃の判定に使う視点の回復も同じ刻みで進め、一時停止中は止める。
+                (advance_weapon, recover_view_kick)
+                    .chain()
                     .after(advance_player)
                     .after(advance_targets)
                     .in_set(SimSet::Advance),
-            )
-            .add_systems(Update, recover_view_kick);
+            );
     }
 }
 
@@ -106,7 +107,7 @@ fn advance_weapon(
     }
 }
 
-fn recover_view_kick(time: Res<Time>, weapon: Res<Weapon>, mut kick: ResMut<ViewKick>) {
+fn recover_view_kick(time: Res<Time<Fixed>>, weapon: Res<Weapon>, mut kick: ResMut<ViewKick>) {
     let decay = (-weapon.spec.recoil_recovery * time.delta_secs()).exp();
     kick.pitch *= decay;
     kick.yaw *= decay;

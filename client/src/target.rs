@@ -9,6 +9,10 @@ const TARGET_HEALTH: f32 = 100.0;
 const RESPAWN_SECONDS: f32 = 3.0;
 const FLASH_SECONDS: f32 = 0.12;
 
+/// 配置時の範囲。的の識別子をマップ配列の添字として使わない。
+#[derive(Component)]
+pub(crate) struct TargetHome(pub Aabb);
+
 #[derive(Component, Debug)]
 pub struct Target {
     pub id: u32,
@@ -59,13 +63,17 @@ impl Plugin for TargetPlugin {
 
 fn spawn_targets(mut commands: Commands, map: Res<MapDef>) {
     for (id, def) in (0..).zip(&map.targets) {
-        commands.spawn(Target {
-            id,
-            aabb: Aabb::from_center_half_extents(def.position, def.size * 0.5),
-            health: TARGET_HEALTH,
-            max_health: TARGET_HEALTH,
-            down_remaining: None,
-        });
+        let aabb = Aabb::from_center_half_extents(def.position, def.size * 0.5);
+        commands.spawn((
+            TargetHome(aabb),
+            Target {
+                id,
+                aabb,
+                health: TARGET_HEALTH,
+                max_health: TARGET_HEALTH,
+                down_remaining: None,
+            },
+        ));
     }
 }
 
@@ -176,7 +184,10 @@ fn present_targets(
         }
     }
     for (target, flash, mut material, mut visibility, mut transform) in &mut targets {
-        transform.translation = (target.aabb.min + target.aabb.max) * 0.5;
+        let center = (target.aabb.min + target.aabb.max) * 0.5;
+        if transform.translation != center {
+            transform.translation = center;
+        }
         let visible = if target.down_remaining.is_some() {
             Visibility::Hidden
         } else {

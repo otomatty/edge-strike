@@ -556,6 +556,53 @@ fn shot_uses_current_eye_and_view_kick_recovers() {
 }
 
 #[test]
+fn view_kick_tracks_ticks_even_when_several_run_per_frame() {
+    fn simulate(ticks_per_frame: u32) -> (Vec<Vec3>, f32, f32) {
+        let mut app = headless(true);
+        let mut cursor = app.world().resource::<Messages<ShotFired>>().get_cursor();
+        let mut directions = Vec::new();
+        let dt = timestep(&app);
+        click(&mut app, ButtonState::Pressed);
+        for _ in 0..60 / ticks_per_frame {
+            frames(&mut app, dt * ticks_per_frame, 1);
+            let shots = app.world().resource::<Messages<ShotFired>>();
+            directions.extend(cursor.read(shots).map(|shot| shot.direction));
+        }
+        assert_eq!(app.world().resource::<SimTick>().0, 60);
+        assert!(directions.len() > 1);
+        let kick = app.world().resource::<ViewKick>();
+        (directions, kick.pitch, kick.yaw)
+    }
+    assert_eq!(simulate(1), simulate(4));
+}
+
+#[test]
+fn restart_resets_targets_and_player_before_the_first_tick() {
+    use edge_client::round::{RoundPlugin, Start};
+    let mut app = configured_headless(false, Some(Vec3::Y * 4.0));
+    app.add_plugins(RoundPlugin);
+    app.update();
+    let bounds = |app: &mut App| {
+        let world = app.world_mut();
+        let mut targets = world.query::<&Target>();
+        targets
+            .iter(world)
+            .find(|target| target.id == 0)
+            .unwrap()
+            .aabb
+    };
+    let initial = bounds(&mut app);
+    app.world_mut().write_message(Start::Solo);
+    let dt = timestep(&app);
+    frames(&mut app, dt, 20);
+    assert_ne!(bounds(&mut app), initial);
+    app.world_mut().write_message(Start::Solo);
+    frames(&mut app, Duration::ZERO, 1);
+    assert_eq!(bounds(&mut app), initial);
+    assert!(!player(&mut app).1.on_ground);
+}
+
+#[test]
 fn desktop_match_pauses_counts_hits_and_resets_for_next_player() {
     use edge_client::round::{Round, RoundPlugin, Screen, Start};
     let mut app = configured_headless(false, None);
@@ -570,12 +617,15 @@ fn desktop_match_pauses_counts_hits_and_resets_for_next_player() {
     frames(&mut app, dt, 12);
     click(&mut app, ButtonState::Released);
     assert_eq!(app.world().resource::<Round>().score, 1);
+    let pitch = app.world().resource::<ViewKick>().pitch;
+    assert!(pitch > 0.0);
     key(&mut app, KeyCode::Escape, ButtonState::Pressed);
     frames(&mut app, dt, 1);
     let tick = app.world().resource::<SimTick>().0;
     assert_eq!(app.world().resource::<Round>().screen, Screen::Pause);
     frames(&mut app, dt, 10);
     assert_eq!(app.world().resource::<SimTick>().0, tick);
+    assert_eq!(app.world().resource::<ViewKick>().pitch, pitch);
     app.world_mut().resource_mut::<Round>().screen = Screen::Playing;
     app.world_mut().resource_mut::<CursorGrab>().0 = true;
     frames(&mut app, Duration::from_millis(250), 241);

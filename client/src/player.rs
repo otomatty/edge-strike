@@ -47,6 +47,25 @@ pub struct SimState {
     pub current: PlayerState,
 }
 
+impl SimState {
+    pub(crate) fn at_spawn(
+        spawn: &SpawnPoint,
+        collision: &MapCollision,
+        tuning: &MoveTuningRes,
+    ) -> Self {
+        let state = PlayerState {
+            position: spawn.position,
+            on_ground: spawn.position.y == collision.0.floor_y,
+            eye_height: target_eye_height(false, &tuning.0),
+            ..default()
+        };
+        Self {
+            previous: state,
+            current: state,
+        }
+    }
+}
+
 #[derive(Component)]
 pub struct PlayerCamera;
 
@@ -71,20 +90,11 @@ fn spawn_player(
     tuning: Res<MoveTuningRes>,
     mut look: ResMut<LookAngles>,
 ) {
-    let state = PlayerState {
-        position: spawn.position,
-        on_ground: spawn.position.y == collision.0.floor_y,
-        eye_height: target_eye_height(false, &tuning.0),
-        ..default()
-    };
     look.yaw = spawn.yaw;
     commands.spawn((
         Player,
-        SimState {
-            previous: state,
-            current: state,
-        },
-        Transform::from_translation(state.position),
+        SimState::at_spawn(&spawn, &collision, &tuning),
+        Transform::from_translation(spawn.position),
     ));
 }
 
