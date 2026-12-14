@@ -52,7 +52,7 @@ pub struct WeaponState {
     pub cooldown: f32,
     pub reload_remaining: Option<f32>,
     pub shots_fired: u64,
-    trigger_was_held: bool,
+    pub(crate) trigger_was_held: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
