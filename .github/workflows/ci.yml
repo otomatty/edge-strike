@@ -38,8 +38,12 @@ jobs:
         run: cargo fmt --all --check
       - name: ネイティブ向けの lint を実行する
         run: cargo clippy --locked --workspace --exclude edge-server-do --all-targets -- -D warnings
-      - name: 共通ライブラリと計測ボットをテストする
-        run: cargo test --locked
+      - name: クライアントと試合サーバーを含む全パッケージをテストする
+        # CI では Bevy の依存の最適化とデバッグ情報を省き、ビルド時間と容量を抑える。
+        run: >-
+          cargo --config 'profile.dev.package."*".opt-level=0'
+          --config 'profile.dev.debug=0'
+          test --locked --workspace
       - name: 試合サーバーの WASM 向けビルドを確かめる
         run: cargo check --locked -p edge-server-do --target wasm32-unknown-unknown
       - name: 試合サーバーの WASM 向け lint を実行する
