@@ -939,6 +939,51 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_cannot_replace_movement_fire_or_ack_timestamp() {
+        let mut room = Room::default();
+        let id = room.join(Settings::default()).unwrap();
+        room.receive_input(id, frame(7, MoveInput::default(), false));
+        let mut duplicate = frame(
+            7,
+            MoveInput {
+                forward: 1.0,
+                yaw: PI,
+                ..MoveInput::default()
+            },
+            true,
+        );
+        duplicate.client_time_us = 9900;
+        for time in 1..=2 {
+            room.receive_input(id, duplicate);
+            let tick = room.step(time);
+            assert_eq!(tick.acks[usize::from(id.0)], Some((7, 7000)));
+            let player = snapshot(tick.bytes).players[0];
+            assert_eq!(player.position.to_array(), [0.0, 0.0, 8.0]);
+            assert_eq!(player.yaw, 0.0);
+            assert_eq!(player.flags, 0);
+        }
+        assert_eq!(room.inputs_received, 3);
+    }
+
+    #[test]
+    fn wrapped_sequence_is_newer_but_old_and_ambiguous_packets_are_ignored() {
+        let mut room = Room::default();
+        let id = room.join(Settings::default()).unwrap();
+        for seq in [u32::MAX, 0] {
+            room.receive_input(id, frame(seq, MoveInput::default(), true));
+            let tick = room.step(1);
+            assert_eq!(tick.acks[usize::from(id.0)].unwrap().0, seq);
+            assert_eq!(snapshot(tick.bytes).players[0].flags, 1);
+        }
+        for seq in [u32::MAX, 1 << 31] {
+            room.receive_input(id, frame(seq, MoveInput::default(), true));
+        }
+        let tick = room.step(2);
+        assert_eq!(tick.acks[usize::from(id.0)].unwrap().0, 0);
+        assert_eq!(snapshot(tick.bytes).players[0].flags, 0);
+    }
+
+    #[test]
     fn snapshot_has_recipient_acks_and_ignores_old_input() {
         let mut room = Room::default();
         let first = room.join(Settings::default()).unwrap();
