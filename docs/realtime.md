@@ -27,6 +27,12 @@
 cargo test --locked -p edge-realtime -p edge-relay
 ```
 
+追加で、同じホストの模擬 Connection API に実際の SDP を渡して2本の接続を交渉し、双方向のデータと両セッションのチャンネル解放まで照合できる。試験用の API と SFU はループバックで待ち受ける。クライアントと中継は実際の SFU に接続するときと同じく、ローカルの IPv4 インターフェースを使うため、通常のテストからは外している。クラウドのアカウントや資格情報は不要。
+
+```sh
+cargo test --locked -p edge-relay --bin edge-relay -- --ignored --exact cloudflare::tests::negotiates_real_sdp_through_mock_api_and_routes_both_ways
+```
+
 [従来のサーバー起動手順](measurement.md#3-ローカルで動かす)で Wrangler をポート8787で起動し、別のターミナルで中継を起動する。
 
 ```sh
