@@ -1,9 +1,11 @@
 """ローカルの試合サーバーを使い、失敗時の後片付けを検証する。"""
 import os
 from pathlib import Path
+import select
 import socket
 import subprocess
 import sys
+import tempfile
 import unittest
 
 RUN = [sys.executable, Path(__file__).with_name("local_match.py")]
@@ -39,6 +41,41 @@ class LocalMatchTest(unittest.TestCase):
         self.assertEqual(result.returncode, 37)
         with socket.socket() as sock:
             sock.bind((HOST, port))
+
+    def test_cancel_while_waiting_for_notice(self):
+        with tempfile.TemporaryDirectory() as directory:
+            silent = Path(directory, "silent")
+            silent.write_text(
+                f"#!{sys.executable}\nimport os, sys, time\n"
+                "print(os.getpid(), file=sys.stderr, flush=True)\ntime.sleep(30)\n",
+                encoding="utf-8",
+            )
+            silent.chmod(0o700)
+            with subprocess.Popen(
+                [*RUN, "--workerd", silent, "--", sys.executable, "-c", "raise SystemExit(37)"],
+                stderr=subprocess.PIPE,
+            ) as runner:
+                try:
+                    self.assertTrue(select.select([runner.stderr], [], [], 5)[0])
+                    pid = int(runner.stderr.readline())
+                    runner.terminate()
+                    self.assertEqual(runner.wait(timeout=5), 143)
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(pid, 0)
+                finally:
+                    if runner.poll() is None:
+                        runner.terminate()
+
+    def test_exited_command_leaves_no_child_holding_output_open(self):
+        # 子孫もパイプを保持するので、親だけを待つ実装ではタイムアウトする。
+        result = subprocess.run(
+            [*RUN, "--port", str(free_port()), "--", sys.executable, "-c",
+             "import subprocess, sys; "
+             "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+             "raise SystemExit(37)"],
+            capture_output=True, timeout=25,
+        )
+        self.assertEqual(result.returncode, 37, result.stderr)
 
     def test_cancel_reaps_test_process(self):
         port = free_port()

@@ -15,16 +15,21 @@ HOST = "127.0.0.1"
 CONFIG = Path(__file__).resolve().with_name("match.capnp")
 
 
-def listen_notice(child):
+def listen_notice(child, stopped):
     # 改行前に停止した場合も期限を延長しない。
     deadline = time.monotonic() + 15
     line = bytearray()
     with selectors.DefaultSelector() as selector:
         selector.register(child.stdout, selectors.EVENT_READ)
         while b"\n" not in line:
+            if stopped:
+                raise SystemExit(128 + stopped[0])
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or not selector.select(remaining):
+            if remaining <= 0:
                 raise TimeoutError(f"{child.args[0]} の起動がタイムアウトしました")
+            # シグナル後に select が再開されても起動期限まで待ち続けない。
+            if not selector.select(min(remaining, 0.2)):
+                continue
             chunk = os.read(child.stdout.fileno(), 4096)
             if not chunk or len(line) + len(chunk) > 4096:
                 raise RuntimeError(f"{child.args[0]} の待受通知を取得できませんでした")
@@ -33,11 +38,13 @@ def listen_notice(child):
 
 
 @contextmanager
-def service(*args):
+def service(stopped, *args):
+    if stopped:
+        raise SystemExit(128 + stopped[0])
     with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as child:
         try:
             # 既存のポートへの接続成功ではなく、起動したプロセス自身の待受通知を使う。
-            line = listen_notice(child)
+            line = listen_notice(child, stopped)
             if not line or child.poll() is not None:
                 raise RuntimeError(f"{args[0]} を起動できませんでした")
             yield child, line
@@ -51,7 +58,7 @@ def service(*args):
 
 
 def run(workerd, relay, port, command, stopped):
-    with service(workerd, "serve", "--control-fd=1", CONFIG) as (server, line):
+    with service(stopped, workerd, "serve", "--control-fd=1", CONFIG) as (server, line):
         info = json.loads(line)
         if info.get("event") != "listen" or info.get("socket") != "http":
             raise RuntimeError(f"workerd の待受通知が不正です {line}")
@@ -65,7 +72,7 @@ def run(workerd, relay, port, command, stopped):
             connection.close()
 
         upstream = f"ws://{HOST}:{info['port']}"
-        with service(relay, "--upstream", upstream, "--port", str(port)) as (link, ready):
+        with service(stopped, relay, "--upstream", upstream, "--port", str(port)) as (link, ready):
             if not ready.endswith(f" ws://{HOST}:{port}"):
                 raise RuntimeError(f"中継の待受通知が不正です {ready}")
             if stopped:
@@ -78,18 +85,19 @@ def run(workerd, relay, port, command, stopped):
                             result = test.wait(timeout=1)
                         except subprocess.TimeoutExpired:
                             result = None
+                        if stopped:
+                            return 128 + stopped[0]
                         if server.poll() is not None or link.poll() is not None:
                             raise RuntimeError("試験中に試合サーバーか中継が停止しました")
                         if result is not None:
                             return result
                     return 128 + stopped[0]
                 finally:
-                    if test.poll() is None:
-                        # cargo が実行中のテストも終了させる。
-                        try:
-                            os.killpg(test.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
+                    # 親コマンドが先に終了しても、この試験が起動した子孫を残さない。
+                    try:
+                        os.killpg(test.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
 
 
 def main():
