@@ -16,7 +16,7 @@
 | メッセージ形式 | 自前の固定長リトルエンディアン（Snapshot は固定長の要素を人数分並べる） | 土台が管理する `shared/Cargo.toml` の依存を増やさず、`wasm32-unknown-unknown` でそのまま動く。小さく、サイズを事前に計算できる | [protocol.rs](../shared/src/protocol.rs)、[shared/Cargo.toml](../shared/Cargo.toml) |
 | 往復遅延 | ボットが `seq` と単調時計の `client_time_us` を付ける。DO は値を解釈せず Ping → Pong、Input → Snapshot の `ack_input_seq` / `ack_client_time_us` で返す | 送受信の差をボットの同じ時計で測れる | [session.rs](../bot/src/session.rs)、[lib.rs](../server-do/src/lib.rs)、[room.rs](../server-do/src/room.rs) |
 | ティック | DO 内の JS タイマー。部屋ごとに `timer=interval`（既定の `setInterval`）か `timer=timeout`（絶対目標時刻に合わせて `setTimeout` をかけ直す） | `interval` の整数 ms への丸めで 30 Hz → 33 ms（約 30.3 Hz）、60 Hz → 17 ms（約 58.8 Hz）。`timeout` は毎回目標時刻までの差を求め、遅れが大きいと過ぎた目標を飛ばす | [lib.rs](../server-do/src/lib.rs)、[A](#出典) |
-| WebSocket | Hibernation API の `accept_web_socket` | タイマーが動く試合中は休止しない。待機中のタイマーはアイドル退去も防ぐ。全員が抜けるとタイマーを止め、休止・退去できる。接続の attachment に部屋設定とプレイヤー ID を保存し、DO 再起動時に残存接続から復元する（本番未確認）。標準 API の `accept()` では休止できない | [lib.rs](../server-do/src/lib.rs)、[B](#出典) |
+| WebSocket | Hibernation API の `accept_web_socket` | タイマーが動く試合中は休止しない。待機中のタイマーはアイドル退去も防ぐ。最後の参加者が抜けると試合のタイマーを止める。確認待ちのタイマーもなくなると休止・退去できる。接続の attachment に確認済みのバージョン・部屋設定・プレイヤー ID を保存し、DO 再起動時に残存接続から復元する（本番未確認）。標準 API の `accept()` では休止できない | [lib.rs](../server-do/src/lib.rs)、[B](#出典) |
 | workers-rs 0.9.0 | Hibernation API と `wasm_bindgen` のタイマー束縛 | 手元の `durable.rs`、`websocket.rs` で `State::accept_web_socket`、`State::get_websockets`、`WebSocket::serialize_attachment`、`DurableObject::websocket_message` / `websocket_close` / `websocket_error` を確認。`#[durable_object(websocket)]` はマクロ側で確認。`delay.rs` のタイマーは `setTimeout`（解除は `clearTimeout`）で、`setInterval` は自前で束縛 | [workers-rs](https://github.com/cloudflare/workers-rs)、[lib.rs](../server-do/src/lib.rs) |
 
 アラームは 1 DO に 1 つで、少なくとも 1 回実行され、失敗時は指数バックオフで再試行する。時刻は ms 精度で指定できるが、旧 KV ストレージの資料では通常は数 ms 以内、保守や障害で最大約 1 分遅れる場合がある。33 ms ごとに `setAlarm` をかけ直すと毎回ストレージに書くとみられ、間隔の保証もないため採用しなかった。 [A](#出典)
@@ -109,6 +109,7 @@ cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 
 | `--tick-hz` | 要求する配信レート（30 / 60 Hz） | `30` |
 | `--input-hz` | ボット 1 体あたりの Input 送信レート（1〜240 Hz） | `60` |
 | `--duration-secs` | ウォームアップを含む計測時間（秒） | `30` |
+| `--estimate-cost` | 成功した計測1回を1試合として、月1,000・10,000試合の DO 費用を表示する | 無効 |
 | `--out` | CSV の出力先（既存ファイルは上書き） | `out/bot.csv` |
 | `--room` | 部屋名 | `bench` |
 | `--timer` | DO のタイマー（`interval` / `timeout`） | `interval` |
@@ -123,6 +124,10 @@ cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 
 | `--seed` | 入力生成の乱数シード。ボット番号を加えて使う | `1` |
 
 ## 6. サーバーの URL とクエリ
+
+WebSocket 接続後は 10 秒以内に、最初の 1 件としてサーバーと同じバージョンの `Hello` を送る。確認に成功すると参加枠が決まり、`Welcome`、続いて `Snapshot` を受け取れる。確認前の接続は `/info` の `players` に含めず、試合の設定を確定したりティックを開始したりしない。既存のボットは接続直後に送信する。これは通信形式の確認であり、利用者の認証は行わない。
+
+10 秒はサーバーが切断を開始するまでの期限で、相手側で接続の終了を観測するまでにはさらに時間がかかる場合がある。サーバーの復元時に確認済みのバージョンが残っていない場合（導入前の接続を含む）は再接続して `Hello` からやり直す。
 
 | GET パス | 応答 |
 |---|---|
@@ -147,11 +152,15 @@ cargo run --release -p edge-bot -- --url $MATCH_URL --players 2 --duration-secs 
 |---|---|
 | HTTP `400` | 部屋名や `hint` の形式が不正、または空の部屋への接続で設定値が不正 |
 | HTTP `426` | `/ws` に WebSocket の Upgrade がない |
-| HTTP `503` | 部屋が満員（16 人） |
+| HTTP `503` | 部屋が満員、または `Hello` 待ちが既に 16 件 |
 | WS `4000` | `Hello` のプロトコルバージョンが不一致 |
 | WS `4001` | 不正なバイナリメッセージ、またはテキストメッセージ |
+| WS `4002` | `Hello` より先に別のメッセージ、`Hello` の重複、期限切れ、または接続の再確認が必要 |
+| WS `4003` | 接続から `Hello` の間に部屋が満員になった |
 
-出典は [lib.rs](../server-do/src/lib.rs)、[room.rs](../server-do/src/room.rs)、[G](#出典)。
+§3 のローカルサーバーを起動した状態で、リポジトリのルートから Node.js 24 の `node --test tools/measurement/check-handshake.mjs` を実行すると、未確認・重複・期限切れ・満員と通常の通信を確認できる。
+
+出典は [lib.rs](../server-do/src/lib.rs)、[handshake.rs](../server-do/src/handshake.rs)、[room.rs](../server-do/src/room.rs)、[G](#出典)。
 
 ## 7. CSV の列と要約の読み方
 
@@ -214,7 +223,7 @@ bench() {
 | [#5](https://github.com/otomatty/edge-strike/issues/5) | 2 / 4 / 8 / 12 / 16 人 × Input 30 / 60 Hz（配信 30 Hz） | 下の #5 | #3 の指標、ボットごとの最悪値 2 つ、終了コード、途中切断数、CSV の `error` / `closed` の `detail` に `overloaded` が出るか |
 | [#6](https://github.com/otomatty/edge-strike/issues/6) | ボット側 PC で、送信と受信の両方向に損失 3%・遅延 20 ms | 下の #6。macOS は Network Link Conditioner で同じ条件を適用し、`bench loss --stall-ms 200` を実行してから解除 | 最長の受信間隔、200 ms を超えた停止回数（どちらも `gap_at_start` と `gap_at_end` を含む）、終了まで 200 ms を超えて止まったボット数 |
 | [#7](https://github.com/otomatty/edge-strike/issues/7) | 8 人で `rays` 0 / 200 / 1000 / 4096 × `rewind` 0 / 6 | 下の #7 | 受信間隔の伸び、飛んだティック数の合計、ダッシュボードの CPU 時間 |
-| [#8](https://github.com/otomatty/edge-strike/issues/8) | 600 秒を 1 回 | `bench cost --duration-secs 600` | 要約の「DO リクエスト数の見積もり」とダッシュボードのリクエスト数・duration |
+| [#8](https://github.com/otomatty/edge-strike/issues/8) | 8 体、600 秒を 1 回 | `bench cost --players 8 --duration-secs 600 --estimate-cost` | ボットの観測値とダッシュボードのリクエスト数・duration |
 
 ```bash
 # #3
@@ -339,7 +348,7 @@ foreach ($rays in 0, 200, 1000, 4096) {
 
 ```powershell
 # #8
-bench cost --duration-secs 600
+bench cost --players 8 --duration-secs 600 --estimate-cost
 ```
 
 #6 の `tc` は Linux のコマンドで、Windows にはない。Windows で損失 3%・遅延 20 ms を再現する方法は未確認。Linux か macOS の PC から測るか、Windows で使える手段を別途確かめる。
@@ -349,10 +358,48 @@ bench cost --duration-secs 600
 | 項目 | 式・単価 |
 |---|---|
 | ボットの DO リクエスト見積もり | `接続成功数 + (送信 Hello + Input + Ping) / 20` |
-| DO リクエスト超過分 | `max(0, 月間の課金換算リクエスト数 − 1,000,000) / 1,000,000 × $0.15` |
-| DO duration 超過分 | `max(0, 月間 duration [GB-s] − 400,000) / 1,000,000 × $12.50` |
+| 1 試合の推定 duration | `(計測終了 − 最初の Welcome 受信) [秒] × 0.128 GB` |
+| DO リクエスト超過分 | `ceil(max(0, 月間の課金換算リクエスト数 − 1,000,000) / 1,000,000) × $0.15` |
+| DO duration 超過分 | `ceil(max(0, 月間 duration [GB-s] − 400,000) / 1,000,000) × $12.50` |
 
-Workers Paid の月間込み枠を引き、超過 2 項目を足す概算。WebSocket は接続作成を 1 リクエスト、DO の受信メッセージ 20 件を課金上の 1 リクエストと数え、DO からの送信は無料。ダッシュボードの実測はこの 20:1 換算前。 [E](#出典)、[stats.rs](../bot/src/stats.rs)
+アカウントがこの試合だけで Workers Paid を使う場合を仮定する。各項目をひと月分合算し、込み枠を 1 回引いてから、残った使用量をそれぞれ 100 万単位で切り上げる。基本料は月 $5 を 1 回だけ加える。既に契約済みなら、他の利用が消費する枠も含めて超過分の差を計算する。入口の Worker、ストレージ、税、その他サービスの費用は含まない。 [E](#出典)、[cost.rs](../bot/src/cost.rs)
+
+WebSocket 接続作成は 1 件、DO の受信メッセージは 20 件を課金上の 1 件とし、DO からの送信は無料。ボットの Ping はアプリのメッセージなので換算に含める。WebSocket の制御フレームの Ping は無料。送信完了を受信の近似に使う。接続失敗・途中切断・Snapshot が全体で 0 件の計測では月額を出さない。
+
+全員が 1 つの部屋で共通の終了時刻まで遊ぶ。最初の Welcome から最後の退出予定時刻までには全員の準備待ちとウォームアップを含み、人数分を足さない。DO の課金時間には接続準備、退出処理、休止までの時間などの差があり得る。実際の請求を照合する際は、対象期間・部屋以外の利用と `/info` などの HTTP リクエストを区別し、ダッシュボードの WebSocket 受信メッセージ数だけに 20:1 を適用する。duration はダッシュボードの GB-s を使う。
+
+#### サーバーで受信数を照合する
+
+最後の退出で `/info` の値はリセットされる。検証時は `usage-log` 機能を指定すると、リセットの前にサーバーが `room_usage` を 1 行出す。通常のビルドでは無効。ローカルでの例を示す。生成先の `build/` に手動ビルド用の設定の写しを作り、Wrangler の自動ビルドで上書きされるのを防ぐ。
+
+```bash
+cd server-do
+worker-build --release . -- --features usage-log
+sed '/^\[build\]$/,/^$/d; s|^main = "build/|main = "|' wrangler.toml > build/wrangler-usage.toml
+npx wrangler dev --local --config build/wrangler-usage.toml --port 8787
+```
+
+別のターミナルでリポジトリのルートから次を実行する。ログに部屋名や参加者の識別子を含めないため、他の部屋と同時に計測しない。
+
+```bash
+cargo run --locked -p edge-bot -- --room cost-8 --players 8 --duration-secs 600 --tick-hz 30 --input-hz 60 --ping-hz 2 --estimate-cost --out out/cost-8.csv
+```
+
+`active_ms` は最初の参加確定から最後の退出まで。`connections` は新規参加数、`messages` は参加が確定した `Hello` と参加中の WebSocket 受信イベントの合計、`inputs` はそのうちの入力数。ボットの送信数とサーバーの受信数が一致するか確かめる。復元前の件数は記録に含められないので、`restored` が正なら再計測する。
+
+#### 8人・10分の試算（2026-12-13）
+
+参加前の `Hello` 確認を必須にする前の計測。Linux、Wrangler 4.173.1 のローカル実行、worker-build 0.9.0 で最適化した WASM、`interval` 30 Hz、入力 60 Hz、Ping 2 Hz、600 秒。1 部屋につき 8 体が接続し、2 回とも途中切断 0、Ping 未応答 0。1 回目は通常のビルド、2 回目は `usage-log` を有効にした。端末上で別のビルドやゲームの起動確認も行ったため、この 2 回から配信の安定性やログの負荷は比較しない。
+
+| 条件 | Input / Ping / Hello | 秒 | 課金換算リクエスト | 推定 GB-s | 月 1,000 試合 | 月 10,000 試合 |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 回目、ボットの観測 | 284,904 / 9,584 / 8 | 600.327 | 14,732.8 | 76.842 | $7.10 | $39.55 |
+| 2 回目、サーバーで照合 | 283,524 / 9,584 / 8 | 600.361 | 14,663.8 | 76.846 | $7.10 | $39.40 |
+| 参考、設定値どおり送信し準備時間を除く | 288,000 / 9,600 / 8 | 600 | 14,888.4 | 76.800 | $7.10 | $39.70 |
+
+2 回目のサーバーログは `room_usage active_ms=600361 connections=8 restored=0 messages=293116 inputs=283524`。受信 293,116 件は送信 3 種の合計と一致した。ボットから観測した時間は 600.342 秒で、サーバーとの差は 19 ms。実効入力頻度は 1 人あたり 1 回目が 59.36 Hz、2 回目が 59.07 Hz だった。
+
+月額は基本料 $5 込み。例えば 2 回目を月 10,000 試合に換算すると、リクエスト超過 $21.90 と稼働時間超過 $12.50 を加えて $39.40 になる。ローカルで実測した件数と時間からの推定で、Cloudflare の本番メトリクスや請求額との照合は未実施。デスクトップのオフライン試合にはこの通信は発生しない。
 
 ## 9. #9 の仮の合格ラインとの対応
 
@@ -455,7 +502,7 @@ t_ms,bot,player_id,kind,server_tick,tick_gap,interval_ms,rtt_ms,ack_delay_ms,byt
 | A アラーム | [Alarms](https://developers.cloudflare.com/durable-objects/api/alarms/)、[Rules of Durable Objects](https://developers.cloudflare.com/durable-objects/best-practices/rules-of-durable-objects/)、[旧 KV ストレージ API](https://developers.cloudflare.com/durable-objects/api/legacy-kv-storage-api/) |
 | B 休止 | [Durable Object lifecycle](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/)、[Use WebSockets](https://developers.cloudflare.com/durable-objects/best-practices/websockets/) |
 | D 時計 | [Performance](https://developers.cloudflare.com/workers/runtime-apis/performance/)、[Security model](https://developers.cloudflare.com/workers/reference/security-model/) |
-| E 料金 | [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) |
+| E 料金 | [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)、[公式の単価・切り上げ規則](https://github.com/cloudflare/cloudflare-docs/blob/fdfea8bce2d2279c4429b97e8927fe03c7201000/src/content/partials/durable-objects/durable-objects-pricing.mdx)、[公式の計算例](https://github.com/cloudflare/cloudflare-docs/blob/fdfea8bce2d2279c4429b97e8927fe03c7201000/src/content/docs/durable-objects/platform/pricing.mdx)（2026-12-13 確認） |
 | F 制限（未確認） | [Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/limits/) |
 | G 配置 | [Data location](https://developers.cloudflare.com/durable-objects/reference/data-location/)、[新しい Asia-Pacific location hints](https://developers.cloudflare.com/changelog/post/2026-06-19-apac-ne-apac-se-location-hints/) |
 | H tc | [tc(8)](https://man7.org/linux/man-pages/man8/tc.8.html)、[tc-netem(8)](https://man7.org/linux/man-pages/man8/tc-netem.8.html)、[tc-mirred(8)](https://man7.org/linux/man-pages/man8/tc-mirred.8.html) |

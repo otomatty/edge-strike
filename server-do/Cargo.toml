@@ -8,6 +8,10 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+# 計測時だけ、最後の退出時に1部屋分の利用量を出力する。
+usage-log = []
+
 [dependencies]
 edge-shared.workspace = true
 worker.workspace = true
