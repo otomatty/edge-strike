@@ -1,8 +1,8 @@
 # 案 B の UDP パケット損失試験
 
-2026-12-14 に [#6](https://github.com/otomatty/edge-strike/issues/6) と [#9](https://github.com/otomatty/edge-strike/issues/9) の暫定目標を案 B のローカル構成で検証した。**損失3%の3試合で200 ms 超の受信停止は0回、最長182.85 ms**。受信間隔の p99 は69.50〜70.66 ms だった。損失を加えていない対照試験でも1試合が50 ms を超えた。
+2026-12-14 に [#6](https://github.com/otomatty/edge-strike/issues/6) と [#9](https://github.com/otomatty/edge-strike/issues/9) の暫定目標を案 B のローカル構成で検証した。**遅延を追加しない損失3%の3試合で200 ms 超の受信停止は0回、最長182.85 ms**。受信間隔の p99 は69.50〜70.66 ms だった。損失を加えていない対照試験でも1試合が50 ms を超えた。
 
-## 測定方法
+## 8人・遅延を追加しない試験
 
 [同じボットでの比較](realtime-comparison.md) と同じビルドと設定を使った。配信30 Hz、入力60 Hz、8人、60秒、タイマーは interval。ローカルの SFU 代役とボットの間だけで、上り・下りの各 UDP データグラムを独立に指定確率で破棄した。実行順は 0%・701、3%・701、3%・702、0%・702、0%・703、3%・703。6試合すべてで全員が完走した。
 
@@ -31,10 +31,45 @@ out/udp-venv/bin/python -m pip install websockets==16.0
 cargo build --locked --release -p edge-bot
 out/udp-venv/bin/python -m unittest discover -s tools/measurement -p test_realtime_loss.py
 out/udp-venv/bin/python tools/measurement/realtime_loss.py --loss 3 --seed 701 --out out/udp-3-701
+out/udp-venv/bin/python tools/measurement/realtime_loss.py --loss 3 --seed 701 --delay-ms 20 --out out/delay-3-701
 ```
 
+- `--delay-ms` は片道に追加する遅延で、0〜500 ms の整数、既定は0。Ready 後に残した各データグラムの送信を指定時間だけ遅らせる。イベントループの実行待ちが加わるので正確に一定ではない。1接続あたり1,024件を超える待ち行列はエラー扱い。
 - `--loss` は 0、1、3、5。既定は8人・60秒。`--bot` と `--relay-port` で実行ファイルと中継ポートを変更できる。
 - 出力は `bot.csv`、`bot.log`、各接続の両方向で数えた UDP の受信数・破棄数と試験の成否を記録した `udp.json`。試験成立には通常のボットの成功条件に加えて、全員の試験回線が有効で両方向を観測でき、UDP ソケットのエラーがないことを求める。
+- `udp.json` の `up_bytes` と `down_bytes` は、損失を加える前の UDP ペイロードの合計。WebRTC のプロトコルを含み、IP と UDP 自体のヘッダーは含まない。試験終了時にまだ転送を待っていた分を `in_flight` に記録し、確率で破棄したものと区別する。
+
+## デスクトップの1対1でも確認する
+
+[通信対戦の試合サーバー](https://github.com/otomatty/edge-strike/pull/53) と [クライアント](https://github.com/otomatty/edge-strike/pull/54) を含むビルドが必要。先に結合試験をビルドしておく。試合サーバーを起動し、次を別々の端末で上から順に実行する。
+
+```sh
+cargo run --release --locked -p edge-relay -- --port 8791
+out/udp-venv/bin/python tools/measurement/realtime_loss.py --duel --loss 3 --delay-ms 20 --seed 701 --out out/duel-3-701
+cargo test --locked -p edge-client --test realtime -- --ignored --exact two_desktops_join_move_respawn_and_see_opposite_results
+```
+
+- 中継は8791で待ち受ける。試験用のポート8790は Python が使い、最初に接続した対戦用の1室だけ、最大2人を受け付ける。ローカルの SFU 代役に限定する。
+- 最後のコマンドの代わりに、両画面で同じ `--realtime-room` を指定すれば手動の試験もできる。既定の上限は待機を含む180秒。`--duration` で変更できる。試験ごとに出力先を変えて Python を起動し直す。
+- `--duel` の出力は `udp.json` のみ。`valid` は2人の通信経路が成立したことを示す。試合の結果と復活は Bevy 側の試験で別に検証する。
+- 2026年12月14日、ローカルの workerd と2つの Bevy アプリで、各条件を3回ずつ確認した。全試合で片道20 ms の遅延を追加。操作を自動入力し、試合中の復活、勝者の5対0と敗者の0対5を照合した。時間は接続と終了処理を含む試験全体の秒数。負荷や操作性の評価には使わない。
+
+| 設定 | シード | 上り | 下り | 秒 | 両者の判定 |
+|---|---:|---:|---:|---:|---|
+| 0% | 701 | 0.000% | 0.000% | 19.02 | 一致 |
+| 0% | 702 | 0.000% | 0.000% | 19.24 | 一致 |
+| 0% | 703 | 0.000% | 0.000% | 19.26 | 一致 |
+| 1% | 701 | 1.321% | 0.744% | 19.07 | 一致 |
+| 1% | 702 | 0.911% | 1.000% | 20.35 | 一致 |
+| 1% | 703 | 1.263% | 0.954% | 19.35 | 一致 |
+| 3% | 701 | 2.918% | 2.805% | 19.02 | 一致 |
+| 3% | 702 | 3.087% | 3.448% | 19.73 | 一致 |
+| 3% | 703 | 3.653% | 2.932% | 18.97 | 一致 |
+| 5% | 701 | 4.762% | 4.713% | 18.89 | 一致 |
+| 5% | 702 | 4.948% | 5.216% | 19.07 | 一致 |
+| 5% | 703 | 5.469% | 5.358% | 19.04 | 一致 |
+
+初回の自動操作では損失0%・701と3%・703の2試合が時間切れになり、復活を確認できなかった。両者の通信は継続していた。通路を行き過ぎると戻れない試験用の操作を [5476e5e](https://github.com/otomatty/edge-strike/commit/5476e5e) で修正し、同じ12条件をすべて再実行した結果が上の表。試合ルールや合格条件は変更していない。
 
 ## 判定の範囲
 
