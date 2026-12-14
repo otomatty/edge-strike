@@ -33,7 +33,7 @@
 
 通常の `cargo test --workspace` ではサーバーが必要な試験を除外する。CI は別のステップで [workerd](https://github.com/cloudflare/workerd/tree/v1.20261211.1) にビルド済みの試合コードを読み込み、[中継と一緒に起動](../tools/ci/local_match.py)する。2人の勝敗と復活、6秒遅れた参加、途中退出、描画停止、ローカルの模擬 SFU API との交渉を検証する。接続先は同じマシン内。実際の Cloudflare Realtime の品質や認証は別途確認する。
 
-Linux で再現する場合は、リポジトリのルートで次を実行する。前提は通常の [ビルド環境](../CLAUDE.md#ビルドの前提)、Python 3.11 以上と Node.js 22 以上。バージョンは2026年12月14日に確認した [worker-build](https://crates.io/crates/worker-build/0.9.0) と [workerd](https://www.npmjs.com/package/workerd/v/1.20261211.1) を使う。
+Linux で再現する場合は、リポジトリのルートで次を実行する。中継の探索先は Cargo のビルド先（既定の `target` または指定済みの `CARGO_TARGET_DIR`）の `debug/edge-relay`。独自の配置は `--relay` で指定できる。前提は通常の [ビルド環境](../CLAUDE.md#ビルドの前提)、Python 3.11 以上と Node.js 22 以上。バージョンは2026年12月14日に確認した [worker-build](https://crates.io/crates/worker-build/0.9.0) と [workerd](https://www.npmjs.com/package/workerd/v/1.20261211.1) を使う。
 
 ```sh
 cargo install --locked worker-build@0.9.0
