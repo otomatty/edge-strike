@@ -119,6 +119,10 @@ async fn exercise() -> Result<()> {
             ServerMessage::Pong { seq: 1, .. }
         ));
         client.close().await;
+        // Link を保持しても WebRTC の転送が再開しない。二重に終了しても安全。
+        assert!(client.send(&ping).await.is_err());
+        assert!(client.recv().await.is_err());
+        client.close().await;
         Ok::<_, anyhow::Error>(())
     };
     let room = async {

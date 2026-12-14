@@ -35,6 +35,7 @@ impl PeerConnectionEventHandler for Events {
 
 pub struct Peer {
     pc: Arc<dyn PeerConnection>,
+    closed: bool,
     reserved: u16,
     events: Arc<dyn DataChannel>,
     gathered: watch::Receiver<bool>,
@@ -44,7 +45,9 @@ pub struct Peer {
 impl Drop for Peer {
     fn drop(&mut self) {
         // ハンドシェイクが途中でキャンセルされた場合も UDP とドライバーを閉じる。
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        if !self.closed
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
             let pc = self.pc.clone();
             runtime.spawn(async move {
                 let _ = pc.close().await;
@@ -85,6 +88,7 @@ impl Peer {
             .await?;
         let peer = Self {
             pc: Arc::new(pc),
+            closed: false,
             reserved,
             gathered,
             events,
@@ -177,6 +181,11 @@ pub struct Pipe {
 }
 
 impl Pipe {
+    pub async fn close(mut self) {
+        // 失敗またはキャンセルされた場合だけ Drop で再度終了を試みる。
+        self.peer.closed = self.peer.pc.close().await.is_ok();
+    }
+
     pub async fn send(&self, bytes: &[u8]) -> Result<()> {
         ensure!(
             !bytes.is_empty() && bytes.len() <= MAX_BYTES,

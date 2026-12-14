@@ -44,7 +44,7 @@ enum Phase {
 
 pub struct Link {
     control: WebSocketStream<MaybeTlsStream<TcpStream>>,
-    pipe: Pipe,
+    pipe: Option<Pipe>,
     phase: Phase,
     last_tick: Sequence,
 }
@@ -86,13 +86,14 @@ impl Link {
         Signal::Ready.send(&mut control).await?;
         Ok(Self {
             control,
-            pipe,
+            pipe: Some(pipe),
             phase: Phase::Hello,
             last_tick: Sequence::default(),
         })
     }
 
     pub async fn send(&mut self, bytes: &[u8]) -> Result<()> {
+        let pipe = self.pipe.as_ref().context("接続は終了しています")?;
         match (&self.phase, ClientMessage::decode(bytes)?) {
             (
                 Phase::Hello,
@@ -107,13 +108,14 @@ impl Link {
                 Ok(())
             }
             (Phase::Playing, ClientMessage::Input(_) | ClientMessage::Ping { .. }) => {
-                self.pipe.send(bytes).await
+                pipe.send(bytes).await
             }
             _ => bail!("接続状態に合わない送信です"),
         }
     }
 
     pub async fn recv(&mut self) -> Result<Bytes> {
+        let pipe = self.pipe.as_mut().context("接続は終了しています")?;
         match self.phase {
             Phase::Hello => bail!("受信には Hello の送信が必要です"),
             Phase::Welcome => {
@@ -132,7 +134,7 @@ impl Link {
                     msg?;
                     bail!("参加後の制御メッセージが不正です")
                 }
-                bytes = self.pipe.recv() => bytes?,
+                bytes = pipe.recv() => bytes?,
             };
             match ServerMessage::decode(&bytes)? {
                 ServerMessage::Snapshot(s) => {
@@ -148,7 +150,13 @@ impl Link {
     }
 
     pub async fn close(&mut self) {
-        let _ = timeout(Duration::from_secs(1), self.control.close(None)).await;
+        // 制御側が応答しない場合も、同時に SCTP と UDP を解放する。
+        if let Some(pipe) = self.pipe.take() {
+            let _ = tokio::join!(
+                timeout(Duration::from_secs(1), self.control.close(None)),
+                timeout(Duration::from_secs(2), pipe.close()),
+            );
+        }
     }
 }
 
