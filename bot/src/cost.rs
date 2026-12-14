@@ -30,7 +30,8 @@ impl Sfu {
         Some(Self {
             to_relay: u128::from(traffic.sent_bytes).checked_sub(count * HELLO_LEN as u128)?,
             to_players: u128::from(traffic.received_bytes)
-                .checked_sub(count * WELCOME_LEN as u128)?,
+                .checked_sub(count * WELCOME_LEN as u128)?
+                + u128::from(traffic.discarded_state_bytes),
         })
     }
 
@@ -147,6 +148,14 @@ mod tests {
         assert_eq!(estimate.to_players, 160);
         assert_eq!(estimate.to_relay, 43);
         assert_eq!(estimate.monthly_bytes(1_000), 203_000);
+        traffic += Traffic {
+            discarded_state_bytes: 80,
+            ..Traffic::default()
+        };
+        let repeated = Sfu::new(2, &traffic).unwrap();
+        assert_eq!(repeated.to_players, 240);
+        assert_eq!(repeated.to_relay, 43);
+        assert_eq!(traffic.received_bytes, 2 * WELCOME_LEN as u64 + 160);
         assert_eq!(Sfu::new(1, &traffic), None);
         traffic.received_bytes = 0;
         assert_eq!(Sfu::new(2, &traffic), None);

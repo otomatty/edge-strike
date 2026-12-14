@@ -303,6 +303,12 @@ impl Summary {
             "受信 {} 件、{} バイト",
             traffic.received, traffic.received_bytes
         );
+        if traffic.discarded_state_bytes > 0 {
+            println!(
+                "受信件数に含めない重複・旧状態 {} バイト（SFU 送出量には加算）",
+                traffic.discarded_state_bytes
+            );
+        }
         let usage = Usage::new(connected, traffic);
         let requests = usage.requests();
         println!(
