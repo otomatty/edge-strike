@@ -1,5 +1,5 @@
 [workspace]
-members = ["shared", "server-do", "bot", "client"]
+members = ["shared", "server-do", "bot", "client", "realtime", "realtime/relay"]
 default-members = ["shared", "bot"]
 resolver = "3"
 
