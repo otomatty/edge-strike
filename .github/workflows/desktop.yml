@@ -24,8 +24,8 @@ jobs:
             if ((Get-FileHash "$Folder.zip").Hash -ne $Digest) { throw 'ZIP のハッシュが一致しません' }
             Expand-Archive "$Folder.zip" $Folder
           }
-          Get-Bundle '16745507770' 'game' '9f5df125ed1a4ce2276998b4e19853bed92d62b5718d561d0c7eedf384743877'
-          Get-Bundle '16744020901' 'server' '455d01953ddf68f9bc45227f5cc93fd9cb99c5ef35b11cd69b0a3de22f7979c1'
+          Get-Bundle '16746613678' 'game' '42dcbea8f11b979ddbc17a17eaeebb608e55b4948c6e355626236d8eaf6e0207'
+          Get-Bundle '16748566419' 'server' '1e5256a0a04fe49369a0582d0b671e5e47f9ba432e8229022220b714ec81099c'
       - name: 対戦を始めて時間切れの結果画面と終了を確認する
         run: |
           $log = & pwsh -NoProfile -NonInteractive -File tools/desktop/verify_duel.ps1 2>&1
