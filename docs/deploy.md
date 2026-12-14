@@ -65,7 +65,7 @@ Wrangler を更新するときは [deploy.yml](../.github/workflows/deploy.yml) 
 
 Windows と Linux の両方で、作成直後の ZIP を一時フォルダーに展開し、`--help` とゲーム画面の起動を確認する。別の作業フォルダーから `--assets` を省略して起動し、960×540 のタイトル画面から取った96×54個の画素が1,200色を超えるまで待つ。タイムアウトや異常終了があれば配布物を更新しない。
 
-- Windows は PowerShell 7（`pwsh`）を使う。DirectX 12 のソフトウェア描画を選び、起動したプロセスのゲーム画面を [PrintWindow](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-printwindow) で取得する。ウィンドウを閉じて終了コードを確認する。[Windows での実行結果](https://github.com/otomatty/edge-strike/actions/runs/49274620827)
+- Windows は PowerShell 7（`pwsh`）を使う。DirectX 12 のソフトウェア描画を選び、起動したプロセスのゲーム画面を [PrintWindow](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-printwindow) で取得する。ウィンドウを閉じて終了コードを確認する。[2画面での検証](https://github.com/otomatty/edge-strike/actions/runs/49277406535)で最初のクライアントの終了に31.3秒かかったため、終了待ちの上限は45秒にした。
 - Linux は [Xvfb](https://manpages.debian.org/stable/xvfb/xvfb-run.1.en.html) の専用画面を使う。[ImageMagick](https://imagemagick.org/script/import.php) でゲーム画面を縮小し、色数の確認後に [xdotool](https://manpages.debian.org/stable/xdotool/xdotool.1.en.html) で上矢印と Enter を送って正常終了を確認する。通常のビルド環境に `xvfb xauth xdotool imagemagick libxkbcommon-x11-0 libxi6 libxcursor1 libxrandr2 libvulkan1 mesa-vulkan-drivers` を加える。
 
 Windows での実行例

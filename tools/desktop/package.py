@@ -74,8 +74,10 @@ def smoke_test(archive: Path, executable: str, directory: Path, *, window: bool 
                 sys.executable, str(script.with_name("check_window.py")),
                 str(program.resolve()),
             ]
+        # Windows の描画待ち90秒と終了待ち45秒に、起動と後片付けの時間を加える。
+        deadline = 165 if platform == "Windows" else 135
         try:
-            subprocess.run(command, cwd=directory, check=True, timeout=135,
+            subprocess.run(command, cwd=directory, check=True, timeout=deadline,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             # ランナーの要約でもゲームの起動失敗と入力待ちの時間切れを区別できるようにする。

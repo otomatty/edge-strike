@@ -52,8 +52,12 @@ try {
         Start-Sleep -Milliseconds 500
     }
     if ($colors -le 1200) { throw "タイトル背景を確認できませんでした。検出色数 $colors" }
-    if (-not $game.CloseMainWindow() -or -not $game.WaitForExit(20000)) {
-        throw 'ゲームのウィンドウが閉じませんでした'
+    if (-not $game.CloseMainWindow()) {
+        throw 'ゲームに終了を要求できませんでした'
+    }
+    # GPU のない Windows ランナーで同時描画した際に、終了処理に31秒かかった。
+    if (-not $game.WaitForExit(45000)) {
+        throw 'ゲームが終了要求から45秒以内に終了しませんでした'
     }
     if ($game.ExitCode -ne 0) { throw "ゲームの終了コードが不正です。$($game.ExitCode)" }
     Write-Output "タイトル画面の検出色数 $colors。ウィンドウを閉じて正常終了しました。"

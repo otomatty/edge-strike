@@ -125,6 +125,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(command[0], "pwsh")
         self.assertEqual(Path(command[-3]), ROOT / "tools/desktop/check_windows.ps1")
         self.assertEqual(command[-2:], ["-Program", program])
+        self.assertGreater(window_call.kwargs["timeout"], 90 + 45)
         self.assertTrue(window_call.kwargs["check"])
         self.assertFalse(temporary.exists())
         self.assertTrue(self.archive.is_file())
