@@ -69,13 +69,33 @@ fn press(app: &mut App, code: KeyCode, pressed: bool) {
     }
 }
 
+// 遅延が大きいと移動停止を送った後で、先に送った入力がサーバーに反映される。
+// 一度通路を通り過ぎても中央に戻し、どちらの席でも次の復活を試験できるようにする。
+fn strafe(first: bool, x: f32) -> (bool, bool) {
+    let (positive, negative) = (x < 2.5, x > 3.1);
+    if first {
+        (positive, negative)
+    } else {
+        (negative, positive)
+    }
+}
+
+#[test]
+fn test_controls_recover_when_either_player_overshoots_the_lane() {
+    for (first, positive) in [(true, (true, false)), (false, (false, true))] {
+        assert_eq!(strafe(first, 0.), positive);
+        assert_eq!(strafe(first, 2.8), (false, false));
+        assert_eq!(strafe(first, 4.0), (positive.1, positive.0));
+    }
+}
+
 fn control(app: &mut App, first: bool) {
     let [me, other] = round(app).duel().unwrap().game.fighters();
     let x = me.body.position.x;
     let difference = other.body.position - me.body.position;
     let in_lane = (2.1..3.6).contains(&x) && (2.1..3.6).contains(&other.body.position.x);
     let ready = in_lane && me.alive() && other.alive() && other.shield_ticks == 0;
-    let move_right = x < 2.5;
+    let (right, left) = strafe(first, x);
     let yaw = if in_lane {
         (-difference.x).atan2(-difference.z)
     } else if first {
@@ -84,11 +104,8 @@ fn control(app: &mut App, first: bool) {
         std::f32::consts::PI
     };
     app.world_mut().resource_mut::<LookAngles>().yaw = yaw;
-    press(
-        app,
-        if first { KeyCode::KeyD } else { KeyCode::KeyA },
-        move_right,
-    );
+    press(app, KeyCode::KeyD, right);
+    press(app, KeyCode::KeyA, left);
     let trigger = first && ready;
     if app
         .world()
@@ -154,7 +171,11 @@ fn two_desktops_join_move_respawn_and_see_opposite_results() {
         }
         std::thread::sleep(Duration::from_millis(15));
     }
-    assert!(saw_down && saw_respawn);
+    assert!(
+        saw_down && saw_respawn,
+        "復活を確認できませんでした。試合の最終状態 {:?}",
+        round(&one).duel().unwrap().game.fighters()
+    );
     for (app, outcome, scores) in [(&one, "VICTORY", [5, 0]), (&two, "DEFEAT", [0, 5])] {
         assert_eq!(status(app), Status::Finished);
         assert_eq!(round(app).screen, Screen::Results);
