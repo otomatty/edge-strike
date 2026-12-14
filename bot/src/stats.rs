@@ -2,7 +2,7 @@ use std::{cmp::Reverse, collections::HashMap, time::Duration};
 
 use crate::{
     Args,
-    cost::Usage,
+    cost::{Sfu, Usage},
     record::{Kind, Record},
     session::Traffic,
 };
@@ -325,6 +325,13 @@ impl Summary {
             println!("判定 成功 (全 {connected} 体が接続し、途中切断なし)");
             if args.estimate_cost {
                 usage.print_estimate();
+                if args.transport == crate::Transport::Realtime {
+                    if let Some(sfu) = Sfu::new(connected, traffic) {
+                        sfu.print_estimate();
+                    } else {
+                        println!("通信量と接続数が一致しないため SFU の試算を省略します");
+                    }
+                }
             }
         } else {
             let snapshots = if self.snapshots == 0 {

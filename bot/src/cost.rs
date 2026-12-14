@@ -1,6 +1,7 @@
-//! 1部屋を1試合使ったときの Workers Paid の概算。単価と出典は docs/measurement.md §8。
+//! 1部屋を1試合使ったときの概算。単価は docs/measurement.md §8 と docs/realtime-cost.md。
 
 use crate::session::Traffic;
+use edge_shared::protocol::{HELLO_LEN, WELCOME_LEN};
 use std::time::Duration;
 
 const MESSAGES_PER_REQUEST: u128 = 20;
@@ -8,6 +9,58 @@ const MB_PER_OBJECT: u128 = 128;
 const MB_NS_PER_GB_SECOND: u128 = 1_000 * 1_000_000_000;
 const MILLION: u128 = 1_000_000;
 const PLAN_CENTS: u128 = 500;
+const BYTES_PER_GB: u128 = 1_000_000_000;
+const INCLUDED_BYTES: u128 = 1_000 * BYTES_PER_GB;
+const USD_PER_GB: f64 = 0.05;
+
+/// SFU の購読側に出るゲームデータをボットの観測値から概算する。
+#[derive(Debug, PartialEq)]
+pub(crate) struct Sfu {
+    to_relay: u128,
+    to_players: u128,
+}
+
+impl Sfu {
+    pub(crate) fn new(connections: usize, traffic: &Traffic) -> Option<Self> {
+        // 1接続1回の Hello / Welcome は WebSocket に流れ、SFU を通らない。
+        let count = connections as u128;
+        if count == 0 || u128::from(traffic.hello) != count {
+            return None;
+        }
+        Some(Self {
+            to_relay: u128::from(traffic.sent_bytes).checked_sub(count * HELLO_LEN as u128)?,
+            to_players: u128::from(traffic.received_bytes)
+                .checked_sub(count * WELCOME_LEN as u128)?,
+        })
+    }
+
+    fn monthly_bytes(&self, matches: u16) -> u128 {
+        (self.to_relay + self.to_players) * u128::from(matches)
+    }
+
+    fn chargeable_bytes(&self, matches: u16) -> u128 {
+        self.monthly_bytes(matches).saturating_sub(INCLUDED_BYTES)
+    }
+
+    pub(crate) fn print_estimate(&self) {
+        println!(
+            "Realtime SFU 1試合の送出量の目安 参加者向け {} B、中継向け {} B（ゲームデータのみ）",
+            self.to_players, self.to_relay,
+        );
+        println!(
+            "SFU と TURN の共有枠が月 1,000 GB 残っていると仮定。通信のヘッダー、損失、中継の運用費を除く。詳細は docs/realtime-cost.md"
+        );
+        for matches in [1_000, 10_000] {
+            let gb = self.monthly_bytes(matches) as f64 / BYTES_PER_GB as f64;
+            let over = self.chargeable_bytes(matches) as f64 / BYTES_PER_GB as f64;
+            println!(
+                "月 {matches} 試合 SFU {gb:.3} GB、共有枠適用後 ${:.2}、共有枠を使い切っている場合 ${:.2}",
+                over * USD_PER_GB,
+                gb * USD_PER_GB,
+            );
+        }
+    }
+}
 
 pub(crate) struct Usage {
     // 1/20 リクエスト単位のまま月単位に集計し、端数の切り上げは最後に行う。
@@ -81,6 +134,35 @@ impl Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sfu_counts_each_direction_once_and_excludes_websocket_control() {
+        let mut traffic = Traffic {
+            hello: 2,
+            sent_bytes: 2 * HELLO_LEN as u64 + 43,
+            received_bytes: 2 * WELCOME_LEN as u64 + 160,
+            ..Traffic::default()
+        };
+        let estimate = Sfu::new(2, &traffic).unwrap();
+        assert_eq!(estimate.to_players, 160);
+        assert_eq!(estimate.to_relay, 43);
+        assert_eq!(estimate.monthly_bytes(1_000), 203_000);
+        assert_eq!(Sfu::new(1, &traffic), None);
+        traffic.received_bytes = 0;
+        assert_eq!(Sfu::new(2, &traffic), None);
+    }
+
+    #[test]
+    fn sfu_deducts_the_shared_allowance_once_after_combining_the_two_directions() {
+        let mut estimate = Sfu {
+            to_relay: 10_000_000,
+            to_players: 90_000_000,
+        };
+        assert_eq!(estimate.chargeable_bytes(1_000), 0);
+        assert_eq!(estimate.chargeable_bytes(10_000), 0);
+        estimate.to_relay += 1;
+        assert_eq!(estimate.chargeable_bytes(10_000), 10_000);
+    }
 
     #[test]
     fn one_room_uses_the_longest_session_and_all_inbound_messages() {
