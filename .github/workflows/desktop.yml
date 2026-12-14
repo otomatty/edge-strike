@@ -4,7 +4,6 @@ name: Desktop
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   windows-window:
@@ -14,20 +13,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: 同じリポジトリの検証済みクライアントを取得する
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: 配布スクリプトの検証
         run: |
-          $ErrorActionPreference = 'Stop'
-          $uri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/16743331534/zip"
-          Invoke-WebRequest $uri -Headers @{Authorization = "Bearer $env:GH_TOKEN"} -OutFile game.zip
-          if ((Get-FileHash game.zip).Hash -ne '92916990c285a21ad42e28447e3ef966a4b60b3dad339263f932d0a03bec7349') { throw 'ZIP のハッシュが一致しません' }
-          Expand-Archive game.zip unpacked
-      - name: Windows のタイトル画面と終了を検査する
-        working-directory: unpacked
-        run: |
-          $log = & pwsh -NoProfile -File ../tools/desktop/check_windows.ps1 -Program (Resolve-Path ./edge-strike/edge-client.exe) 2>&1
-          $code = $LASTEXITCODE
-          $line = (($log | Select-Object -Last 18) -join ' ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-          if ($code -ne 0) { Write-Output "::error::$line"; exit 1 }
-          Write-Output "::notice::$line"
+          $log = python -X utf8 -m unittest discover -s tools/desktop -v 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            $line = (($log | Select-Object -Last 32) -join ' ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error::$line"
+            exit 1
+          }

@@ -19,7 +19,8 @@ function Measure-GameColors([IntPtr] $Window) {
             $dc = $graphics.GetHdc()
             try {
                 # クライアント領域の内容を指定のウィンドウから直接取得する。
-                if (-not [GameWindow]::PrintWindow($Window, $dc, 3)) { return 0 }
+                $flags = 1 -bor 2  # PW_CLIENTONLY と PW_RENDERFULLCONTENT
+                if (-not [GameWindow]::PrintWindow($Window, $dc, $flags)) { return 0 }
             } finally { $graphics.ReleaseHdc($dc) }
         } finally { $graphics.Dispose() }
         $colors = [System.Collections.Generic.HashSet[int]]::new()
