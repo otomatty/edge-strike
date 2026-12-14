@@ -373,6 +373,8 @@ Linux、Wrangler 4.173.1 のローカル実行、worker-build 0.9.0 で最適化
 
 ## 9. #9 の仮の合格ラインとの対応
 
+[本番とローカルの結果を条件ごとに整理したレビュー](network-review.md) で、観測できた範囲と未達の条件を確認できる。
+
 | 合格ライン | 対応する要約の値 |
 |---|---|
 | 30 Hz 配信で受信間隔の p99 が 50 ms 以内 | #3 の「受信間隔」p99 と「ボットごとの受信間隔 p99 の最悪値」。p99 だけなら 25 Hz の等間隔（40 ms）でも満たせるので、「Snapshot 受信率」と「ボットごとの Snapshot 受信率の最悪値」が名目に近いことも見る。終了コード 0 |
@@ -447,13 +449,13 @@ t_ms,bot,player_id,kind,server_tick,tick_gap,interval_ms,rtt_ms,ack_delay_ms,byt
 - `--ping-timeout-ms 1` では、送信 100 件、期限内の応答 4 件、未応答 96 件（すべて期限後に届いた）で、終了コードは 0。CSV には `ping_timeout` が 96 行、`detail` が `late` の `pong` が 96 行残った。
 - 8 体・60Hz・`timer=timeout`・`rays=4096` で `rewind` 0 / 6 / 12 を各 8 秒。受信率は 80〜88% で、`rewind` による差は実行ごとのばらつきに埋もれた（§8 のホスト上の計測と同じ結論）。
 
-## 11. 未確認の点
+## 11. 本番で確認したことと残る検証
 
-- 実際の Cloudflare 上での挙動すべて。ティックの揺れ、休止と復元、location hint と実際の DO の拠点、`x-entry-colo`、`overloaded` の出方、CPU・メモリのダッシュボード表示、課金の実測を含む。
-- `wss://` での接続、パケットロス時の挙動、10 分間の連続計測。
-- issue #5・#7 の「1 DO あたり毎秒約 1,000 リクエストが目安」「メモリ 128 MB」は再確認していない。 [F](#出典)
-- location hint の `wnam` など、アジア太平洋以外の値の一覧。
-- クラウドのセッションから `developers.cloudflare.com` に直接つなげなかったため、Cloudflare の資料は Web 検索結果の要約と引用で確認した。本人が各ページを開いて確かめ直す。
+2026-12-11 の Windows 端末からの本番計測で、WebSocket 接続、10 分間の連続受信、入口 Worker の拠点、タイマー 2 方式の受信間隔、8 人・16 人の接続と CPU 時間を記録済み。条件別の数値と解釈は [通信経路の計測レビュー](network-review.md) を参照。検証キットと対戦クライアントでは処理内容が異なる。
+
+- 有線・モバイルでの再計測。休止からの復元、実際の DO の拠点、`overloaded` の発生条件、メモリ使用量と課金の実測。
+- 1 DO あたり毎秒 1,000 件は負荷に依存する目安。128 MB は JavaScript と WASM を含む isolate 単位の上限。どちらも 1 試合が使える量を保証しない。 [F](#出典)
+- 地域指定は最初の取得だけに作用する。利用可能な値と制約は [G](#出典) を参照。
 - Windows での #6（損失 3%・遅延 20 ms）の再現方法。§4 と §8 の PowerShell 版のうち、デプロイと本番に向けた実行。
 - ローカルの `wrangler dev` では、426 の応答に `Upgrade: websocket` ヘッダーが付かなかった（[lib.rs](../server-do/src/lib.rs) では付けている）。本番で付くかは未確認。
 - Windows のボットで、入力の送信間隔がタイマーの刻みの影響を受けていないか（送信件数は名目どおりだった）。
@@ -465,7 +467,7 @@ t_ms,bot,player_id,kind,server_tick,tick_gap,interval_ms,rtt_ms,ack_delay_ms,byt
 
 <a id="出典"></a>
 
-確認日 2026-12-10。H は 2026-12-11。F の制限値は未確認。issue の計測条件とローカル結果は依頼時の記録による。
+初回確認日 2026-12-10。H は 2026-12-11。E・F と G の配置に関する公式資料は 2026-12-13 に再確認。issue の計測条件とローカル結果は依頼時の記録による。
 
 | 参照 | URL |
 |---|---|
@@ -473,7 +475,7 @@ t_ms,bot,player_id,kind,server_tick,tick_gap,interval_ms,rtt_ms,ack_delay_ms,byt
 | B 休止 | [Durable Object lifecycle](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/)、[Use WebSockets](https://developers.cloudflare.com/durable-objects/best-practices/websockets/) |
 | D 時計 | [Performance](https://developers.cloudflare.com/workers/runtime-apis/performance/)、[Security model](https://developers.cloudflare.com/workers/reference/security-model/) |
 | E 料金 | [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)、[公式の単価・切り上げ規則](https://github.com/cloudflare/cloudflare-docs/blob/fdfea8bce2d2279c4429b97e8927fe03c7201000/src/content/partials/durable-objects/durable-objects-pricing.mdx)、[公式の計算例](https://github.com/cloudflare/cloudflare-docs/blob/fdfea8bce2d2279c4429b97e8927fe03c7201000/src/content/docs/durable-objects/platform/pricing.mdx)（2026-12-13 確認） |
-| F 制限（未確認） | [Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/limits/) |
+| F 制限 | [DO の処理量](https://github.com/cloudflare/cloudflare-docs/blob/fdfea8bce2d2279c4429b97e8927fe03c7201000/src/content/docs/durable-objects/best-practices/rules-of-durable-objects.mdx#L201-L203)、[isolate のメモリ](https://github.com/cloudflare/cloudflare-docs/blob/fdfea8bce2d2279c4429b97e8927fe03c7201000/src/content/docs/workers/platform/limits.mdx#L129-L132) |
 | G 配置 | [Data location](https://developers.cloudflare.com/durable-objects/reference/data-location/)、[新しい Asia-Pacific location hints](https://developers.cloudflare.com/changelog/post/2026-06-19-apac-ne-apac-se-location-hints/) |
 | H tc | [tc(8)](https://man7.org/linux/man-pages/man8/tc.8.html)、[tc-netem(8)](https://man7.org/linux/man-pages/man8/tc-netem.8.html)、[tc-mirred(8)](https://man7.org/linux/man-pages/man8/tc-mirred.8.html) |
 | workers-rs | [workers-rs](https://github.com/cloudflare/workers-rs)（手元の `worker-0.9.0` と `worker-macros-0.9.0` を確認） |
