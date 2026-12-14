@@ -189,10 +189,13 @@ PostUpdate   足元の位置と目の高さを補間し、カメラ、的と HUD
 ```sh
 cargo test --locked -p edge-client
 cargo build --locked --release -p edge-client
-python3 tools/desktop/package.py target/release/edge-client edge-strike-linux.zip
+python3 -m unittest discover -s tools/desktop -v
+python3 tools/desktop/package.py target/release/edge-client edge-strike-linux.zip --smoke-test
 ```
 
-手動の GitHub Actions「Desktop」は Windows と Linux のビルドを別々に作成します。公開やデプロイは行いません。
+GitHub Actions の「Desktop」を手動で実行すると、Windows と Linux のリリースビルドを作成します。実行結果の Artifacts にある `edge-strike-Windows.zip` または `edge-strike-Linux.zip` をダウンロードして一度展開します。公開やデプロイは行いません。
+
+必要な素材とファイル形式を検査し、`--smoke-test` で ZIP の展開と実行ファイルの `--help` まで確認します。描画や音声は実機で上の確認項目を試してください。開発用ファイルは同梱しません。素材を追加した場合は `tools/desktop/package.py` の一覧も更新します。
 
 `python3 tools/desktop/media.py` は FFmpeg で既存の港湾都市の設定画とメニュー曲・試合終盤曲を変換し、波形と固定シードのノイズで効果音を合成します。元素材の生成条件は `assets/concept/` と `assets/audio/` を参照してください。合成効果音に外部サンプルは使っていません。公開配布前に既存素材の利用条件と音を確認してください。
 

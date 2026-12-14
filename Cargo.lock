@@ -2863,6 +2863,7 @@ name = "edge-bot"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "edge-realtime",
  "edge-shared",
  "futures-util",
  "rustls",
