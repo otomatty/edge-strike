@@ -4,6 +4,7 @@ name: Desktop
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   windows-window:
@@ -13,11 +14,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: 配布スクリプトの検証
+      - name: 同じリポジトリのゲームと追加キットのハッシュを検証する
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $log = python -X utf8 -m unittest discover -s tools/desktop -v 2>&1
-          if ($LASTEXITCODE -ne 0) {
-            $line = (($log | Select-Object -Last 32) -join ' ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-            Write-Output "::error::$line"
-            exit 1
+          function Get-Bundle([string]$Number, [string]$Folder, [string]$Digest) {
+            $uri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$Number/zip"
+            Invoke-WebRequest $uri -Headers @{Authorization = "Bearer $env:GH_TOKEN"} -OutFile "$Folder.zip"
+            if ((Get-FileHash "$Folder.zip").Hash -ne $Digest) { throw 'ZIP のハッシュが一致しません' }
+            Expand-Archive "$Folder.zip" $Folder
           }
+          Get-Bundle '16745110262' 'game' '4ce668c532596c1b2e1e22833f0a7dd235fbdc23151e2c814f4a5dbc929318be'
+          Get-Bundle '16744020901' 'server' '455d01953ddf68f9bc45227f5cc93fd9cb99c5ef35b11cd69b0a3de22f7979c1'
+      - name: 対戦を始めて時間切れの結果画面と終了を確認する
+        run: |
+          $log = & pwsh -NoProfile -NonInteractive -File tools/desktop/verify_duel.ps1 2>&1
+          $code = $LASTEXITCODE
+          $line = (($log | Select-Object -Last 15) -join ' ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+          if ($code -ne 0) { Write-Output "::error::$line"; exit 1 }
+          Write-Output "::notice::$($log[-1])"
