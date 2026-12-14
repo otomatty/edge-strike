@@ -57,6 +57,7 @@ enum Action {
     Fov,
     Sensitivity,
     Volume,
+    CpuLevel,
     Fps,
     Invert,
     Vsync,
@@ -169,6 +170,7 @@ fn actions(
         }
         Options => round.screen = Screen::Options,
         Back => round.return_home(),
+        CpuLevel => settings.cpu_level = settings.cpu_level.next(),
         Volume => settings.audio.volume = (settings.audio.volume + 10) % 110,
         Invert => settings.controls.invert_y = !settings.controls.invert_y,
         Fov => {
@@ -290,7 +292,10 @@ fn draw(
         Screen::Home => {
             rows.extend([
                 (Solo, "PLAY SOLO".into()),
-                (Duel(Opponent::Cpu), "DUEL   /   VS CPU".into()),
+                (
+                    Duel(Opponent::Cpu),
+                    format!("DUEL   /   VS CPU    {}", settings.cpu_level.label()),
+                ),
                 (Duel(Opponent::Local), "DUEL   /   SPLIT SCREEN".into()),
                 (Rooms, "DUEL   /   NETWORK".into()),
                 (Versus, "TWO PLAYERS   /   TAKE TURNS".into()),
@@ -355,6 +360,10 @@ fn draw(
                 (
                     Volume,
                     format!("VOLUME           {}%", settings.audio.volume),
+                ),
+                (
+                    CpuLevel,
+                    format!("CPU LEVEL        {}", settings.cpu_level.label()),
                 ),
                 (Keys, "KEY BINDINGS    >".into()),
                 (Back, "BACK".into()),
