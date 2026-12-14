@@ -278,7 +278,15 @@ impl Session {
             self.expire_pings(now, args.ping_timeout_ms);
             tokio::select! {
                 _ = input_tick.tick() => {
-                    let message = input.next(self.client_time_us(), args.fire_every);
+                    // 入力と計測終了のタイマーが同時に起きた場合も、終了時刻以降は送らない。
+                    let sent_at = Instant::now();
+                    if sent_at >= window.deadline {
+                        break;
+                    }
+                    let message = input.next(
+                        sent_at.duration_since(self.epoch).as_micros() as u64,
+                        args.fire_every,
+                    );
                     self.send(socket, message).await?;
                 }
                 _ = ping_timer(&mut ping_tick) => {
@@ -426,10 +434,6 @@ impl Session {
             record: record(kind),
             preceding: preceding.map(|kind| Box::new(record(kind))),
         });
-    }
-
-    fn client_time_us(&self) -> u64 {
-        self.epoch.elapsed().as_micros() as u64
     }
 }
 
@@ -719,6 +723,7 @@ mod tests {
             socket.send(Message::Binary(bytes.into())).await.unwrap();
 
             let mut pings = Vec::new();
+            let mut inputs = Vec::new();
             while let Some(message) = socket.next().await {
                 let payload = match message.unwrap() {
                     Message::Binary(payload) => payload,
@@ -728,12 +733,16 @@ mod tests {
                     }
                     other => panic!("バイナリメッセージを期待しました ({other:?})"),
                 };
-                let ClientMessage::Ping {
-                    seq,
-                    client_time_us,
-                } = ClientMessage::decode(&payload).unwrap()
-                else {
-                    continue;
+                let (seq, client_time_us) = match ClientMessage::decode(&payload).unwrap() {
+                    ClientMessage::Input(frame) => {
+                        inputs.push(frame.client_time_us);
+                        continue;
+                    }
+                    ClientMessage::Ping {
+                        seq,
+                        client_time_us,
+                    } => (seq, client_time_us),
+                    ClientMessage::Hello { .. } => continue,
                 };
                 pings.push(client_time_us);
                 if seq == 2 {
@@ -750,7 +759,7 @@ mod tests {
                 .encode(&mut bytes);
                 socket.send(Message::Binary(bytes.into())).await.unwrap();
             }
-            pings
+            (pings, inputs)
         });
 
         let args = Arc::new(Args::parse_from([
@@ -774,21 +783,25 @@ mod tests {
             ready_tx,
             start_rx,
         ));
-        let (traffic, pings, cutoff) = time::timeout(Duration::from_secs(3), async {
+        let (traffic, (pings, inputs), deadline) = time::timeout(Duration::from_secs(3), async {
             ready_rx.recv().await;
             let start = Instant::now();
             let deadline = start + Duration::from_millis(800);
             start_tx.send_replace(Some(Window { start, deadline }));
-            (
-                task.await.unwrap(),
-                server.await.unwrap(),
-                deadline - timeout,
-            )
+            (task.await.unwrap(), server.await.unwrap(), deadline)
         })
         .await
         .expect("3 秒以内に計測を完了する");
 
         assert_eq!(traffic.interrupted, 0);
+        assert!(!inputs.is_empty());
+        assert_eq!(traffic.inputs, inputs.len() as u64);
+        assert!(
+            inputs
+                .into_iter()
+                .all(|time| epoch + Duration::from_micros(time) < deadline),
+            "計測終了時刻以降の入力が送られました"
+        );
         assert_eq!(traffic.pings, pings.len() as u64);
         assert_eq!(traffic.pings, traffic.pongs_on_time + traffic.ping_timeouts);
         assert!(traffic.pongs_on_time > 0, "期限内の応答が必要です");
@@ -796,7 +809,7 @@ mod tests {
         assert!(
             pings
                 .into_iter()
-                .all(|time| epoch + Duration::from_micros(time) < cutoff),
+                .all(|time| epoch + Duration::from_micros(time) < deadline - timeout),
             "締め切りまでに応答期限を確保できない Ping が送られました"
         );
 
