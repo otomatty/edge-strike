@@ -45,6 +45,7 @@ enum Phase {
 pub struct Link {
     control: WebSocketStream<MaybeTlsStream<TcpStream>>,
     pipe: Option<Pipe>,
+    local: bool,
     phase: Phase,
     last_tick: Sequence,
 }
@@ -87,9 +88,15 @@ impl Link {
         Ok(Self {
             control,
             pipe: Some(pipe),
+            local,
             phase: Phase::Hello,
             last_tick: Sequence::default(),
         })
+    }
+
+    /// 接続先が通知したローカル SFU と実 SFU の区別。
+    pub fn is_local(&self) -> bool {
+        self.local
     }
 
     pub async fn send(&mut self, bytes: &[u8]) -> Result<()> {

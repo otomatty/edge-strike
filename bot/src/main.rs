@@ -2,6 +2,9 @@ mod cost;
 mod record;
 mod session;
 mod stats;
+mod transport;
+
+use transport::Transport;
 
 use std::{
     error::Error,
@@ -27,7 +30,15 @@ enum Timer {
 #[derive(Parser)]
 #[command(about = "edge-strike の計測ボット")]
 struct Args {
-    #[arg(long, default_value = "ws://127.0.0.1:8787")]
+    /// WebSocket 直結か、edge-relay 経由の DataChannel を使う
+    #[arg(long, value_enum, default_value = "websocket")]
+    transport: Transport,
+    /// 接続先のルート。realtime は中継の URL を指定する
+    #[arg(
+        long,
+        default_value = "ws://127.0.0.1:8787",
+        default_value_if("transport", "realtime", "ws://127.0.0.1:8790")
+    )]
     url: String,
     #[arg(long, default_value_t = 2, value_parser = value_parser!(u32).range(1..=MAX_PLAYERS as i64))]
     players: u32,
@@ -158,6 +169,25 @@ async fn run(args: Args, epoch: Instant) -> Result<bool, Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_transport_uses_its_own_port_unless_overridden() {
+        let default = Args::parse_from(["edge-bot"]);
+        assert_eq!(default.transport, Transport::Websocket);
+        assert_eq!(default.url, "ws://127.0.0.1:8787");
+        let realtime = Args::parse_from(["edge-bot", "--transport", "realtime"]);
+        assert_eq!(realtime.transport, Transport::Realtime);
+        assert_eq!(realtime.url, "ws://127.0.0.1:8790");
+        let custom = Args::parse_from([
+            "edge-bot",
+            "--transport",
+            "realtime",
+            "--url",
+            "wss://example.com",
+        ]);
+        assert_eq!(custom.url, "wss://example.com");
+        assert!(Args::try_parse_from(["edge-bot", "--transport", "auto"]).is_err());
+    }
 
     #[test]
     fn tick_rate_argument_accepts_only_supported_rates() {

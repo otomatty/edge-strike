@@ -7,29 +7,22 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::{
+    Args, Timer,
+    record::{Kind, Record, RecordBatch},
+    transport::{Socket, Transport},
+};
 use edge_shared::{
     constants::PROTOCOL_VERSION,
     movement::MoveInput,
     protocol::{ClientMessage, InputFrame, PlayerId, ServerMessage},
 };
-use futures_util::{SinkExt, StreamExt};
 use tokio::{
-    net::TcpStream,
     sync::{mpsc, watch},
     time::{self, Interval, MissedTickBehavior},
 };
-use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async_with_config, tungstenite::Message,
-};
-
-use crate::{
-    Args, Timer,
-    record::{Kind, Record, RecordBatch},
-};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Window {
@@ -111,6 +104,7 @@ pub(crate) async fn run(
     mut start: watch::Receiver<Option<Window>>,
 ) -> Traffic {
     let mut session = Session {
+        transport: args.transport,
         bot,
         epoch,
         player_id: None,
@@ -168,11 +162,12 @@ pub(crate) async fn run(
     };
     session.traffic.room_time = ended_at.duration_since(welcomed_at);
     session.record(ended_at, end);
-    close(&mut socket).await;
+    socket.close().await;
     session.traffic
 }
 
 struct Session {
+    transport: Transport,
     bot: u32,
     epoch: Instant,
     player_id: Option<PlayerId>,
@@ -184,14 +179,10 @@ struct Session {
 impl Session {
     async fn prepare(&mut self, url: &str) -> Result<(Socket, Instant), Kind> {
         let begin = Instant::now();
-        // ping や入力の小さな送信が TCP の ACK 待ちで遅れないようにする。
-        let (mut socket, _) = time::timeout(
-            HANDSHAKE_TIMEOUT,
-            connect_async_with_config(url, None, true),
-        )
-        .await
-        .map_err(|_| error("接続がタイムアウトしました"))?
-        .map_err(|err| error(format!("接続に失敗しました ({err})")))?;
+        let mut socket = Socket::connect(self.transport, url).await?;
+        if self.bot == 0 {
+            println!("通信経路 {}", socket.name());
+        }
 
         let welcome = time::timeout(HANDSHAKE_TIMEOUT, async {
             self.send(
@@ -225,7 +216,7 @@ impl Session {
         let (at, player_id, tick_hz) = match welcome {
             Ok(welcome) => welcome,
             Err(end) => {
-                close(&mut socket).await;
+                socket.close().await;
                 return Err(end);
             }
         };
@@ -394,10 +385,7 @@ impl Session {
         let mut bytes = Vec::new();
         message.encode(&mut bytes);
         let len = bytes.len() as u64;
-        socket
-            .send(Message::Binary(bytes.into()))
-            .await
-            .map_err(|err| error(format!("送信に失敗しました ({err})")))?;
+        socket.send(bytes).await?;
         self.traffic.sent_bytes += len;
         match message {
             ClientMessage::Hello { .. } => self.traffic.hello += 1,
@@ -408,45 +396,19 @@ impl Session {
     }
 
     async fn receive(&mut self, socket: &mut Socket) -> Result<Option<Received>, Kind> {
-        let message = socket.next().await;
+        let Some(bytes) = socket.receive().await? else {
+            return Ok(None);
+        };
         let at = Instant::now();
-        match message {
-            Some(Ok(Message::Binary(bytes))) => {
-                self.traffic.received += 1;
-                self.traffic.received_bytes += bytes.len() as u64;
-                let message = ServerMessage::decode(&bytes)
-                    .map_err(|err| error(format!("デコードに失敗しました ({err})")))?;
-                Ok(Some(Received {
-                    at,
-                    message,
-                    bytes: bytes.len(),
-                }))
-            }
-            Some(Ok(Message::Close(frame))) => {
-                let detail = frame.map_or_else(
-                    || "サーバーから切断されました".into(),
-                    |frame| {
-                        format!(
-                            "サーバーから切断されました ({} {})",
-                            frame.code, frame.reason
-                        )
-                    },
-                );
-                Err(Kind::Closed(detail))
-            }
-            None => Err(Kind::Closed("受信が終了しました".into())),
-            Some(Err(err)) => Err(error(format!("受信に失敗しました ({err})"))),
-            Some(Ok(Message::Ping(_))) => {
-                // Tungstenite が用意した WebSocket の Pong を送信する。
-                socket
-                    .flush()
-                    .await
-                    .map_err(|err| error(format!("Pong を送信できませんでした ({err})")))?;
-                Ok(None)
-            }
-            Some(Ok(Message::Pong(_))) => Ok(None),
-            Some(Ok(_)) => Err(error("バイナリ以外のデータを受信しました")),
-        }
+        self.traffic.received += 1;
+        self.traffic.received_bytes += bytes.len() as u64;
+        let message = ServerMessage::decode(&bytes)
+            .map_err(|err| error(format!("デコードに失敗しました ({err})")))?;
+        Ok(Some(Received {
+            at,
+            message,
+            bytes: bytes.len(),
+        }))
     }
 
     fn record(&self, at: Instant, kind: Kind) {
@@ -477,20 +439,7 @@ struct Received {
     bytes: usize,
 }
 
-async fn close(socket: &mut Socket) {
-    let _ = time::timeout(CLOSE_TIMEOUT, async {
-        SinkExt::close(socket).await?;
-        while let Some(Ok(message)) = socket.next().await {
-            if message.is_close() {
-                break;
-            }
-        }
-        Ok::<(), tokio_tungstenite::tungstenite::Error>(())
-    })
-    .await;
-}
-
-fn error(detail: impl Into<String>) -> Kind {
+pub(super) fn error(detail: impl Into<String>) -> Kind {
     Kind::Error(detail.into())
 }
 
@@ -546,8 +495,9 @@ impl InputGenerator {
 mod tests {
     use clap::Parser;
     use edge_shared::{constants::MAX_PLAYERS, protocol::Snapshot};
+    use futures_util::{SinkExt, StreamExt};
     use tokio::net::TcpListener;
-    use tokio_tungstenite::accept_async;
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
 
     use super::*;
 
