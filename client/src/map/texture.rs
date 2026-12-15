@@ -157,6 +157,10 @@ fn project_prop(mesh: &mut Mesh, meters: f32) {
     if let Err(error) = mesh.generate_tangents() {
         warn!("港の小物の接線を作れませんでした: {error}");
     }
+    // 面ごとに UV を決めた後なら、法線・色・接線まで一致する頂点だけを共有できる。
+    if let Err(error) = mesh.merge_duplicate_vertices() {
+        warn!("港の小物の頂点をまとめられませんでした: {error}");
+    }
 }
 
 pub(super) fn finish_props(
@@ -282,9 +286,31 @@ mod tests {
     }
 
     #[test]
-    fn adjacent_faces_of_a_prop_do_not_share_uv_across_a_corner() {
+    fn prop_projection_shares_vertices_within_each_face_but_keeps_the_seams() {
         let mut mesh = Mesh::from(Cuboid::default());
         project_prop(&mut mesh, 1.);
+        assert_eq!(mesh.count_vertices(), 24);
+        assert_eq!(mesh.indices().unwrap().len(), 36);
+        mesh.duplicate_vertices();
+        let points = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        let Some(VertexAttributeValues::Float32x2(coords)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!()
+        };
+        for (tri, mapped) in points
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(coords.as_chunks::<3>().0)
+        {
+            let [a, b, c] = tri.map(Vec3::from_array);
+            let basis = axes((b - a).cross(c - a));
+            assert_eq!(*mapped, [a, b, c].map(|p| uv(p, basis, 1.)));
+        }
         let Some(VertexAttributeValues::Float32x4(tangents)) =
             mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
         else {
