@@ -1,7 +1,10 @@
 //! 練習、交代戦、ローカルと通信の1対1の開始と画面遷移。
 use crate::{
     ClientSet, SimSet,
-    duel::{DuelCue, DuelSession, Opponent, Room, SecondInput, advance_duel, collect_second},
+    duel::{
+        DuelCue, DuelSession, Opponent, ReadyFrames, Room, SecondInput, advance_duel,
+        collect_second,
+    },
     input::{CursorGrab, LookAngles, PlayerIntent},
     map::{DuelCollision, MapCollision, SpawnPoint},
     player::{MoveTuningRes, Player, SIM_HZ, SimState, SimTick, ViewKick},
@@ -46,6 +49,13 @@ pub struct Round {
 }
 
 impl Round {
+    pub(crate) fn loading(&self, frames: Option<&ReadyFrames>) -> bool {
+        // 通信対戦は準備中も接続処理を進め、従来どおりサーバーに開始を委ねる。
+        self.screen == Screen::Playing
+            && !self.duel().is_some_and(|s| s.opponent == Opponent::Online)
+            && frames.is_some_and(|f| !f.ready())
+    }
+
     pub fn duel(&self) -> Option<&DuelSession> {
         match &self.game {
             Game::Duel(duel) => Some(duel),
@@ -148,12 +158,12 @@ fn join_from_cli(mut starts: MessageWriter<Start>) {
     starts.write(Start::Duel(Opponent::Online));
 }
 
-fn practice(round: Res<Round>) -> bool {
-    round.screen == Screen::Playing && round.duel().is_none()
+fn practice(round: Res<Round>, frames: Option<Res<ReadyFrames>>) -> bool {
+    round.duel().is_none() && playing(round, frames)
 }
 
-fn playing(round: Res<Round>) -> bool {
-    round.screen == Screen::Playing
+fn playing(round: Res<Round>, frames: Option<Res<ReadyFrames>>) -> bool {
+    round.screen == Screen::Playing && !round.loading(frames.as_deref())
 }
 
 fn pause(

@@ -219,6 +219,12 @@ fn label(text: impl Into<String>, size: f32, color: Color) -> impl Bundle {
     )
 }
 
+type OverlayState<'w, 's> = (
+    Local<'s, Option<(Screen, bool)>>,
+    Res<'w, SaveFailed>,
+    Option<Res<'w, crate::duel::ReadyFrames>>,
+);
+
 fn draw(
     mut commands: Commands,
     assets: Res<AssetServer>,
@@ -226,17 +232,19 @@ fn draw(
     (settings, editor, room): (Res<Settings>, Res<Editor>, Option<Res<Room>>),
     weapon: Res<Weapon>,
     old: Query<Entity, With<Overlay>>,
-    (mut previous, failed): (Local<Option<Screen>>, Res<SaveFailed>),
+    (mut previous, failed, frames): OverlayState,
 ) {
     use Action::*;
-    if *previous == Some(round.screen) && !settings.is_changed() && !editor.is_changed() {
+    let loading = round.loading(frames.as_deref());
+    let state = (round.screen, loading);
+    if *previous == Some(state) && !settings.is_changed() && !editor.is_changed() {
         return;
     }
-    *previous = Some(round.screen);
+    *previous = Some(state);
     for entity in &old {
         commands.entity(entity).despawn();
     }
-    if round.screen == Screen::Playing {
+    if round.screen == Screen::Playing && !loading {
         if let Some(duel) = round.duel() {
             duel_hud::spawn(&mut commands, duel);
             return;
@@ -391,7 +399,7 @@ fn draw(
             };
             (round.outcome(), detail)
         }
-        Screen::Playing => unreachable!(),
+        Screen::Playing => ("LOADING", "PREPARING THE HARBOR".into()),
     };
     let background = ImageNode {
         image_mode: bevy::ui::widget::NodeImageMode::Stretch,
