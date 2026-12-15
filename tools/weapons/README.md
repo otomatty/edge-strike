@@ -71,9 +71,25 @@ LOD0 は一人称用で、面取りや握りの段、ピン、溝を含む。LOD
 
 - [Unreal Engine Forums「Recommended poly count for player models and weapons」](https://forums.unrealengine.com/t/recommended-poly-count-for-player-models-and-weapons/7497)
 
+## 一人称画面の外装
+
+ゲーム内の VK-7 には Kite の LOD0 と[外装の描画処理](../../client/src/livery.rs)を使う。色、法線と質感は手続き的に生成する。Blender、外部の画像、フォント、生成サービスは不要。リポジトリのルートで次の手順を実行する。
+
+```sh
+python3 -m pip install -r tools/maps/harbor/requirements.txt
+python3 -B tools/weapons/kite_finish.py
+cargo test --locked -p edge-client --lib livery
+python3 -B -m unittest discover -s tools/desktop -v
+```
+
+- `assets/textures/kite` に 1,024 × 1,024 の KTX2 を3枚出力する。ロゴ、斜線、研磨跡に同じ座標を使い、色は sRGB、法線と ORM は線形値とする。各画像は 1 × 1 まで11段のミップマップを持つ。Low では色のみ、Medium と High では全てを読む。展開後の画素データはそれぞれ約5.33 MiB、約13.33 MiB。
+- 元の GLB と同じ座標系で、読み込み時に側面と上面の UV と接線を割り当てる。上面の飾り帯と立体の紋章は1メッシュにまとめ、一人称モデルの表示に連動させる。カメラ用のモデルは地面に影を落とさない。
+- 立体の装飾は132三角形。元の11,676三角形と合わせて11,808三角形で、材質は4種類。元の GLB の形状と操作や判定のデータは変更しない。
+- 練習場で開始位置の屋根の下と日なたを行き来し、側面の文字、青い金属面、オレンジ色のラインの見え方を比べる。画面分割では元のモデルと一緒に装飾も隠れる。
+
 ## 未確認の点
 
-- Bevy での表示は未確認（理由と、代わりに行った確認は `tools/props/README.md` の「Bevy での LOD の使い方と出典」を参照）。一人称視点での位置合わせ（画面のどこに置くか、画角）はレーン C で決める。
+- 上記の Kite 以外のモデルはゲーム内の表示を未確認。
 - 空のノード（`socket_*`）は Bevy では `Name` と `Transform` だけを持つエンティティになる想定（`bevy_gltf-0.20.1/src/loader/mod.rs` でノード名を `Name` として挿入している）。名前で探して使う。うまくいかない場合は、同じ位置が `weapons.json` の `sockets` にある。
 - 三人称の LOD0 → LOD1 の切り替えは距離ではなく用途（自分の武器か、他人の武器か）で分ける想定なので、`visibility_range` は入れていない。
 - PNG は目で確かめるためのもので、再現性の対象は GLB と `weapons.json` だけ。
