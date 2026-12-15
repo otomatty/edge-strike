@@ -5,10 +5,12 @@ use crate::{
     map::{HarborMaterials, ViewModel, harbor},
     player::PlayerCamera,
     round::{Round, Screen},
+    settings::{QualityPreset, Settings},
 };
 use bevy::{
     anti_alias::fxaa::Fxaa,
     camera::{CameraUpdateSystems, visibility::RenderLayers},
+    core_pipeline::prepass::DepthPrepass,
     prelude::*,
     render::{ExtractSchedule, MainWorld, RenderApp, render_resource::PipelineCache},
 };
@@ -76,31 +78,43 @@ struct SecondCamera;
 fn spawn_cameras(
     mut commands: Commands,
     paint: Res<HarborMaterials>,
+    settings: Res<Settings>,
     primary: Single<(Entity, &Projection), With<PlayerCamera>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let (main, projection) = primary.into_inner();
     let target = crate::settings::scene_target(&mut commands, &mut images, UVec2::ONE);
-    commands.entity(main).insert((
-        RenderLayers::from_layers(&[0, 2]),
-        Msaa::Off,
-        Fxaa::default(),
-    ));
-    commands.spawn((
-        SecondCamera,
-        Camera3d::default(),
-        Camera {
-            order: -1,
-            is_active: false,
-            ..default()
-        },
-        target,
-        projection.clone(),
-        paint.atmosphere(),
-        Msaa::Off,
-        Fxaa::default(),
-        RenderLayers::from_layers(&[0, 1]),
-    ));
+    commands
+        .entity(main)
+        .insert(RenderLayers::from_layers(&[0, 2]));
+    let second = commands
+        .spawn((
+            SecondCamera,
+            Camera3d::default(),
+            Camera {
+                order: -1,
+                is_active: false,
+                ..default()
+            },
+            target,
+            projection.clone(),
+            paint.atmosphere(),
+            RenderLayers::from_layers(&[0, 1]),
+        ))
+        .id();
+    configure_views(&mut commands, [main, second], settings.graphics.preset);
+}
+
+fn configure_views(commands: &mut Commands, cameras: [Entity; 2], preset: QualityPreset) {
+    for camera in cameras {
+        let mut view = commands.entity(camera);
+        view.insert((Msaa::Off, Fxaa::default()));
+        // 先に奥行きを決め、壁や荷物の裏に隠れる画素で材質を評価しないようにする。
+        // Low は色だけの軽い材質を使うため、頂点の再処理と深度のコピーを省く。
+        if preset != QualityPreset::Low {
+            view.insert(DepthPrepass);
+        }
+    }
 }
 
 type SecondaryView = (With<SecondCamera>, Without<PlayerCamera>);
@@ -278,6 +292,32 @@ fn color_robots(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_views_use_the_same_passes_and_low_avoids_the_depth_copy() {
+        for preset in [
+            QualityPreset::Low,
+            QualityPreset::Medium,
+            QualityPreset::High,
+        ] {
+            let mut world = World::new();
+            let cameras = [
+                world.spawn(Camera3d::default()).id(),
+                world.spawn(Camera3d::default()).id(),
+            ];
+            configure_views(&mut world.commands(), cameras, preset);
+            world.flush();
+            for entity in cameras {
+                let view = world.entity(entity);
+                assert_eq!(
+                    view.contains::<DepthPrepass>(),
+                    preset != QualityPreset::Low
+                );
+                assert_eq!(view.get::<Msaa>(), Some(&Msaa::Off));
+                assert!(view.get::<Fxaa>().unwrap().enabled);
+            }
+        }
+    }
 
     #[test]
     fn startup_waits_for_rendering_once_and_preserves_readiness_on_pause() {
