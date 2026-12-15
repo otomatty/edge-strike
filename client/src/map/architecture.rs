@@ -1,6 +1,7 @@
 //! 港の管理棟・回廊・搬送ケース。配置は物理側の箱から取り、描画だけを詳細化する。
 mod landmarks;
 mod shell;
+mod waterfront;
 
 use super::{
     HarborMaterials, Layout, MapDef, SolidLook, Surface, basin,
@@ -28,6 +29,7 @@ pub(super) fn is_module(surface: Surface) -> bool {
 struct Works {
     steel: Batch,
     glazing: Batch,
+    panes: Batch,
     lights: Batch,
     marks: Sheet,
 }
@@ -201,6 +203,7 @@ impl Works {
     }
 
     fn canopy(&mut self, p: Plan, accent: Paint) {
+        self.roof(p);
         let h = p.height;
         self.steel.ends(p, 0.24, 0.08, INK);
         self.steel.band(p, (0., 0.24), (0.16, 0.), PEARL);
@@ -282,6 +285,8 @@ pub(super) fn spawn(
     for solid in &map.solids {
         if let SolidLook::Module(surface) = solid.look {
             practice.build(surface, solid.aabb);
+        } else if solid.look == SolidLook::Wall && super::quay::has_windows(solid.aabb) {
+            practice.windows(solid.aabb);
         }
     }
     practice.arrows(map.spawn.position - Vec3::Z * 2.25, 1.);
@@ -292,6 +297,7 @@ pub(super) fn spawn(
         }
         match part.surface {
             s if is_module(s) => duel.build(s, part.bounds),
+            Surface::Seawall if super::quay::has_windows(part.bounds) => duel.windows(part.bounds),
             Surface::Frame if part.bounds.min.y == 0. => duel.entrance(part.bounds),
             Surface::Crane if part.bounds.min.y > 8. => duel.gantry(part.bounds),
             _ => {}
@@ -313,6 +319,19 @@ pub(super) fn spawn(
             .clone()
     };
     let steel = materials.add(steel);
+    commands.spawn((
+        Mesh3d(meshes.add(waterfront::boats().mesh())),
+        MeshMaterial3d(steel.clone()),
+        NotShadowCaster,
+    ));
+    let clear = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.55, 0.78, 0.82, 0.16),
+        alpha_mode: AlphaMode::Blend,
+        perceptual_roughness: 0.15,
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    });
     let glass = materials.add(StandardMaterial {
         metallic: 0.48,
         perceptual_roughness: 0.16,
@@ -332,6 +351,7 @@ pub(super) fn spawn(
         }
         for (mesh, material) in [
             (works.lights.mesh(), &light),
+            (works.panes.mesh(), &clear),
             (works.marks.mesh(), &paint.marks),
         ] {
             commands.spawn((

@@ -81,6 +81,20 @@ pub(super) fn structure(bounds: Aabb, surface: Surface) -> Mesh {
     if surface == Surface::Floor {
         return pavement(bounds);
     }
+    if surface == Surface::Seawall && super::quay::has_windows(bounds) {
+        let mut pieces = super::quay::wall(bounds)
+            .into_iter()
+            .map(|part| slab(part, surface));
+        let mut wall = pieces.next().unwrap();
+        for part in pieces {
+            wall.merge(&part).expect("岸壁の部材は共通の頂点形式");
+        }
+        return wall;
+    }
+    slab(bounds, surface)
+}
+
+fn slab(bounds: Aabb, surface: Surface) -> Mesh {
     let meters = match surface {
         Surface::Seawall => 4.,
         Surface::Stripe => 1.2,
