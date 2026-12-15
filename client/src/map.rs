@@ -217,12 +217,14 @@ fn spawn_map_meshes(
             SolidLook::Block => Surface::Deck,
             SolidLook::Beam => Surface::Crane,
         };
-        commands.spawn((
+        let mut piece = commands.spawn((
             Layout::Practice,
             Mesh3d(meshes.add(texture::structure(solid.aabb, surface, &collision.0.boxes))),
             MeshMaterial3d(paint.surfaces[&surface].clone()),
         ));
         if solid.look == SolidLook::Floor {
+            // 床は影を受ける。床より低い面は見えないのでシャドウマップへの描画は省く。
+            piece.insert(NotShadowCaster);
             let mut marks = floor_markings(solid.aabb);
             texture::project(&mut marks, 1.2);
             commands.spawn((
@@ -330,7 +332,7 @@ fn spawn_basin(
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(paint.surfaces[&surface].clone()),
         ));
-        if surface == Surface::Stripe {
+        if matches!(surface, Surface::Stripe | Surface::Floor) {
             piece.insert(NotShadowCaster);
         }
     }

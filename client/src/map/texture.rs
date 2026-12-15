@@ -59,7 +59,7 @@ fn contact(point: Vec3, bounds: &[Aabb]) -> f32 {
         if d2 < 1.44 {
             // 小物の底に密な影、その周りに薄い影を付ける。方角のある影は太陽光に任せる。
             let strength = (1. - d2 / 1.44).powi(2);
-            shadow = shadow.max(strength * (0.24 + 0.56 / (1. + 22. * d2)));
+            shadow = shadow.max(strength * (0.24 + 0.36 / (1. + 22. * d2)));
         }
     }
     1. - shadow
@@ -68,12 +68,13 @@ fn contact(point: Vec3, bounds: &[Aabb]) -> f32 {
 fn pavement(bounds: Aabb, obstacles: &[Aabb]) -> Mesh {
     let extent = bounds.max - bounds.min;
     let middle = bounds.min + extent * 0.5;
-    // 約 25 cm の格子。高さや衝突形状は変えない。
+    // 頂点色には約 1 m の格子で十分。細部は実寸の UV でテクスチャから読む。
+    let splits = |length: f32| (length.ceil() as u32).saturating_sub(1);
     let mut mesh = Plane3d::default()
         .mesh()
         .size(extent.x, extent.z)
-        .subdivisions_x((extent.x * 4.) as u32 - 1)
-        .subdivisions_z((extent.z * 4.) as u32 - 1)
+        .subdivisions_x(splits(extent.x))
+        .subdivisions_z(splits(extent.z))
         .build()
         .translated_by(Vec3::new(middle.x, bounds.max.y, middle.z));
     project(&mut mesh, 6.);
@@ -229,6 +230,22 @@ mod tests {
         assert_eq!(contact(Vec3::X * 3., &[low]), 1.);
         assert!(contact(Vec3::ZERO, &[low]) < contact(next, &[low]));
         assert!(contact(next, &[low]) < 1.);
+    }
+
+    #[test]
+    fn pavement_limits_geometry_and_keeps_contact_shading() {
+        let floor = Aabb::from_min_max(Vec3::new(-20., -0.2, -36.), Vec3::new(20., 0., 20.));
+        let block = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
+        let mesh = pavement(floor, &[block]);
+        assert!(mesh.count_vertices() <= 41 * 57);
+        assert!(mesh.indices().unwrap().len() <= 40 * 56 * 6);
+        let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!()
+        };
+        assert_eq!(colors.len(), mesh.count_vertices());
+        assert!(colors.iter().any(|c| c[0] < 0.5));
+        assert!(colors.iter().any(|c| c[0] > 0.9));
     }
 
     #[test]

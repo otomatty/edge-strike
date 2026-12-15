@@ -37,19 +37,22 @@ fn tile(assets: &AssetServer, path: &'static str, srgb: bool, samples: u16) -> H
         .load(path)
 }
 
+fn color_samples(preset: QualityPreset) -> u16 {
+    match preset {
+        QualityPreset::Low => 1,
+        QualityPreset::Medium => 2,
+        QualityPreset::High => 4,
+    }
+}
+
 fn material(
     assets: &AssetServer,
     preset: QualityPreset,
     paths: [&'static str; 3],
 ) -> StandardMaterial {
     let [color, normal, orm] = paths;
-    let samples = match preset {
-        QualityPreset::Low => 1,
-        QualityPreset::Medium => 2,
-        QualityPreset::High => 4,
-    };
     let mut material = StandardMaterial {
-        base_color_texture: Some(tile(assets, color, true, samples)),
+        base_color_texture: Some(tile(assets, color, true, color_samples(preset))),
         perceptual_roughness: 0.72,
         ..default()
     };
@@ -153,8 +156,14 @@ pub(super) fn prepare(
         ..default()
     };
     let marks = materials.add(StandardMaterial {
-        base_color_texture: Some(assets.load("textures/harbor/marks.ktx2")),
-        alpha_mode: AlphaMode::Mask(0.5),
+        base_color_texture: Some(tile(
+            &assets,
+            "textures/harbor/marks.ktx2",
+            true,
+            color_samples(settings.graphics.preset),
+        )),
+        // 縮小で半透明になるステンシルの細い線も残す。
+        alpha_mode: AlphaMode::Mask(0.36),
         perceptual_roughness: 0.74,
         depth_bias: 2.0,
         ..default()
