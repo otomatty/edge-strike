@@ -41,14 +41,16 @@ class Tile:
     def field(self, size, octaves, persistence=0.62):
         return sum(self.noise(size << i) * (persistence ** i) for i in range(octaves))
 
-    def save(self, name, color, height, roughness, occlusion, metal=None):
+    def save(self, name, color, height, roughness, occlusion, metal=0.):
         # 高さの単位はテクセル。端でも隣タイルを使って局所勾配を求める。
         dx, dy = [(np.roll(height, 1, axis) - np.roll(height, -1, axis)) * 0.5
                   for axis in (1, 0)]
         normal = np.stack([dx, dy, np.ones_like(dx)], axis=-1)
         normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
-        channels = [occlusion, roughness] if metal is None else [occlusion, roughness, metal]
-        orm = np.stack(np.broadcast_arrays(*channels), axis=-1).clip(0, 1).astype(np.float32)
+        # RG 形式だと Bevy は R を粗さ、G を金属度として読む。
+        # 遮蔽と共用する ORM は非金属でも B を省かず、すべての段で 0 にする。
+        channels = np.broadcast_arrays(occlusion, roughness, metal)
+        orm = np.stack(channels, axis=-1).clip(0, 1).astype(np.float32)
         write(name + "_color", color / 255, srgb=True)
         write(name + "_normal", normal, normals=True)
         # 遠方で細かい凹凸がつぶれた分は、鏡面反射を少し広げてちらつきを抑える。
