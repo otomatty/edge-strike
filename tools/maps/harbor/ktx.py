@@ -1,4 +1,4 @@
-"""港の材質を、Bevy が標準で読める RGBA8 の KTX 2.0 にまとめる。"""
+"""港の材質を、Bevy が標準で読める RG8 と RGBA8 の KTX 2.0 にまとめる。"""
 from pathlib import Path
 import struct
 
@@ -9,12 +9,13 @@ OUTPUT = Path(__file__).resolve().parents[3] / "assets/textures/harbor"
 MAGIC = b"\xabKTX 20\xbb\r\n\x1a\n"
 
 
-def descriptor(srgb):
+def descriptor(srgb, stride):
     # Khronos 基本データ形式記述子。RGB だけを sRGB にし、アルファは常に線形。
-    header = struct.pack("<IIHH4B4xB7x", 92, 0, 2, 88, 1, 1, 2 if srgb else 1, 0, 4)
+    block = 24 + 16 * stride
+    header = struct.pack("<IIHH4B4xB7x", block + 4, 0, 2, block, 1, 1, 2 if srgb else 1, 0, stride)
     return header + b"".join(
         struct.pack("<HBBIII", i * 8, 7, channel, 0, 0, 255)
-        for i, channel in enumerate((0, 1, 2, 31 if srgb else 15))
+        for i, channel in enumerate((0, 1, 2, 31 if srgb else 15)[:stride])
     )
 
 
@@ -33,7 +34,12 @@ def write(name, values, *, srgb=False, normals=False, prefilter=None):
         values = values[None]
     faces, height, width, channels = values.shape
     assert faces in (1, 6) and width == height and width & (width - 1) == 0
-    assert np.isfinite(values).all() and channels in (3, 4)
+    assert np.isfinite(values).all() and channels in (2, 3, 4)
+    # RG8 では法線の XY、または非金属の遮蔽と粗さだけを保存する。
+    stride = 2 if normals or channels == 2 else 4
+    assert not (stride == 2 and srgb)
+    if normals:
+        assert channels == 3 and (values[..., 2] > 0).all()
     if srgb:
         values = values.clip(0, 1)
         values[..., :3] = to_linear(values[..., :3])
@@ -48,9 +54,13 @@ def write(name, values, *, srgb=False, normals=False, prefilter=None):
         elif srgb:
             samples = values.copy()
             samples[..., :3] = to_srgb(values[..., :3])
-        rgba = np.full((faces, size, size, 4), 255, dtype=np.uint8)
-        rgba[..., :channels] = np.rint(samples.clip(0, 1) * 255)
-        levels.append((compressor.compress(rgba), rgba.nbytes))
+        pixels = np.full((faces, size, size, stride), 255, dtype=np.uint8)
+        pixels[..., :channels] = np.rint(samples[..., :stride].clip(0, 1) * 255)
+        if normals:
+            # Bevy のシェーダーが sqrt(1-x²-y²) を使うので量子化後にも確かめる。
+            xy = pixels.astype(np.int32) * 2 - 255
+            assert ((xy ** 2).sum(axis=-1) <= 255 ** 2).all()
+        levels.append((compressor.compress(pixels), pixels.nbytes))
         if size == 1:
             break
         size //= 2
@@ -60,10 +70,11 @@ def write(name, values, *, srgb=False, normals=False, prefilter=None):
             values = prefilter(size)
 
     # レベル索引は大きい順、Zstandard で独立圧縮した本体は小さい順。
-    dfd = descriptor(srgb)
+    dfd = descriptor(srgb, stride)
     n = len(levels)
     offset = 80 + 24 * n
-    header = MAGIC + struct.pack("<13I2Q", 43 if srgb else 37, 1, width, height, 0,
+    fmt = 16 if stride == 2 else (43 if srgb else 37)
+    header = MAGIC + struct.pack("<13I2Q", fmt, 1, width, height, 0,
                                  0, faces, n, 2, offset, len(dfd), 0, 0, 0, 0)
     offset += len(dfd)
     index = []

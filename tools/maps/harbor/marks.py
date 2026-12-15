@@ -63,8 +63,21 @@ def markings():
     cargo |= stencil(u * 2.8 - 0.17, (half - 0.68) * 3.9, "2107", 0.84)
     cargo |= (u > 0.45) & (u < 0.72) & (half > 0.73) & (half < 0.9) & (grid(u * 51) < 0.27)
     put(3, ink, cargo)
-    put(4, ink, stencil(u, v, "01", 0.75))
-    put(5, ink, stencil(u, v, "02", 0.75))
+    # 番号はシャッターの中央に塗る。鋼板そのものは透かし、陣地の色と錆を残す。
+    jamb = grid(u)
+    seam = grid(v * 12)
+    frame = (jamb < 0.071) | (grid(v) < 0.048)
+    stripe = (v > 0.865) & (v < 0.94) & (jamb > 0.074)
+    stud = np.hypot((jamb - 0.037) * 1.85, grid(6 * v)) < 0.047
+    paint = np.where((seam < 0.080)[..., None], [29, 45, 54], [127, 149, 153])
+    paint = np.where(frame[..., None], dark, paint)
+    paint = np.where(((abs(jamb - 0.064) < 0.008) | stud)[..., None], [157, 160, 148], paint)
+    paint = np.where(stripe[..., None],
+                     np.where(chevrons[..., None], dark, [244, 169, 37]), paint)
+    for index, number in [(4, "01"), (5, "02")]:
+        digits = stencil(u, v * 1.87 - 0.32, number, 0.69)
+        put(index, np.where(digits[..., None], ink, paint),
+            frame | stripe | digits | (seam < 0.12))
     # 通風口と遠景倉庫の連窓。
     frame = np.minimum(grid(u) * 2, grid(v))
     slat = (0.5 + 0.5 * np.cos(11 * v * 6.283)) ** 4

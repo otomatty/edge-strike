@@ -41,16 +41,30 @@ class Tile:
     def field(self, size, octaves, persistence=0.62):
         return sum(self.noise(size << i) * (persistence ** i) for i in range(octaves))
 
-    def save(self, name, color, height, roughness, occlusion, metal=0):
+    def save(self, name, color, height, roughness, occlusion, metal=None):
         # 高さの単位はテクセル。端でも隣タイルを使って局所勾配を求める。
         dx, dy = [(np.roll(height, 1, axis) - np.roll(height, -1, axis)) * 0.5
                   for axis in (1, 0)]
         normal = np.stack([dx, dy, np.ones_like(dx)], axis=-1)
         normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
-        orm = np.stack(np.broadcast_arrays(occlusion, roughness, metal), axis=-1)
+        channels = [occlusion, roughness] if metal is None else [occlusion, roughness, metal]
+        orm = np.stack(np.broadcast_arrays(*channels), axis=-1).clip(0, 1).astype(np.float32)
         write(name + "_color", color / 255, srgb=True)
         write(name + "_normal", normal, normals=True)
-        write(name + "_orm", orm)
+        # 遠方で細かい凹凸がつぶれた分は、鏡面反射を少し広げてちらつきを抑える。
+        # GGX の傾きの尺度 α は知覚的粗さの二乗。α² と法線ベクトルを一緒に平均する。
+        moments = np.concatenate((orm, normal.astype(np.float32)), axis=-1)
+        moments[..., 1] **= 4
+
+        def filtered(size):
+            nonlocal moments
+            moments = moments.reshape(size, 2, size, 2, -1).mean(axis=(1, 3))
+            spread = 1 - (moments[..., -3:] ** 2).sum(axis=-1)
+            result = moments[..., :-3].copy()
+            result[..., 1] = (moments[..., 1] + 0.25 * spread.clip(0, 0.4)) ** 0.25
+            return result[None]
+
+        write(name + "_orm", orm, prefilter=filtered)
 
 
 def concrete(wall):
@@ -96,16 +110,17 @@ def concrete(wall):
         t.save("wall", color, height, rough, occlusion - 0.5 * plug)
     else:
         # 水たまりの濡れ際と乾いた塩の縁。ハイライト自体は描画時の照明で出す。
-        wet_level = t.field(4, 7, 0.53) + 0.19 * mid + 0.06 * fine
-        puddle = smooth(1.03, 1.16, wet_level) * (1 - joint)
-        wet = smooth(0.58, 1.25, wet_level)
-        salt = smooth(0.17, 0, np.abs(wet_level - 0.34))
+        wet_level = t.field(4, 7, 0.53) + 0.17 * mid + 0.04 * fine
+        puddle = smooth(0.89, 1.02, wet_level) * (1 - joint)
+        wet = smooth(0.36, 1.08, wet_level)
+        salt = smooth(0.12, 0, np.abs(wet_level - 0.28))
         rubber = smooth(0.12, 0.02, grid(u * 2 + 0.12 * np.sin(TAU * v)))
         rubber *= smooth(0.17, 0.6, t.noise(130, 4) + 0.25 * mid)
-        color = tint([145, 148, 144], dry + 0.069 * salt - 0.21 * rubber)
-        color = mix(color, color * [0.56, 0.60, 0.63], wet)
-        height *= 1 - 0.83 * puddle
-        rough = (rough - 0.23 * wet) * (1 - puddle) + 0.14 * puddle
+        color = tint([143, 146, 144], dry + 0.106 * salt - 0.25 * rubber)
+        color = mix(color, color * [0.44, 0.51, 0.56], wet)
+        ripple = t.noise(12, 55)
+        height = height * (1 - 0.94 * puddle) + 0.025 * ripple * puddle
+        rough = (rough - 0.24 * wet) * (1 - puddle) + 0.11 * puddle
         t.save("quay", color, height, rough, occlusion)
 
 
@@ -137,6 +152,29 @@ def steel():
     rough = 0.47 + 0.082 * fleck + 0.045 * grit + 0.032 * stains + 0.31 * rust - 0.13 * scuff
     metal = 0.065 + 0.72 * exposed + 0.68 * bolt + 0.13 * scuff
     t.save("steel", color, height, rough, 1 - 0.51 * groove - 0.31 * edge, metal)
+
+
+def freight():
+    """コンテナの鋼板。GLB の突起と同じ 20 cm 周期で、遠い LOD でも溝が続く。"""
+    t = Tile(512, 419)
+    u, v = t.u, t.v
+    ridge = grid(13 * u - 0.5)
+    raised = smooth(0.32, 0.14, ridge)
+    rim = smooth(0.08, 0.0, np.abs(ridge - 0.21))
+    soot = t.noise(80, 5) + 0.48 * t.noise(212, 9)
+    grain = t.field(19, 4)
+    worn = t.field(6, 5) + grain * 0.48 + t.grit * 0.23
+    seam = smooth(0.082, 0.015, grid(v))
+    oxidation = worn + 1.25 * seam + 0.5 * soot + 0.5 * rim
+    rust = smooth(1.86, 2.59, oxidation)
+    steel = smooth(1.72, 2.02, oxidation) - rust
+    paint = 0.82 + 0.1 * raised - 0.075 * seam + 0.04 * grain - 0.042 * soot
+    color = tint([249, 247, 244], paint + 0.03 * t.grit)
+    color = mix(color, [252, 240, 217], steel)
+    color = mix(color, tint([148, 91, 51], 1 + 0.19 * grain), rust)
+    height = 2.9 * raised + 0.044 * grain + 0.03 * t.grit - 0.25 * steel - 0.15 * rust
+    rough = 0.49 + 0.06 * grain + 0.25 * rust - 0.08 * steel
+    t.save("freight", color, height, rough, 0.83 + 0.17 * raised, 0.64 * steel)
 
 
 def timber():
@@ -171,5 +209,6 @@ if __name__ == "__main__":
     concrete(False)
     concrete(True)
     steel()
+    freight()
     timber()
     canvas()

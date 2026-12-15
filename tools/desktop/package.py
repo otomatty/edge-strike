@@ -25,7 +25,7 @@ ASSETS = (
     "textures/harbor/reflection.ktx2",
     "textures/harbor/marks.ktx2",
     *(f"textures/harbor/{surface}_{kind}.ktx2"
-      for surface in ("quay", "wall", "steel", "timber", "canvas")
+      for surface in ("quay", "wall", "steel", "freight", "timber", "canvas")
       for kind in ("color", "normal", "orm")),
     *(f"desktop/{sound}.ogg" for sound in SOUNDS),
     *(f"props/{prop}_lod{level}.glb" for prop in PROPS for level in range(3)),
