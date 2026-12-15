@@ -13,33 +13,40 @@ use bevy::{
     render::{ExtractSchedule, MainWorld, RenderApp, render_resource::PipelineCache},
 };
 
-/// 初回のシェーダーの準備が済む前に、サーバーで試合時間が減り始めることを防ぐ。
+/// シェーダーを準備している間に、練習や試合の残り時間が減るのを防ぐ。
 #[derive(Resource, Default)]
-pub(crate) struct ReadyFrames(u8);
+pub(crate) struct ReadyFrames {
+    submitted: bool,
+    stable: u8,
+}
 
 impl ReadyFrames {
-    pub(super) fn ready(&self) -> bool {
-        self.0 >= 6
+    pub(crate) fn ready(&self) -> bool {
+        self.stable >= 6
+    }
+
+    fn observe(&mut self, screen: Screen, waiting: bool) {
+        match screen {
+            // ポーズ中は 3D カメラを止めるため、準備状況もそのまま保つ。
+            Screen::Pause => {}
+            Screen::Playing if !self.submitted => self.submitted = true,
+            Screen::Playing if !self.ready() => {
+                self.stable = if waiting { 0 } else { self.stable + 1 };
+            }
+            Screen::Playing => {}
+            _ => *self = Self::default(),
+        }
     }
 }
 
 fn check_pipelines(mut world: ResMut<MainWorld>, pipelines: Res<PipelineCache>) {
-    let in_room = world
+    let screen = world
         .get_resource::<Round>()
-        .and_then(Round::duel)
-        .is_some_and(|s| s.opponent == Opponent::Online);
+        .map_or(Screen::Home, |r| r.screen);
     let Some(mut frames) = world.get_resource_mut::<ReadyFrames>() else {
         return;
     };
-    if !in_room {
-        frames.0 = 0;
-    } else if !frames.ready() {
-        frames.0 = if pipelines.waiting_pipelines().next().is_none() {
-            frames.0 + 1
-        } else {
-            0
-        };
-    }
+    frames.observe(screen, pipelines.waiting_pipelines().next().is_some());
 }
 
 pub(crate) struct DuelViewPlugin;
@@ -100,6 +107,7 @@ type SecondaryView = (With<SecondCamera>, Without<PlayerCamera>);
 
 fn split_view(
     round: Res<Round>,
+    frames: Option<Res<ReadyFrames>>,
     time: Res<Time<Fixed>>,
     main: Single<(&mut Camera, Ref<Projection>), With<PlayerCamera>>,
     second: Single<(&mut Camera, &mut Projection, &mut Transform), SecondaryView>,
@@ -108,7 +116,8 @@ fn split_view(
     let (mut left, projection) = main.into_inner();
     let (mut right, mut right_projection, mut eye) = second.into_inner();
     // メニューは不透明な全画面画像。裏で 3D と影を描き続ける必要はない。
-    let playing = round.screen == Screen::Playing;
+    // 初回の 3D パイプラインを作る前に、開始操作を受けたことを画面で伝える。
+    let playing = round.screen == Screen::Playing && frames.is_none_or(|f| f.submitted);
     if left.is_active != playing {
         left.is_active = playing;
     }
@@ -269,6 +278,33 @@ fn color_robots(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_waits_for_rendering_once_and_preserves_readiness_on_pause() {
+        let mut frames = ReadyFrames::default();
+        let mut round = Round::default();
+        round.screen = Screen::Playing;
+        assert!(round.loading(Some(&frames)));
+        assert!(!round.loading(None)); // 描画のないテストやサーバーを待たせない。
+        frames.observe(Screen::Playing, false);
+        assert!(frames.submitted);
+        for _ in 0..4 {
+            frames.observe(Screen::Playing, false);
+        }
+        frames.observe(Screen::Playing, true);
+        for _ in 0..5 {
+            frames.observe(Screen::Playing, false);
+        }
+        assert!(round.loading(Some(&frames)));
+        frames.observe(Screen::Playing, false);
+        assert!(!round.loading(Some(&frames)));
+        // 一度開始した後に別の材質が読み込まれても、試合を止めない。
+        frames.observe(Screen::Playing, true);
+        frames.observe(Screen::Pause, true);
+        assert!(frames.ready());
+        frames.observe(Screen::Home, false);
+        assert!(!frames.submitted && !frames.ready());
+    }
 
     #[test]
     fn menus_stop_both_views_and_resume_restores_the_playing_view() {

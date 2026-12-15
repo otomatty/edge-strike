@@ -298,11 +298,16 @@ mod tests {
             assert_eq!(descriptor.mip_level_count, size.ilog2() + 1);
             use bevy::render::render_resource::TextureFormat;
             let xy = stem.ends_with("_normal");
-            let nonmetal = matches!(stem, "quay_orm" | "wall_orm" | "canvas_orm");
-            let stride = if xy || nonmetal {
+            let stride = if xy {
                 assert_eq!(descriptor.format, TextureFormat::Rg8Unorm, "{stem}");
                 2
             } else {
+                let format = if srgb {
+                    TextureFormat::Rgba8UnormSrgb
+                } else {
+                    TextureFormat::Rgba8Unorm
+                };
+                assert_eq!(descriptor.format, format, "{stem}");
                 4
             };
             let bytes: u32 = (0..descriptor.mip_level_count)
@@ -313,6 +318,13 @@ mod tests {
             full_bytes += bytes;
             if stem.ends_with("_color") || matches!(stem, "marks" | "reflection" | "irradiance") {
                 low_bytes += bytes;
+            }
+            // Bevy は RG なら粗さと金属度、RGBA なら遮蔽・粗さ・金属度の並びで読む。
+            if matches!(stem, "quay_orm" | "wall_orm" | "canvas_orm") {
+                let (orm, remainder) = pixels.as_chunks::<4>();
+                assert!(remainder.is_empty());
+                assert!(orm.iter().all(|p| p[2] == 0 && p[3] == 255), "{stem}");
+                assert!(orm.iter().any(|p| p[0] != p[1]), "{stem}");
             }
             if xy {
                 // シェーダーで復元する法線の Z が全ミップ段で実数になること。
@@ -335,7 +347,7 @@ mod tests {
             assert!(sizes.contains_key(name));
         }
         // ドライバー固有のアラインメントを除く、全ミップ段の画素データ量。
-        assert!(full_bytes < 48 * 1024 * 1024);
+        assert!(full_bytes < 53 * 1024 * 1024);
         assert!(low_bytes < 23 * 1024 * 1024);
     }
 }

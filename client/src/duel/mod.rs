@@ -20,7 +20,7 @@ use edge_shared::{
 
 pub(crate) use controls::{SecondInput, collect_second};
 pub use online::{Room, Status};
-pub(crate) use view::DuelViewPlugin;
+pub(crate) use view::{DuelViewPlugin, ReadyFrames};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opponent {

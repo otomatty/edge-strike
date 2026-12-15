@@ -34,12 +34,11 @@ def write(name, values, *, srgb=False, normals=False, prefilter=None):
         values = values[None]
     faces, height, width, channels = values.shape
     assert faces in (1, 6) and width == height and width & (width - 1) == 0
-    assert np.isfinite(values).all() and channels in (2, 3, 4)
-    # RG8 では法線の XY、または非金属の遮蔽と粗さだけを保存する。
-    stride = 2 if normals or channels == 2 else 4
-    assert not (stride == 2 and srgb)
+    assert np.isfinite(values).all() and channels in (3, 4)
+    # RG8 は法線の XY 専用。遮蔽を含む ORM には常に RGB を割り当てる。
+    stride = 2 if normals else 4
     if normals:
-        assert channels == 3 and (values[..., 2] > 0).all()
+        assert not srgb and channels == 3 and (values[..., 2] > 0).all()
     if srgb:
         values = values.clip(0, 1)
         values[..., :3] = to_linear(values[..., :3])
