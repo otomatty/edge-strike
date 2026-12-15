@@ -1,4 +1,4 @@
-//! 実寸基準の面投影と、配置から一度だけ計算する接地部分の陰影。
+//! 実寸基準の面投影と、頂点色による退色や汚れ。
 use bevy::{
     gltf::GltfMaterialName, mesh::VertexAttributeValues, prelude::*,
     world_serialization::WorldInstanceReady,
@@ -48,28 +48,11 @@ pub(super) fn project(mesh: &mut Mesh, meters: f32) {
     mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
 }
 
-fn contact(point: Vec3, bounds: &[Aabb]) -> f32 {
-    let mut shadow: f32 = 0.;
-    for b in bounds {
-        if b.min.y > 0.05 || b.max.y < 0.1 {
-            continue;
-        }
-        let nearest = point.clamp(b.min, b.max);
-        let d2 = (nearest - point).xz().length_squared();
-        if d2 < 1.44 {
-            // 小物の底に密な影、その周りに薄い影を付ける。方角のある影は太陽光に任せる。
-            let strength = (1. - d2 / 1.44).powi(2);
-            shadow = shadow.max(strength * (0.24 + 0.36 / (1. + 22. * d2)));
-        }
-    }
-    1. - shadow
-}
-
-fn pavement(bounds: Aabb, obstacles: &[Aabb]) -> Mesh {
+fn pavement(bounds: Aabb) -> Mesh {
     let extent = bounds.max - bounds.min;
     let middle = bounds.min + extent * 0.5;
-    // 頂点色には約 1 m の格子で十分。細部は実寸の UV でテクスチャから読む。
-    let splits = |length: f32| (length.ceil() as u32).saturating_sub(1);
+    // 頂点色には約 2 m の格子で十分。細部は実寸の UV でテクスチャから読む。
+    let splits = |length: f32| ((length * 0.5).ceil() as u32).saturating_sub(1);
     let mut mesh = Plane3d::default()
         .mesh()
         .size(extent.x, extent.z)
@@ -85,8 +68,7 @@ fn pavement(bounds: Aabb, obstacles: &[Aabb]) -> Mesh {
             .map(|&p| {
                 let [x, _, z] = p;
                 // タイルより大きな色むらで、同じ汚れが等間隔に続くのを抑える。
-                let salt = 0.94 + (x * 0.69 + z * 0.4).sin() * (x * 0.24 - z * 0.8).cos() * 0.12;
-                let value = contact(Vec3::from_array(p), obstacles) * salt;
+                let value = 0.94 + (x * 0.69 + z * 0.4).sin() * (x * 0.24 - z * 0.8).cos() * 0.12;
                 [value, value, value, 1.]
             })
             .collect();
@@ -95,9 +77,9 @@ fn pavement(bounds: Aabb, obstacles: &[Aabb]) -> Mesh {
     mesh
 }
 
-pub(super) fn structure(bounds: Aabb, surface: Surface, obstacles: &[Aabb]) -> Mesh {
+pub(super) fn structure(bounds: Aabb, surface: Surface) -> Mesh {
     if surface == Surface::Floor {
-        return pavement(bounds, obstacles);
+        return pavement(bounds);
     }
     let meters = match surface {
         Surface::Seawall => 4.,
@@ -222,37 +204,25 @@ mod tests {
     }
 
     #[test]
-    fn contact_is_local_and_ignores_overhead_parts() {
-        let low = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
-        let high = Aabb::from_min_max(Vec3::Y, Vec3::ONE + Vec3::Y);
-        let next = Vec3::new(1.2, 0., 0.5);
-        assert_eq!(contact(next, &[high]), 1.);
-        assert_eq!(contact(Vec3::X * 3., &[low]), 1.);
-        assert!(contact(Vec3::ZERO, &[low]) < contact(next, &[low]));
-        assert!(contact(next, &[low]) < 1.);
-    }
-
-    #[test]
-    fn pavement_limits_geometry_and_keeps_contact_shading() {
+    fn pavement_limits_geometry_and_keeps_large_scale_variation() {
         let floor = Aabb::from_min_max(Vec3::new(-20., -0.2, -36.), Vec3::new(20., 0., 20.));
-        let block = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
-        let mesh = pavement(floor, &[block]);
-        assert!(mesh.count_vertices() <= 41 * 57);
-        assert!(mesh.indices().unwrap().len() <= 40 * 56 * 6);
+        let mesh = pavement(floor);
+        assert!(mesh.count_vertices() <= 21 * 29);
+        assert!(mesh.indices().unwrap().len() <= 20 * 28 * 6);
         let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
         else {
             panic!()
         };
         assert_eq!(colors.len(), mesh.count_vertices());
-        assert!(colors.iter().any(|c| c[0] < 0.5));
-        assert!(colors.iter().any(|c| c[0] > 0.9));
+        assert!(colors.iter().any(|c| c[0] < 0.86));
+        assert!(colors.iter().any(|c| c[0] > 1.));
     }
 
     #[test]
     fn projection_keeps_the_footprint_and_supplies_tangent_space() {
         use edge_shared::duel::basin;
         for part in basin::PARTS {
-            let mesh = structure(part.bounds, part.surface, &[]);
+            let mesh = structure(part.bounds, part.surface);
             for attribute in [
                 Mesh::ATTRIBUTE_NORMAL,
                 Mesh::ATTRIBUTE_UV_0,

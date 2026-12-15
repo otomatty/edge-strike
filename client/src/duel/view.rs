@@ -4,10 +4,11 @@ use crate::{
     ClientSet,
     map::{HarborMaterials, ViewModel, harbor},
     player::PlayerCamera,
-    round::Round,
+    round::{Round, Screen},
 };
 use bevy::{
-    camera::{CameraUpdateSystems, RenderTarget, Viewport, visibility::RenderLayers},
+    anti_alias::fxaa::Fxaa,
+    camera::{CameraUpdateSystems, visibility::RenderLayers},
     prelude::*,
     render::{ExtractSchedule, MainWorld, RenderApp, render_resource::PipelineCache},
 };
@@ -68,12 +69,16 @@ struct SecondCamera;
 fn spawn_cameras(
     mut commands: Commands,
     paint: Res<HarborMaterials>,
-    primary: Single<(Entity, &RenderTarget, &Projection), With<PlayerCamera>>,
+    primary: Single<(Entity, &Projection), With<PlayerCamera>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
-    let (main, target, projection) = primary.into_inner();
-    commands
-        .entity(main)
-        .insert(RenderLayers::from_layers(&[0, 2]));
+    let (main, projection) = primary.into_inner();
+    let target = crate::settings::scene_target(&mut commands, &mut images, UVec2::ONE);
+    commands.entity(main).insert((
+        RenderLayers::from_layers(&[0, 2]),
+        Msaa::Off,
+        Fxaa::default(),
+    ));
     commands.spawn((
         SecondCamera,
         Camera3d::default(),
@@ -82,28 +87,13 @@ fn spawn_cameras(
             is_active: false,
             ..default()
         },
-        target.clone(),
+        target,
         projection.clone(),
         paint.atmosphere(),
+        Msaa::Off,
+        Fxaa::default(),
         RenderLayers::from_layers(&[0, 1]),
     ));
-}
-
-fn viewport(camera: &mut Camera, x: u32, width: u32, height: u32) {
-    let size = UVec2::new(width, height);
-    let position = UVec2::new(x, 0);
-    if camera
-        .viewport
-        .as_ref()
-        .is_some_and(|v| v.physical_size == size && v.physical_position == position)
-    {
-        return;
-    }
-    camera.viewport = Some(Viewport {
-        physical_size: size,
-        physical_position: position,
-        ..default()
-    });
 }
 
 type SecondaryView = (With<SecondCamera>, Without<PlayerCamera>);
@@ -111,17 +101,21 @@ type SecondaryView = (With<SecondCamera>, Without<PlayerCamera>);
 fn split_view(
     round: Res<Round>,
     time: Res<Time<Fixed>>,
-    main: Single<(&mut Camera, Ref<Projection>, &RenderTarget), With<PlayerCamera>>,
+    main: Single<(&mut Camera, Ref<Projection>), With<PlayerCamera>>,
     second: Single<(&mut Camera, &mut Projection, &mut Transform), SecondaryView>,
-    image: Res<Assets<Image>>,
     mut model: Single<&mut Visibility, With<ViewModel>>,
 ) {
-    let (mut left, projection, target) = main.into_inner();
+    let (mut left, projection) = main.into_inner();
     let (mut right, mut right_projection, mut eye) = second.into_inner();
-    let Some(session) = round.duel().filter(|s| s.opponent == Opponent::Local) else {
-        if left.viewport.is_some() {
-            left.viewport = None;
-        }
+    // メニューは不透明な全画面画像。裏で 3D と影を描き続ける必要はない。
+    let playing = round.screen == Screen::Playing;
+    if left.is_active != playing {
+        left.is_active = playing;
+    }
+    let Some(session) = round
+        .duel()
+        .filter(|s| playing && s.opponent == Opponent::Local)
+    else {
         if right.is_active {
             right.is_active = false;
         }
@@ -133,18 +127,7 @@ fn split_view(
         });
         return;
     };
-    let size = match target {
-        RenderTarget::Image(target) => image.get(&target.handle).map_or(UVec2::ZERO, Image::size),
-        _ => UVec2::ZERO,
-    };
-    if size.x < 2 || size.y == 0 {
-        right.is_active = false;
-        return;
-    }
     model.set_if_neq(Visibility::Hidden);
-    let split = size.x / 2;
-    viewport(&mut left, 0, split, size.y);
-    viewport(&mut right, split, size.x - split, size.y);
     if !right.is_active || projection.is_changed() {
         *right_projection = (*projection).clone();
     }
@@ -279,6 +262,43 @@ fn color_robots(
         };
         if material.0 != *color {
             material.0 = color.clone();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menus_stop_both_views_and_resume_restores_the_playing_view() {
+        let mut app = App::new();
+        app.init_resource::<Round>()
+            .init_resource::<Time<Fixed>>()
+            .add_systems(Update, split_view);
+        let left = app
+            .world_mut()
+            .spawn((PlayerCamera, Camera3d::default()))
+            .id();
+        let right = app
+            .world_mut()
+            .spawn((SecondCamera, Camera3d::default()))
+            .id();
+        app.world_mut().spawn((ViewModel, Visibility::default()));
+        for screen in [
+            Screen::Home,
+            Screen::Options,
+            Screen::Playing,
+            Screen::Pause,
+            Screen::Playing,
+            Screen::Results,
+            Screen::Handoff,
+        ] {
+            app.world_mut().resource_mut::<Round>().screen = screen;
+            app.update();
+            let camera = |entity| app.world().get::<Camera>(entity).unwrap();
+            assert_eq!(camera(left).is_active, screen == Screen::Playing);
+            assert!(!camera(right).is_active);
         }
     }
 }

@@ -6,6 +6,7 @@ use bevy::{
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     light::Skybox,
     prelude::*,
+    render::camera::MipBias,
 };
 use edge_shared::duel::basin::Surface;
 
@@ -18,8 +19,11 @@ pub(crate) struct HarborMaterials {
     pub marks: Handle<StandardMaterial>,
     pub chalk: Handle<StandardMaterial>,
     pub glass: Handle<StandardMaterial>,
+    pub contact: Handle<StandardMaterial>,
+    pub distant: Handle<StandardMaterial>,
     sky: Skybox,
     environment: EnvironmentMapLight,
+    mip_bias: MipBias,
 }
 
 fn tile(assets: &AssetServer, path: &'static str, srgb: bool, samples: u16) -> Handle<Image> {
@@ -91,6 +95,11 @@ pub(super) fn prepare(
         "textures/harbor/steel_normal.ktx2",
         "textures/harbor/steel_orm.ktx2",
     ]);
+    let freight = load([
+        "textures/harbor/freight_color.ktx2",
+        "textures/harbor/freight_normal.ktx2",
+        "textures/harbor/freight_orm.ktx2",
+    ]);
     let timber = load([
         "textures/harbor/timber_color.ktx2",
         "textures/harbor/timber_normal.ktx2",
@@ -122,7 +131,7 @@ pub(super) fn prepare(
     let props = HashMap::from([
         ("concrete", (painted(&wall, [255, 241, 218]), 3.2)),
         ("concrete_dark", (painted(&wall, [182, 183, 180]), 3.2)),
-        ("container_red", (painted(&steel, [198, 72, 43]), 2.6)),
+        ("container_red", (painted(&freight, [204, 77, 45]), 2.6)),
         ("metal_dark", (painted(&steel, [84, 94, 99]), 1.2)),
         ("metal_teal", (painted(&steel, [68, 157, 153]), 1.2)),
         ("wood_panel", (painted(&timber, [255, 254, 249]), 1.0)),
@@ -143,15 +152,20 @@ pub(super) fn prepare(
         perceptual_roughness: 0.26,
         ..default()
     });
+    // 反射の最大解像度には、ぼかす前の同じ空が入っている。Low では空にも兼用する。
+    let reflection = tile(&assets, "textures/harbor/reflection.ktx2", false, 1);
     let sky = Skybox {
-        image: Some(assets.load("textures/harbor/sky.ktx2")),
+        image: Some(if settings.graphics.preset == QualityPreset::Low {
+            reflection.clone()
+        } else {
+            tile(&assets, "textures/harbor/sky.ktx2", true, 1)
+        }),
         brightness: 1030.,
         ..default()
     };
-    // 空と同じ関数から事前積分した拡散光と、粗さ別の反射を両方の視点で使う。
     let environment = EnvironmentMapLight {
         diffuse_map: tile(&assets, "textures/harbor/irradiance.ktx2", false, 1),
-        specular_map: tile(&assets, "textures/harbor/reflection.ktx2", false, 1),
+        specular_map: reflection,
         intensity: 580.,
         ..default()
     };
@@ -168,7 +182,22 @@ pub(super) fn prepare(
         depth_bias: 2.0,
         ..default()
     });
+    let contact = materials.add(StandardMaterial {
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        depth_bias: 1.,
+        ..default()
+    });
+    let distant = materials.add(StandardMaterial {
+        unlit: true,
+        base_color_texture: steel.base_color_texture,
+        ..default()
+    });
     commands.insert_resource(HarborMaterials {
+        // 縮小時の輪郭処理で細い塗装がぼける分だけ補う。遠景のちらつきを避けるため上限を設ける。
+        mip_bias: MipBias(settings.graphics.resolution_scale.log2().clamp(-0.38, 0.)),
+        contact,
+        distant,
         surfaces,
         props,
         chalk,
@@ -191,7 +220,12 @@ impl HarborMaterials {
             },
             ..default()
         };
-        (fog, self.sky.clone(), self.environment.clone())
+        (
+            fog,
+            self.sky.clone(),
+            self.environment.clone(),
+            self.mip_bias.clone(),
+        )
     }
 }
 
@@ -231,6 +265,8 @@ mod tests {
     fn maps_decode_in_bevy_with_complete_mip_chains() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/textures/harbor");
         let mut sizes = HashMap::new();
+        let mut full_bytes = 0;
+        let mut low_bytes = 0;
         for entry in fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_none_or(|ext| ext != "ktx2") {
@@ -260,12 +296,37 @@ mod tests {
             assert_eq!(descriptor.size.depth_or_array_layers, faces);
             assert_eq!(descriptor.format.is_srgb(), srgb);
             assert_eq!(descriptor.mip_level_count, size.ilog2() + 1);
+            use bevy::render::render_resource::TextureFormat;
+            let xy = stem.ends_with("_normal");
+            let nonmetal = matches!(stem, "quay_orm" | "wall_orm" | "canvas_orm");
+            let stride = if xy || nonmetal {
+                assert_eq!(descriptor.format, TextureFormat::Rg8Unorm, "{stem}");
+                2
+            } else {
+                4
+            };
             let bytes: u32 = (0..descriptor.mip_level_count)
-                .map(|i| (size >> i).pow(2) * faces * 4)
+                .map(|i| (size >> i).pow(2) * faces * stride)
                 .sum();
-            assert_eq!(image.data.as_ref().unwrap().len(), bytes as usize);
+            let pixels = image.data.as_ref().unwrap();
+            assert_eq!(pixels.len(), bytes as usize, "{stem}");
+            full_bytes += bytes;
+            if stem.ends_with("_color") || matches!(stem, "marks" | "reflection" | "irradiance") {
+                low_bytes += bytes;
+            }
+            if xy {
+                // シェーダーで復元する法線の Z が全ミップ段で実数になること。
+                assert!(
+                    pixels.as_chunks::<2>().0.iter().all(|p| {
+                        let x = i32::from(p[0]) * 2 - 255;
+                        let y = i32::from(p[1]) * 2 - 255;
+                        x * x + y * y <= 255 * 255
+                    }),
+                    "{stem}"
+                );
+            }
         }
-        for surface in ["quay", "wall", "steel", "timber", "canvas"] {
+        for surface in ["quay", "wall", "steel", "freight", "timber", "canvas"] {
             let color = sizes[&format!("{surface}_color")];
             assert_eq!(sizes[&format!("{surface}_normal")], color);
             assert_eq!(sizes[&format!("{surface}_orm")], color);
@@ -273,5 +334,8 @@ mod tests {
         for name in ["sky", "irradiance", "reflection", "marks"] {
             assert!(sizes.contains_key(name));
         }
+        // ドライバー固有のアラインメントを除く、全ミップ段の画素データ量。
+        assert!(full_bytes < 48 * 1024 * 1024);
+        assert!(low_bytes < 23 * 1024 * 1024);
     }
 }

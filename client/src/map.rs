@@ -1,4 +1,5 @@
 //! 練習場と船溜まりの配置、当たり判定、港の描画を扱う。
+mod contact;
 mod marks;
 mod material;
 mod scenery;
@@ -189,6 +190,7 @@ impl Plugin for MapRenderPlugin {
                 spawn_map_meshes,
                 spawn_basin,
                 spawn_props,
+                contact::spawn,
                 marks::spawn,
                 scenery::spawn,
                 spawn_collision_lines,
@@ -203,10 +205,11 @@ impl Plugin for MapRenderPlugin {
     }
 }
 
+const SUN_DIRECTION: Vec3 = Vec3::new(-0.5, -0.74, 0.45);
+
 fn spawn_map_meshes(
     mut commands: Commands,
     map: Res<MapDef>,
-    collision: Res<MapCollision>,
     mut meshes: ResMut<Assets<Mesh>>,
     paint: Res<HarborMaterials>,
 ) {
@@ -217,9 +220,11 @@ fn spawn_map_meshes(
             SolidLook::Block => Surface::Deck,
             SolidLook::Beam => Surface::Crane,
         };
+        let mut mesh = texture::structure(solid.aabb, surface);
+        mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
         let mut piece = commands.spawn((
             Layout::Practice,
-            Mesh3d(meshes.add(texture::structure(solid.aabb, surface, &collision.0.boxes))),
+            Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(paint.surfaces[&surface].clone()),
         ));
         if solid.look == SolidLook::Floor {
@@ -246,7 +251,7 @@ fn spawn_map_meshes(
             illuminance: 8100.0,
             ..default()
         },
-        Transform::IDENTITY.looking_to(Vec3::new(-0.5, -0.74, 0.45), Vec3::Y),
+        Transform::IDENTITY.looking_to(SUN_DIRECTION, Vec3::Y),
     ));
 }
 
@@ -269,7 +274,7 @@ fn floor_markings(floor: Aabb) -> Mesh {
     let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
     Mesh::new(
         PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
@@ -312,21 +317,21 @@ fn show_layout(
 
 fn spawn_basin(
     mut commands: Commands,
-    collision: Res<DuelCollision>,
     mut meshes: ResMut<Assets<Mesh>>,
     paint: Res<HarborMaterials>,
 ) {
     // 実寸で UV を割り当てた後、同じ材質の静止部材をまとめる。
     let mut groups = std::collections::HashMap::<Surface, Mesh>::new();
     for part in basin::PARTS {
-        let mesh = texture::structure(part.bounds, part.surface, &collision.0.boxes);
+        let mesh = texture::structure(part.bounds, part.surface);
         if let Some(group) = groups.get_mut(&part.surface) {
             group.merge(&mesh).expect("同じ面の頂点形式は共通");
         } else {
             groups.insert(part.surface, mesh);
         }
     }
-    for (surface, mesh) in groups {
+    for (surface, mut mesh) in groups {
+        mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
         let mut piece = commands.spawn((
             Layout::Basin,
             Mesh3d(meshes.add(mesh)),
@@ -351,12 +356,20 @@ fn spawn_props(
     mut meshes: ResMut<Assets<Mesh>>,
     paint: Res<HarborMaterials>,
 ) {
+    let mut footprints = std::collections::HashMap::new();
     for (layout, props) in [
         (Layout::Practice, map.props.as_slice()),
         (Layout::Basin, basin::PROPS),
     ] {
         for prop in props {
             let rotation = Quat::from_rotation_y(f32::from(prop.quarter_turns % 4) * FRAC_PI_2);
+            // 同じ小物は位置と回転だけを変え、両配置・全 LOD で接地影を共用する。
+            let patch = (prop.position.y == 0.).then(|| {
+                footprints
+                    .entry(std::mem::discriminant(&prop.kind))
+                    .or_insert_with(|| meshes.add(contact::prop(prop.kind.local_bounds())))
+                    .clone()
+            });
             for level in 0..=2 {
                 let path = glb_path(prop.kind).replace("lod0", &format!("lod{level}"));
                 let mut scene = commands.spawn((
@@ -365,6 +378,13 @@ fn spawn_props(
                     Transform::from_translation(prop.position).with_rotation(rotation),
                     Visibility::Hidden,
                 ));
+                if let Some(mesh) = &patch {
+                    scene.insert((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(paint.contact.clone()),
+                        NotShadowCaster,
+                    ));
+                }
                 if prop.kind == PropKind::ContainerSteel {
                     // 表示距離で本体を隠したとき、文字や警戒帯だけを残さない。
                     scene.with_child((

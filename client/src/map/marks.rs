@@ -129,13 +129,40 @@ impl Sheet {
                     } else {
                         Mark::Two
                     };
-                    let face = center + Vec3::Z * (front * size.z * 0.5);
+                    // 背後の大扉は照明の少し下まで。中央の小扉は正面いっぱいに貼る。
+                    let height = size.y.min(2.52);
+                    let face = center.with_y(height * 0.5) + Vec3::Z * (front * size.z * 0.5);
                     self.panel(
                         mark,
                         face,
-                        Vec3::X * front * size.x.min(2.4) * 0.83,
-                        Vec3::Y * size.y * 0.4,
+                        Vec3::X * front * size.x.min(2.9),
+                        Vec3::Y * height,
                     );
+                }
+                Surface::Deck => {
+                    // 各段の立ち上がり。歩ける上面や隣の段に表示を張り出さない。
+                    let inner = -center.x.signum();
+                    let face = center.with_x(center.x + inner * size.x * 0.5);
+                    if size.z > 6. {
+                        for z in [-4., 0., 4.] {
+                            self.panel(
+                                Mark::Vent,
+                                face + Vec3::Z * z,
+                                -Vec3::Z * inner * 2.,
+                                Vec3::Y * 0.66,
+                            );
+                        }
+                    } else {
+                        let front = center.z.signum();
+                        for x in [lo.x + 0.78, hi.x - 0.78] {
+                            self.panel(
+                                Mark::Hazard,
+                                Vec3::new(x, hi.y - 0.12, center.z + front * size.z * 0.5),
+                                Vec3::X * front * 1.4,
+                                Vec3::Y * 0.19,
+                            );
+                        }
+                    }
                 }
                 Surface::Frame if lo.y == 0. => {
                     for sign in [-1., 1.] {
@@ -151,6 +178,16 @@ impl Sheet {
                             side - Vec3::Y * 1.18,
                             Vec3::NEG_Z * (sign * 2.4),
                             Vec3::Y * 0.18,
+                        );
+                    }
+                }
+                Surface::Frame if size.y > 4. => {
+                    for sign in [-1., 1.] {
+                        self.panel(
+                            Mark::Hazard,
+                            Vec3::new(center.x, lo.y + 0.55, center.z + sign * size.z * 0.5),
+                            Vec3::X * sign * size.x,
+                            Vec3::Y * 0.16,
                         );
                     }
                 }
