@@ -46,7 +46,7 @@ cargo test --locked -p edge-client --test realtime -- --ignored --test-threads=1
 
 ## 通信形式
 
-[バイナリ定義](../shared/src/protocol/duel.rs) の多バイト値はリトルエンディアン。計測用 v0 は従来どおり。通信対戦のバージョンは1で、計測と対戦のデータは混在させない。制御用 WebSocket の Hello / Welcome、データ経路の Ping / Pong は共通の形式を使う。
+[バイナリ定義](../shared/src/protocol/duel.rs) の多バイト値はリトルエンディアン。計測用 v0 は従来どおり。通信対戦は v2。船溜まりの地形は送信せず双方のプログラムに含めている。旧地形の v1 と新地形の v2 で移動結果がずれないよう、接続開始時にバージョンを照合する。クライアント、中継、試合サーバーは同じ版を使う。制御用 WebSocket の Hello / Welcome、データ経路の Ping / Pong は共通の形式を使う。
 
 | 方向 | 形式 | 長さ | 内容 |
 |---|---|---:|---|

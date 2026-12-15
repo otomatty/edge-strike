@@ -17,6 +17,10 @@ pub enum Surface {
     Orange,
     Stripe,
     Light,
+    Terminal,
+    Pillar,
+    Awning,
+    Skid,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -155,6 +159,71 @@ mod tests {
     }
 
     #[test]
+    fn every_load_has_a_support_and_solids_do_not_overlap() {
+        let world = collision();
+        let floor = PARTS
+            .iter()
+            .find(|p| p.surface == Surface::Floor)
+            .unwrap()
+            .bounds;
+        let size = floor.max - floor.min;
+        assert_eq!((size.x, size.z), (48., 56.));
+        for (i, block) in world.boxes.iter().enumerate() {
+            assert!(block.min.x >= floor.min.x && block.min.z >= floor.min.z);
+            assert!(block.max.x <= floor.max.x && block.max.z <= floor.max.z);
+            for other in &world.boxes[..i] {
+                let depth = block.max.min(other.max) - block.min.max(other.min);
+                assert!(depth.min_element() < 0.001, "{block:?} / {other:?}");
+            }
+        }
+        for prop in PROPS.iter().filter(|p| p.position.y > floor.max.y) {
+            let point = prop.position;
+            assert!(
+                world.boxes.iter().any(|b| {
+                    (b.max.y - point.y).abs() < 0.001
+                        && point.x >= b.min.x
+                        && point.x <= b.max.x
+                        && point.z >= b.min.z
+                        && point.z <= b.max.z
+                }),
+                "{prop:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn both_outer_walkways_and_the_rear_plazas_are_connected() {
+        use std::collections::{HashSet, VecDeque};
+        let world = collision();
+        // 立ったまま移動できる床を半メートル刻みで調べる。
+        let mut queue = VecDeque::from([(0, 32)]);
+        let mut visited = HashSet::new();
+        while let Some((x, z)) = queue.pop_front() {
+            if visited.contains(&(x, z)) || !(-47..=47).contains(&x) || !(-55..=55).contains(&z) {
+                continue;
+            }
+            let body = player_aabb(
+                &PlayerState {
+                    position: Vec3::new(x as f32 * 0.5, 0., z as f32 * 0.5),
+                    ..Default::default()
+                },
+                &TUNING,
+            );
+            if world.boxes.iter().any(|b| overlaps(&body, b)) {
+                continue;
+            }
+            visited.insert((x, z));
+            queue.extend([(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]);
+        }
+        for side in [-1, 1] {
+            assert!(visited.contains(&(0, side * 50)));
+            for z in -40..=40 {
+                assert!(visited.contains(&(side * 40, z)), "外周 {side} / {z}");
+            }
+        }
+    }
+
+    #[test]
     fn both_teams_reach_the_center_lane_in_the_same_time() {
         let world = collision();
         let ticks = SPAWNS.map(|spawn| {
@@ -181,7 +250,7 @@ mod tests {
             panic!("通路が塞がっています: {state:?}");
         });
         assert_eq!(ticks[0], ticks[1]);
-        assert!((165..=195).contains(&ticks[0]), "{ticks:?}");
+        assert!((225..=260).contains(&ticks[0]), "{ticks:?}");
     }
 
     #[test]

@@ -54,7 +54,8 @@ fn extra_inputs_cannot_advance_the_clock_or_replace_a_newer_command() {
     assert!(!game.receive(PlayerId(0), first, 0));
     assert_eq!(game.advance(1, 0).unwrap().ack[0], 500);
     let position = game.state.game.fighters()[0].body.position;
-    assert!(position.z < 11. && position.z > 10.9);
+    let start = basin::SPAWNS[0].position.z;
+    assert!(position.z < start && position.z > start - 0.1);
     for tick in 2..=50 {
         game.advance(tick, 1);
     }

@@ -1,4 +1,5 @@
 //! 練習場と船溜まりの配置、当たり判定、港の描画を扱う。
+mod architecture;
 mod contact;
 mod marks;
 mod material;
@@ -51,6 +52,7 @@ pub enum SolidLook {
     Wall,
     Block,
     Beam,
+    Module(Surface),
 }
 
 pub use edge_shared::duel::basin::{PropDef, PropKind};
@@ -76,24 +78,57 @@ pub struct TargetDef {
 impl MapDef {
     pub fn practice() -> Self {
         use PropKind::*;
-        use SolidLook::{Beam, Block, Floor, Wall};
-
+        use SolidLook::{Beam, Block, Floor, Module, Wall};
+        use Surface::{Awning, Pillar, Skid, Terminal};
+        let mut solids = vec![
+            solid(Floor, [-28., -0.2, -44.], [28., 0., 28.]),
+            solid(Wall, [-28., 0., -44.], [-27.6, 4., 28.]),
+            solid(Wall, [27.6, 0., -44.], [28., 4., 28.]),
+            solid(Wall, [-27.6, 0., -44.], [27.6, 4., -43.6]),
+            solid(Wall, [-27.6, 0., 27.6], [27.6, 4., 28.]),
+            // 高さ 1 m の箱を床に 0.2 m 埋め、既定のジャンプで乗れるようにする。
+            solid(Block, [-5., -0.2, -5.], [-2., 0.8, -2.]),
+            solid(Beam, [2., 1.5, -6.], [6., 1.85, -4.]),
+            // 中央の練習設備を残し、周囲に管理棟と搬入ヤードを加える。
+            solid(Module(Awning), [-7.4, 5.1, -1.6], [7.4, 5.78, 10.8]),
+            solid(Module(Terminal), [-13., 0., -14.8], [-8.15, 5.7, -9.75]),
+            solid(Module(Terminal), [6.72, 0., -10.4], [10.48, 4.5, -5.55]),
+            solid(Module(Terminal), [-5.6, 0., -42.], [5.6, 7.7, -36.]),
+            solid(Module(Skid), [-9.6, 0., -1.75], [-6.9, 1.17, -0.3]),
+            solid(Module(Skid), [14.1, 0., -6.], [17.8, 1.38, -3.5]),
+            solid(Module(Terminal), [-6.4, 0., 16.], [6.4, 5.3, 22.]),
+        ];
+        for side in [-1., 1.] {
+            let mut bay = |surface, x: f32, z: f32, w: f32, d: f32, base, height| {
+                let x = x * side;
+                solids.push(solid(
+                    Module(surface),
+                    [x - w / 2., base, z - d / 2.],
+                    [x + w / 2., base + height, z + d / 2.],
+                ));
+            };
+            for z in [0.65, 9.6] {
+                bay(Pillar, 6.2, z, 0.86, 1.12, 0., 5.1);
+            }
+            // 両側の回廊は荷役棟の脇を通り、手前と奥の広場に出られる。
+            bay(Awning, 24., -10., 7., 30., 4.45, 0.72);
+            for z in [-23.5, -16.5, -10., -3.5, 3.5] {
+                for x in [21.24, 26.76] {
+                    bay(Pillar, x, z, 0.76, 1., 0., 4.45);
+                }
+            }
+            bay(Terminal, 16.8, -21., 5.7, 8., 0., 6.1);
+            bay(Terminal, 18., 16.65, 7., 7., 0., 4.65);
+            bay(Skid, 10.2, 12.4, 2.5, 3.6, 0., 1.2);
+            bay(Skid, 16., -32., 4.6, 2.3, 0., 1.4);
+        }
         Self {
             name: "Practice Yard",
             spawn: SpawnPoint {
                 position: Vec3::new(0.0, 0.0, 4.0),
                 yaw: 0.0,
             },
-            solids: vec![
-                solid(Floor, [-20.0, -0.2, -36.0], [20.0, 0.0, 20.0]),
-                solid(Wall, [-20.0, 0.0, -36.0], [-19.6, 4.0, 20.0]),
-                solid(Wall, [19.6, 0.0, -36.0], [20.0, 4.0, 20.0]),
-                solid(Wall, [-19.6, 0.0, -36.0], [19.6, 4.0, -35.6]),
-                solid(Wall, [-19.6, 0.0, 19.6], [19.6, 4.0, 20.0]),
-                // 高さ 1 m の箱を床に 0.2 m 埋め、既定のジャンプで乗れるようにする。
-                solid(Block, [-5.0, -0.2, -5.0], [-2.0, 0.8, -2.0]),
-                solid(Beam, [2.0, 1.5, -6.0], [6.0, 1.85, -4.0]),
-            ],
+            solids,
             props: [
                 // ブロック (0.8 m) → 床の木箱 (1.0 m) → ブロック上の木箱 (1.8 m)
                 // → コンテナ (2.59 m)。床の木箱へはブロックの奥から渡る。
@@ -115,6 +150,18 @@ impl MapDef {
                 (BarrierConcrete, [8.2, 0.0, -13.9], 1),
                 (DrumMetal, [11.2, 0.0, -19.4], 0),
                 (WallConcrete, [8.4, 0.0, -25.0], 0),
+                (ContainerSteel, [-16.8, 0., -4.4], 1),
+                (ContainerSteel, [17.4, 0., -12.], 0),
+                (ContainerSteel, [-11., 0., -35.8], 1),
+                (ContainerSteel, [10.1, 0., -37.5], 0),
+                (ContainerSteel, [9.8, 0., 20.5], 1),
+                (CrateWood, [-8.7, 0., 22.], 0),
+                (CrateWood, [-8.7, 1., 22.], 1),
+                (DrumMetal, [-9.7, 0., 22.], 0),
+                (BarrierConcrete, [15.6, 0., 6.5], 1),
+                (SandbagWall, [-17.3, 0., 7.2], 0),
+                (BarrierConcrete, [21.8, 0., -28.2], 0),
+                (WallConcrete, [-22.4, 0., -31.6], 1),
             ]
             .map(|(kind, position, quarter_turns)| PropDef {
                 kind,
@@ -190,6 +237,7 @@ impl Plugin for MapRenderPlugin {
                 spawn_map_meshes,
                 spawn_basin,
                 spawn_props,
+                architecture::spawn,
                 contact::spawn,
                 marks::spawn,
                 scenery::spawn,
@@ -219,6 +267,7 @@ fn spawn_map_meshes(
             SolidLook::Wall => Surface::Seawall,
             SolidLook::Block => Surface::Deck,
             SolidLook::Beam => Surface::Crane,
+            SolidLook::Module(_) => continue,
         };
         let mut mesh = texture::structure(solid.aabb, surface);
         mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
@@ -323,6 +372,9 @@ fn spawn_basin(
     // 実寸で UV を割り当てた後、同じ材質の静止部材をまとめる。
     let mut groups = std::collections::HashMap::<Surface, Mesh>::new();
     for part in basin::PARTS {
+        if architecture::is_module(part.surface) {
+            continue;
+        }
         let mesh = texture::structure(part.bounds, part.surface);
         if let Some(group) = groups.get_mut(&part.surface) {
             group.merge(&mesh).expect("同じ面の頂点形式は共通");
@@ -356,6 +408,7 @@ fn spawn_props(
     mut meshes: ResMut<Assets<Mesh>>,
     paint: Res<HarborMaterials>,
 ) {
+    let mut labels = std::collections::HashMap::new();
     let mut footprints = std::collections::HashMap::new();
     for (layout, props) in [
         (Layout::Practice, map.props.as_slice()),
@@ -388,7 +441,14 @@ fn spawn_props(
                 if prop.kind == PropKind::ContainerSteel {
                     // 表示距離で本体を隠したとき、文字や警戒帯だけを残さない。
                     scene.with_child((
-                        Mesh3d(meshes.add(marks::Sheet::freight(level, prop.position.x > 0.))),
+                        Mesh3d(
+                            labels
+                                .entry((level, prop.position.x > 0.))
+                                .or_insert_with_key(|&(l, side)| {
+                                    meshes.add(marks::Sheet::freight(l, side))
+                                })
+                                .clone(),
+                        ),
                         MeshMaterial3d(paint.marks.clone()),
                         NotShadowCaster,
                     ));
@@ -568,6 +628,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn practice_spawn_connects_to_both_covered_walkways_and_the_rear_yard() {
+        let map = MapDef::practice();
+        let world = map.collision().0;
+        let walk = |from: Vec3, to: Vec3| {
+            let steps = (from.distance(to) * 4.).ceil() as u32;
+            for i in 0..=steps {
+                let position = from.lerp(to, i as f32 / steps as f32);
+                let body = player_aabb(
+                    &PlayerState {
+                        position,
+                        ..default()
+                    },
+                    &MoveTuning::DEFAULT,
+                );
+                assert!(
+                    world
+                        .boxes
+                        .iter()
+                        .all(|b| !body.min.cmplt(b.max).all() || !body.max.cmpgt(b.min).all()),
+                    "練習場の通路 {position}"
+                );
+            }
+        };
+        let opening = Vec3::new(0., 0., 8.4);
+        walk(map.spawn.position, opening);
+        for x in [-24., 24.] {
+            walk(opening, opening.with_x(x));
+            walk(Vec3::new(x, 0., 25.), Vec3::new(x, 0., -33.));
+        }
+        walk(Vec3::new(-24., 0., 25.), Vec3::new(24., 0., 25.));
     }
 
     #[test]
