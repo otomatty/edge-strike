@@ -3,6 +3,7 @@ mod architecture;
 mod contact;
 mod marks;
 mod material;
+mod quay;
 mod scenery;
 mod texture;
 
@@ -240,6 +241,7 @@ impl Plugin for MapRenderPlugin {
                 architecture::spawn,
                 contact::spawn,
                 marks::spawn,
+                quay::spawn,
                 scenery::spawn,
                 spawn_collision_lines,
             ),

@@ -15,6 +15,12 @@ struct Scenery {
 }
 
 impl Scenery {
+    fn foundation(&mut self, bounds: super::Aabb, color: &Handle<StandardMaterial>) {
+        let c = (bounds.min + bounds.max) * 0.5;
+        let extent = bounds.max - bounds.min;
+        self.block([c.x, -0.66, c.z], [extent.x, 1.31, extent.z], color, 0.);
+    }
+
     fn block(
         &mut self,
         pos: [f32; 3],
@@ -78,6 +84,15 @@ fn harbor(paint: &HarborMaterials, facing: f32) -> Scenery {
     let mut facades = marks::Sheet::default();
     // 倉庫の窓面と窓枠を同じ位置から組み立てる。
     let z = if facing > 0. { -55. } else { 42. };
+    // 倉庫とクレーンを対岸の埠頭につなぐ。海面より下まで基礎を延ばす。
+    block([0., -0.7, z], [99., 1.4, 20.], steel, 0.);
+    block([0., -0.12, z + 10. * facing], [99., 0.24, 0.22], ochre, 0.);
+    if facing > 0. {
+        for x in [-37., 37.] {
+            block([x, -0.7, -31.5], [14., 1.4, 27.], steel, 0.);
+            block([x, -0.10, -18.], [14., 0.2, 0.25], ochre, 0.);
+        }
+    }
     for i in -5i32..=5 {
         let x = i as f32 * 8.;
         let height = 9. + (i * 7).rem_euclid(11) as f32;
@@ -170,10 +185,15 @@ fn rig(map: &MapDef, paint: &HarborMaterials) -> Scenery {
     let mut view = Scenery::default();
     let steel = &paint.surfaces[&Surface::Frame];
     let ochre = &paint.surfaces[&Surface::Crane];
+    if let Some(floor) = map.solids.iter().find(|part| part.look == SolidLook::Floor) {
+        view.foundation(floor.aabb, steel);
+    }
     for i in -7..=7 {
         let z = i as f32 * 5. - 8.;
         for x in [-27.56, 27.56] {
-            view.block([x, 2., z], [0.07, 4., 0.4], steel, 0.);
+            if !(-2..=2).contains(&i) {
+                view.block([x, 2., z], [0.07, 4., 0.4], steel, 0.);
+            }
             view.block([x, 4., z], [0.12, 0.25, 5.], ochre, 0.);
         }
     }
@@ -214,6 +234,7 @@ fn trim(paint: &HarborMaterials) -> Scenery {
         let c = (lo + hi) * 0.5;
         let size = hi - lo;
         match part.surface {
+            Surface::Floor => view.foundation(part.bounds, steel),
             Surface::Light => {
                 // 作業灯は上下に縁を、クレーンの運転室には窓の縦桟も付ける。
                 for y in [lo.y, hi.y] {
@@ -257,6 +278,9 @@ fn trim(paint: &HarborMaterials) -> Scenery {
                 let x = c.x - c.x.signum() * (size.x * 0.5 - 0.01);
                 view.block([x, hi.y - 0.09, c.z], [0.072, 0.18, size.z], steel, 0.);
                 for j in -6..=6 {
+                    if (-2..=2).contains(&j) {
+                        continue;
+                    }
                     view.block(
                         [x, c.y, c.z + 4. * j as f32],
                         [0.06, size.y, 0.16],
