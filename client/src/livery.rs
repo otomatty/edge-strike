@@ -103,6 +103,10 @@ fn project(mesh: &mut Mesh, dark: bool) {
     if let Err(error) = mesh.generate_tangents() {
         warn!("Kite の外装の接線を生成できませんでした: {error}");
     }
+    // 投影面ごとの UV と接線を確定してから、属性が同じ頂点だけを再び共有する。
+    if let Err(error) = mesh.merge_duplicate_vertices() {
+        warn!("Kite の外装の頂点をまとめられませんでした: {error}");
+    }
 }
 
 fn finish(
@@ -182,10 +186,14 @@ mod tests {
     fn face_projection_preserves_the_model_and_separates_atlas_regions() {
         for dark in [true, false] {
             let mut mesh = Mesh::from(Cuboid::new(0.06, 0.06, 0.28));
-            mesh.duplicate_vertices();
-            let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().clone();
-            let normals = mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap().clone();
+            let mut original = mesh.clone();
+            original.duplicate_vertices();
+            let positions = original.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+            let normals = original.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap();
             project(&mut mesh, dark);
+            assert_eq!(mesh.indices().unwrap().len(), original.count_vertices());
+            assert!(mesh.count_vertices() < original.count_vertices());
+            mesh.duplicate_vertices();
             assert_eq!(
                 positions.as_float3(),
                 mesh.attribute(Mesh::ATTRIBUTE_POSITION)
