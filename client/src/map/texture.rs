@@ -205,17 +205,31 @@ mod tests {
 
     #[test]
     fn pavement_limits_geometry_and_keeps_large_scale_variation() {
-        let floor = Aabb::from_min_max(Vec3::new(-20., -0.2, -36.), Vec3::new(20., 0., 20.));
-        let mesh = pavement(floor);
-        assert!(mesh.count_vertices() <= 21 * 29);
-        assert!(mesh.indices().unwrap().len() <= 20 * 28 * 6);
-        let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
-        else {
-            panic!()
-        };
-        assert_eq!(colors.len(), mesh.count_vertices());
-        assert!(colors.iter().any(|c| c[0] < 0.86));
-        assert!(colors.iter().any(|c| c[0] > 1.));
+        use crate::map::{MapDef, SolidLook, basin};
+        let practice = MapDef::practice()
+            .solids
+            .into_iter()
+            .find(|s| s.look == SolidLook::Floor)
+            .unwrap()
+            .aabb;
+        let dock = basin::PARTS
+            .iter()
+            .find(|s| s.surface == Surface::Floor)
+            .unwrap()
+            .bounds;
+        for (floor, cols, rows) in [(practice, 28, 36), (dock, 24, 28)] {
+            let mesh = pavement(floor);
+            assert_eq!(mesh.count_vertices(), (cols + 1) * (rows + 1));
+            assert_eq!(mesh.indices().unwrap().len(), cols * rows * 6);
+            let Some(VertexAttributeValues::Float32x4(colors)) =
+                mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            else {
+                panic!()
+            };
+            assert_eq!(colors.len(), mesh.count_vertices());
+            assert!(colors.iter().any(|c| c[0] < 0.86));
+            assert!(colors.iter().any(|c| c[0] > 1.));
+        }
     }
 
     #[test]

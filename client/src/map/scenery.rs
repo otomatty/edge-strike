@@ -77,10 +77,10 @@ fn harbor(paint: &HarborMaterials, facing: f32) -> Scenery {
     };
     let mut facades = marks::Sheet::default();
     // 倉庫の窓面と窓枠を同じ位置から組み立てる。
-    let z = if facing > 0. { -46. } else { 37. };
+    let z = if facing > 0. { -55. } else { 42. };
     for i in -5i32..=5 {
         let x = i as f32 * 8.;
-        let height = 6. + (i * 7).rem_euclid(11) as f32;
+        let height = 9. + (i * 7).rem_euclid(11) as f32;
         let front = z + 3. * facing;
         let wall = [[106, 120, 126], [127, 121, 107], [82, 103, 111]][i.rem_euclid(3) as usize];
         block([x, height / 2., z], [7.6, height, 6.], wall, 0.);
@@ -95,10 +95,10 @@ fn harbor(paint: &HarborMaterials, facing: f32) -> Scenery {
         }
     }
     for (x, z, h, sign) in [
-        (-24., -24., 17., 1.),
-        (23., -16., 13., -1.),
-        (-11., -39., 20., 1.),
-        (11., 29., 14., -1.),
+        (-33., -31., 19., 1.),
+        (33., -21., 15., -1.),
+        (-11., -48., 23., 1.),
+        (11., 34., 19., -1.),
     ] {
         if facing * z > 0. {
             continue;
@@ -170,9 +170,9 @@ fn rig(map: &MapDef, paint: &HarborMaterials) -> Scenery {
     let mut view = Scenery::default();
     let steel = &paint.surfaces[&Surface::Frame];
     let ochre = &paint.surfaces[&Surface::Crane];
-    for i in -5..=5 {
+    for i in -7..=7 {
         let z = i as f32 * 5. - 8.;
-        for x in [-19.56, 19.56] {
+        for x in [-27.56, 27.56] {
             view.block([x, 2., z], [0.07, 4., 0.4], steel, 0.);
             view.block([x, 4., z], [0.12, 0.25, 5.], ochre, 0.);
         }
@@ -185,10 +185,10 @@ fn rig(map: &MapDef, paint: &HarborMaterials) -> Scenery {
         let top = beam.aabb.max.y;
         let center = (beam.aabb.min + beam.aabb.max) * 0.5;
         let z = center.z;
-        for x in [-20.7, 20.7] {
+        for x in [-28.7, 28.7] {
             view.block([x, 5.5, z], [0.8, 11., 1.5], steel, 0.);
         }
-        view.block([0., 11., z], [42.4, 0.62, 1.55], ochre, 0.);
+        view.block([0., 11., z], [58.4, 0.62, 1.55], ochre, 0.);
         view.block([center.x, 10.42, z], [4.2, 0.55, 1.45], steel, 0.);
         for x in [beam.aabb.min.x + 0.3, beam.aabb.max.x - 0.3] {
             view.block(
@@ -256,7 +256,7 @@ fn trim(paint: &HarborMaterials) -> Scenery {
             Surface::Seawall if size.z > size.x => {
                 let x = c.x - c.x.signum() * (size.x * 0.5 - 0.01);
                 view.block([x, hi.y - 0.09, c.z], [0.072, 0.18, size.z], steel, 0.);
-                for j in -3..=3 {
+                for j in -6..=6 {
                     view.block(
                         [x, c.y, c.z + 4. * j as f32],
                         [0.06, size.y, 0.16],

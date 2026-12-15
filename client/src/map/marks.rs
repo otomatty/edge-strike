@@ -4,7 +4,7 @@ use bevy::{asset::RenderAssetUsages, light::NotShadowCaster, mesh::PrimitiveTopo
 
 /// tools/maps/harbor/marks.py の左上から右に読む。
 #[derive(Clone, Copy)]
-enum Mark {
+pub(super) enum Mark {
     Hazard,
     Drain,
     Gantry,
@@ -26,7 +26,7 @@ pub(super) struct Sheet {
 
 impl Sheet {
     /// 右と上のベクトルの長さは実寸。裏面は描画しない。
-    fn panel(&mut self, mark: Mark, center: Vec3, right: Vec3, up: Vec3) {
+    pub(super) fn panel(&mut self, mark: Mark, center: Vec3, right: Vec3, up: Vec3) {
         let n = right.cross(up).normalize();
         let center = center + n * 0.004;
         // 2 段目だけは識別番号違いがあるため、セルを上下に分ける。
