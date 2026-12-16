@@ -24,7 +24,7 @@ pub(super) enum Field {
 #[derive(Component)]
 pub(super) struct Hint;
 
-const TIP: &str = "USE THE SAME ROOM CODE AS YOUR RIVAL";
+const TIP: &str = "USE THE SAME ROOM CODE AND MAP";
 
 pub(super) fn fields(panel: &mut ChildSpawnerCommands, room: Option<&Room>, relay: &Endpoint) {
     let address = room.map(Room::relay).unwrap_or(relay);

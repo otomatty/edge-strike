@@ -91,13 +91,16 @@ pub(super) fn spawn(
             practice.add(part.aabb, 0.);
         }
     }
-    let mut duel = Contact::default();
-    for part in basin::PARTS {
-        if part.solid() {
-            duel.add(part.bounds, 0.);
+    let districts = basin::Arena::ALL.into_iter().map(|arena| {
+        let mut shadow = Contact::default();
+        for part in arena.site().parts {
+            if part.solid() {
+                shadow.add(part.bounds, 0.);
+            }
         }
-    }
-    for (layout, contact) in [(Layout::Practice, practice), (Layout::Basin, duel)] {
+        (Layout::Duel(arena), shadow)
+    });
+    for (layout, contact) in std::iter::once((Layout::Practice, practice)).chain(districts) {
         commands.spawn((
             layout,
             Mesh3d(meshes.add(contact.mesh())),

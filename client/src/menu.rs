@@ -1,10 +1,12 @@
 //! デスクトップ版の画面遷移とランタイム設定。
+mod districts;
 mod duel_hud;
 mod rooms;
 
 use crate::{
     duel::{Opponent, Room, Status},
     input::CursorGrab,
+    map::SelectedArena,
     player::PlayerCamera,
     round::{GOAL, Round, Screen, Start, begin},
     settings::{Control, Preferences, PreferredRelay, Settings, ShadowQuality},
@@ -26,7 +28,10 @@ impl Plugin for MenuPlugin {
                 PostUpdate,
                 rooms::update.after(bevy::text::EditableTextSystems),
             )
-            .add_systems(Update, (actions, configure).chain().before(begin))
+            .add_systems(
+                Update,
+                (districts::pick, actions, configure).chain().before(begin),
+            )
             .add_systems(
                 PostUpdate,
                 (draw, scoreboard, duel_hud::update)
@@ -252,6 +257,7 @@ fn label(text: impl Into<String>, size: f32, color: Color) -> impl Bundle {
 type OverlayState<'w, 's> = (
     Local<'s, Option<(Screen, bool)>>,
     Res<'w, SaveFailed>,
+    Res<'w, SelectedArena>,
     Option<Res<'w, crate::duel::ReadyFrames>>,
 );
 
@@ -262,12 +268,16 @@ fn draw(
     (settings, editor): (Res<Settings>, Res<Editor>),
     (room, relay): (Option<Res<Room>>, Res<PreferredRelay>),
     old: Query<Entity, With<Overlay>>,
-    (mut previous, failed, frames): OverlayState,
+    (mut previous, failed, area, frames): OverlayState,
 ) {
     use Action::*;
     let loading = round.loading(frames.as_deref());
     let state = (round.screen, loading);
-    if *previous == Some(state) && !settings.is_changed() && !editor.is_changed() {
+    if *previous == Some(state)
+        && !settings.is_changed()
+        && !editor.is_changed()
+        && !area.is_changed()
+    {
         return;
     }
     *previous = Some(state);
@@ -299,7 +309,7 @@ fn draw(
     let (heading, note) = match round.screen {
         Screen::Home => {
             rows.extend([
-                (Solo, "PLAY SOLO".into()),
+                (Solo, "PLAY SOLO   /   PRACTICE RANGE".into()),
                 (
                     Duel(Opponent::Cpu),
                     format!("DUEL   /   VS CPU    {}", settings.cpu_level.label()),
@@ -317,7 +327,10 @@ fn draw(
         }
         Screen::Network => {
             rows.extend([(Join, "JOIN ROOM".into()), (Back, "MAIN MENU".into())]);
-            ("NETWORK", "1 VS 1    /    TIDAL PORT    /    60 SEC".into())
+            (
+                "NETWORK",
+                format!("1 VS 1    /    {}    /    60 SEC", area.title()),
+            )
         }
         Screen::Options if *editor != Editor::Closed => {
             editor.menu(&mut rows, &settings.controls.bindings, failed.0)
@@ -430,7 +443,7 @@ fn draw(
             let detail = match (round.duel(), round.first()) {
                 (Some(duel), _) => match duel.network_status() {
                     Some(Status::Unavailable) => {
-                        "CHECK RELAY ADDRESS   /   ROOM MAY BE FULL".into()
+                        "CHECK RELAY AND MAP   /   ROOM MAY BE FULL".into()
                     }
                     Some(Status::Interrupted) => "NO MATCH DATA   /   REJOIN TO RETRY".into(),
                     Some(Status::Abandoned) => "PLAYER LEFT OR TIMED OUT".into(),
@@ -450,11 +463,24 @@ fn draw(
             };
             (round.outcome(), detail)
         }
-        Screen::Playing => ("LOADING", "PREPARING THE HARBOR".into()),
+        Screen::Playing => (
+            "LOADING",
+            round.duel().map_or_else(
+                || "PREPARING THE HARBOR".into(),
+                |game| format!("PREPARING  /  {}", SelectedArena(game.arena).title()),
+            ),
+        ),
+    };
+    let preview = if matches!(round.screen, Screen::Home | Screen::Network) {
+        *area
+    } else {
+        round
+            .duel()
+            .map_or_else(SelectedArena::default, |game| SelectedArena(game.arena))
     };
     let background = ImageNode {
         image_mode: bevy::ui::widget::NodeImageMode::Stretch,
-        ..ImageNode::new(assets.load("desktop/port.png"))
+        ..ImageNode::new(assets.load(districts::artwork(preview)))
     };
     let root = Node {
         position_type: PositionType::Absolute,
@@ -465,6 +491,7 @@ fn draw(
     let compact = rows.len() > 7;
     let panel = Node {
         width: vmin(68),
+        flex_shrink: 0.,
         height: percent(100),
         padding: UiRect::horizontal(vmin(6)),
         flex_direction: FlexDirection::Column,
@@ -483,7 +510,7 @@ fn draw(
         ))
         .with_children(|root| {
             root.spawn((backdrop, panel)).with_children(|panel| {
-                panel.spawn(label("///   TIDAL PORT     +     RANGE 01", 2.2, MINT));
+                panel.spawn(label("///   TIDAL CITY     /     COASTLINE", 2.2, MINT));
                 panel.spawn(label(heading, 7.6, Color::WHITE));
                 panel.spawn((
                     label(note, 2.15, DIM),
@@ -524,6 +551,9 @@ fn draw(
                     },
                 ));
             });
+            if round.screen == Screen::Home {
+                districts::picker(root, *area);
+            }
         });
 }
 

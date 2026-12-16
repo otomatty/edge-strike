@@ -23,10 +23,14 @@ ASSETS = (
     "audio/music/jingle_defeat.ogg",
     "audio/music/jingle_victory.ogg",
     "desktop/port.png",
+    "desktop/market.png",
+    "desktop/grove.png",
+    "desktop/plant.png",
     "textures/harbor/sky.ktx2",
     "textures/harbor/irradiance.ktx2",
     "textures/harbor/reflection.ktx2",
     "textures/harbor/marks.ktx2",
+    "textures/harbor/leaf_color.ktx2",
     *(f"textures/harbor/{surface}_{kind}.ktx2"
       for surface in ("quay", "wall", "steel", "freight", "timber", "canvas")
       for kind in ("color", "normal", "orm")),

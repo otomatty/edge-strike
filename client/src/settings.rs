@@ -293,6 +293,9 @@ pub struct PreferredRelay(pub edge_realtime::Endpoint);
 #[derive(Parser, Debug)]
 #[command(name = "edge-strike")]
 pub struct Cli {
+    /// 対戦地区を選ぶ。練習・交代戦は練習場を使用
+    #[arg(long, default_value = "basin", value_name = "basin|market|grove|plant")]
+    pub arena: crate::map::SelectedArena,
     /// この部屋で通信対戦を開始する
     #[arg(long, value_name = "NAME")]
     realtime_room: Option<crate::duel::Room>,
