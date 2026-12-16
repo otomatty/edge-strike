@@ -113,13 +113,27 @@ impl Badge {
     fn mesh(mut self) -> Mesh {
         self.insignia();
         self.inlay();
-        Mesh::new(
+        // 頂点色で塗り分けた紋章に共通の白い研磨面を重ねる。
+        let uv: Vec<[f32; 2]> = self
+            .points
+            .iter()
+            .map(|&[x, y, z]| {
+                [
+                    (0.45 + z + 0.28 * x) / 0.64,
+                    (0.306 + (y - 0.06 + 0.27 * x) * 0.16) / 0.64,
+                ]
+            })
+            .collect();
+        let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.points)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+        mesh.generate_tangents().expect("紋章は全て三角形");
+        mesh
     }
 }
 
@@ -151,5 +165,23 @@ mod tests {
             panic!()
         };
         assert!(normals.iter().all(|n| Vec3::from_array(*n).is_normalized()));
+        let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!()
+        };
+        assert!(
+            uv.iter()
+                .all(|&[u, v]| (0. ..1.).contains(&u) && (0.297..0.315).contains(&(v * 0.64)))
+        );
+        let Some(VertexAttributeValues::Float32x4(tangents)) =
+            mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
+        else {
+            panic!()
+        };
+        assert!(
+            tangents
+                .iter()
+                .all(|t| Vec4::from_array(*t).truncate().is_normalized())
+        );
     }
 }
