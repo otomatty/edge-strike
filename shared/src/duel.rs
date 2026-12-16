@@ -1,5 +1,6 @@
 //! ローカルと試合サーバーで共用する 1 対 1。入力だけを受け取り、両者を動かしてから同時に判定する。
 pub mod basin;
+pub use basin::Arena;
 
 use crate::{
     hit::{self, Ray},

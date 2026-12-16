@@ -235,14 +235,19 @@ pub fn step(
     velocity.y = (start_y_speed - gravity * dt).max(-max_fall_speed);
     let vertical_delta = (start_y_speed * 0.5 + velocity.y * 0.5) * dt;
 
+    let mut can_step = grounded && !input.jump;
     for axis in [0, 2] {
         let target = finite_or(position[axis] + velocity[axis] * dt, position[axis]);
         if target != position[axis] {
             let (end, blocked) =
                 sweep_axis(position, target, axis, velocity[axis] > 0.0, body, world);
-            // 低い段差を自動で上る場合は、水平移動が遮られたここで上方への経路を試す。
             position[axis] = end;
             if blocked {
+                if can_step && let Some(landing) = step_up(position, target, axis, body, world) {
+                    position = landing;
+                    can_step = false;
+                    continue;
+                }
                 velocity[axis] = 0.0;
             }
         }
@@ -263,6 +268,31 @@ pub fn step(
         crouching,
         eye_height: advance_eye_height(state.eye_height, crouching, dt, tuning),
     }
+}
+
+/// 接触面から上・横・下の順に空間を確認し、実際に一段高い床があるときだけ上る。
+/// 空中やジャンプ中は呼ばず、斜め移動でも一刻みに二段は越えない。
+fn step_up(
+    contact: Vec3,
+    target: f32,
+    axis: usize,
+    body: Aabb,
+    world: &CollisionWorld,
+) -> Option<Vec3> {
+    const HEIGHT: f32 = 0.20;
+    let distance = target - contact[axis];
+    if distance == 0. || distance.abs() > body.max[axis] {
+        return None;
+    }
+    let (y, _) = sweep_axis(contact, contact.y + HEIGHT, 1, true, body, world);
+    let mut raised = contact.with_y(y);
+    let (end, _) = sweep_axis(raised, target, axis, distance > 0., body, world);
+    if end == contact[axis] {
+        return None;
+    }
+    raised[axis] = end;
+    let (floor, landed) = sweep_axis(raised, contact.y, 1, false, body, world);
+    (landed && floor > contact.y).then(|| raised.with_y(floor))
 }
 
 fn advance_eye_height(current: f32, crouching: bool, dt: f32, tuning: &MoveTuning) -> f32 {
@@ -697,6 +727,37 @@ mod tests {
         );
         assert_eq!(state.position.x, near.min.x - TUNING.radius);
         assert_eq!(state.velocity.x, 0.0);
+    }
+
+    #[test]
+    fn stairs_check_overhead_space_and_do_not_lift_airborne_players() {
+        let obstacle =
+            |height| Aabb::from_min_max(Vec3::new(-1., 0., -3.), Vec3::new(1., height, -1.));
+        let mut world = CollisionWorld {
+            boxes: vec![obstacle(0.1875)],
+            ..Default::default()
+        };
+        let climb = run(grounded(), forward(), &world, 24);
+        assert!(climb.on_ground && climb.position.z < -1.);
+        assert_eq!(climb.position.y, 0.1875);
+        let falling = PlayerState {
+            position: Vec3::new(0., 0.06, -0.649),
+            ..Default::default()
+        };
+        let next = tick(falling, forward(), &world);
+        assert!(next.position.y < falling.position.y);
+        world.boxes.push(Aabb::from_min_max(
+            Vec3::new(-1., 1.9, -2.),
+            Vec3::new(1., 2., 0.),
+        ));
+        let blocked = run(grounded(), forward(), &world, 24);
+        assert_near(blocked.position.z, -0.65, 0.001);
+        assert_eq!(blocked.position.y, 0.);
+        world.boxes = vec![obstacle(0.21)];
+        assert_eq!(
+            run(grounded(), forward(), &world, 24).position,
+            blocked.position
+        );
     }
 
     #[test]
