@@ -229,24 +229,24 @@ impl HarborMaterials {
     }
 }
 
-/// 各地区の広さと描画距離に応じて霧を薄くし、分割時に後から増えたカメラにも適用する。
-pub(super) fn adjust_light(
+/// どの画質でも地区ごとの霧は同じ。画面分割の視点も含め、対戦と練習の間で描画距離を戻す。
+pub(super) fn adjust_views(
     round: Option<Res<crate::round::Round>>,
     settings: Res<Settings>,
     mut previous: Local<Option<(super::Layout, f32)>>,
-    mut cameras: Query<&mut DistanceFog>,
+    mut cameras: Query<(&mut DistanceFog, &mut Projection)>,
     mut sun: Query<&mut DirectionalLight>,
 ) {
     use super::{Arena, Layout};
     let layout = Layout::active(round.as_deref());
-    let far = settings.graphics.view_distance;
+    let far = layout.view_distance(settings.graphics.view_distance);
     let updated = previous.replace((layout, far)) != Some((layout, far));
     // 光源の方向と空の太陽は常に一致させ、沿岸の時間帯は光の色で分ける。
-    let (haze, daylight, limits) = match layout {
-        Layout::Duel(Arena::Market) => ([213, 201, 177], [255, 221, 182], Some((34., 129.))),
-        Layout::Duel(Arena::Grove) => ([178, 206, 202], [255, 248, 218], Some((39., 139.))),
-        Layout::Duel(Arena::Plant) => ([151, 184, 202], [239, 244, 255], Some((45., 161.))),
-        _ => ([166, 189, 198], [255, 238, 212], None),
+    let (haze, daylight, start, end) = match layout {
+        Layout::Duel(Arena::Market) => ([213, 201, 177], [255, 221, 182], 34., 129.),
+        Layout::Duel(Arena::Grove) => ([178, 206, 202], [255, 248, 218], 39., 150.),
+        Layout::Duel(Arena::Plant) => ([151, 184, 202], [239, 244, 255], 45., 182.),
+        _ => ([166, 189, 198], [255, 238, 212], 22., 88.),
     };
     if updated {
         let [r, g, b] = daylight;
@@ -254,13 +254,13 @@ pub(super) fn adjust_light(
             light.color = Color::srgb_u8(r, g, b);
         }
     }
-    for mut fog in &mut cameras {
+    for (mut fog, mut projection) in &mut cameras {
         if updated || fog.is_added() {
             let [r, g, b] = haze;
             fog.color = Color::srgb_u8(r, g, b);
-            let (start, end) = limits.map_or((22., 88.), |(a, b)| {
-                ((far * 0.42).min(a), (far * 1.07).min(b))
-            });
+            if let Projection::Perspective(view) = &mut *projection {
+                view.far = far;
+            }
             fog.falloff = FogFalloff::Linear { start, end };
         }
     }

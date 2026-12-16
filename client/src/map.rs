@@ -42,6 +42,15 @@ impl std::str::FromStr for SelectedArena {
 }
 
 impl SelectedArena {
+    pub fn artwork(self) -> &'static str {
+        match self.0 {
+            Arena::Basin => "desktop/port.png",
+            Arena::Market => "desktop/market.png",
+            Arena::Grove => "desktop/grove.png",
+            Arena::Plant => "desktop/plant.png",
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self.0 {
             Arena::Basin => "TIDAL PORT",
@@ -285,7 +294,7 @@ impl Plugin for MapRenderPlugin {
             (
                 cull_props.before(bevy::transform::TransformSystems::Propagate),
                 show_layout,
-                material::adjust_light,
+                material::adjust_views.before(bevy::camera::CameraUpdateSystems),
             )
                 .after(ClientSet::Present)
                 .before(VisibilitySystems::VisibilityPropagate),
@@ -382,6 +391,16 @@ impl Layout {
         round
             .and_then(|round| round.duel())
             .map_or(Self::Practice, |duel| Self::Duel(duel.arena))
+    }
+
+    /// 対戦では相手と進路を遮る物を同じ距離まで残す。遠景の荷物は簡易モデルで描く。
+    fn view_distance(self, requested: f32) -> f32 {
+        if let Self::Duel(arena) = self {
+            let floor = arena.site().floor();
+            requested.max(floor.max.distance(floor.min))
+        } else {
+            requested
+        }
     }
 }
 
@@ -558,7 +577,9 @@ fn cull_props(
         .map(|session| session.game.fighters()[1].eye());
     let layout = Layout::active(round.as_deref());
     let changed = last.replace(layout) != Some(layout);
-    let max_d = settings.graphics.view_distance.powi(2);
+    let max_d = layout
+        .view_distance(settings.graphics.view_distance)
+        .powi(2);
     for (mut scene, mut prop, mut visibility) in &mut props {
         if changed {
             let at = scene
@@ -650,6 +671,18 @@ mod tests {
     use super::*;
     use crate::hit::{HitKind, HitQuery, TargetVolume, hitscan};
     use edge_shared::movement::{MoveTuning, PlayerState, player_aabb};
+
+    #[test]
+    fn duel_keeps_distant_players_and_obstacles_in_view_even_on_low() {
+        for arena in Arena::ALL {
+            let layout = Layout::Duel(arena);
+            let floor = arena.site().floor();
+            let diagonal = floor.max.xz().distance(floor.min.xz());
+            assert!(layout.view_distance(60.) >= diagonal, "{arena:?}");
+            assert_eq!(layout.view_distance(250.), 250.);
+        }
+        assert_eq!(Layout::Practice.view_distance(10.), 10.);
+    }
 
     #[test]
     fn reusing_prop_slots_preserves_each_location_and_label() {

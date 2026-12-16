@@ -5,6 +5,8 @@ use glam::Vec3;
 
 mod districts;
 mod layout;
+#[cfg(test)]
+mod traversal;
 pub use layout::{PARTS, PROPS, SPAWNS};
 
 /// 数値は通信上の地図 ID。メニューの表示順と独立させる。
@@ -109,6 +111,7 @@ pub enum Surface {
     Turbine,
     Bridge,
     Step,
+    Partition,
 }
 
 #[derive(Debug, Clone, Copy)]

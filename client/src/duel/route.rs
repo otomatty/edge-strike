@@ -1,9 +1,9 @@
 //! 市街地の移動。試合開始時に衝突判定を 50 cm 刻みの通路に変換する。
-//! 連絡橋の上と下を別の層に置き、隣の足場との高低差が一段以下なら行き来できる。
+//! 荷台や橋の上と地上を別の層に置き、隣の足場との高低差が一段以下なら行き来できる。
 use bevy::prelude::*;
 use edge_shared::{
     duel::{Arena, TICKS_PER_SECOND, basin::Surface},
-    movement::{Aabb, CollisionWorld, MoveTuning},
+    movement::{Aabb, CollisionWorld, MoveTuning, STEP_HEIGHT},
 };
 use std::collections::VecDeque;
 
@@ -26,45 +26,44 @@ impl Grid {
             min: floor.min.xz(),
             width: size.x as usize,
             plane,
-            heights: vec![world.floor_y; plane],
+            heights: vec![f32::NAN; 2 * plane],
         };
-        let mut upper_floor = 0_f32;
+        grid.heights[..plane].fill(world.floor_y);
         for part in arena.site().parts {
-            if matches!(part.surface, Surface::Bridge | Surface::Step) {
-                upper_floor = upper_floor.max(part.bounds.max.y);
-                grid.heights.resize(2 * plane, f32::NAN);
-                grid.paint(part.bounds, 0., plane, part.bounds.max.y);
+            if matches!(
+                part.surface,
+                Surface::Bridge | Surface::Step | Surface::Deck
+            ) {
+                grid.visit(part.bounds, 0., plane, |h| *h = part.bounds.max.y);
             }
         }
-        // 角を曲がる際の慣性分も空ける。上層では橋の上にある障害物を除く。
+        // 各マスの足元から頭までを判定する。階段に隣接する荷台、頭上の橋、
+        // 上層の手すりや荷物は一律の高さでは正しく振り分けられない。
         let clearance = tuning.radius + 0.17;
         for &bounds in &world.boxes {
-            if bounds.max.y > world.floor_y && bounds.min.y < world.floor_y + tuning.standing_height
-            {
-                // 階段の下端は次の格子から上層に移るため余白を設けない。
-                let pad = if bounds.max.y <= world.floor_y + 0.20 {
-                    0.
-                } else {
-                    clearance
-                };
-                grid.paint(bounds, pad, 0, f32::NAN);
-            } else if grid.heights.len() > plane
-                && bounds.min.y >= upper_floor
-                && bounds.min.y < upper_floor + tuning.standing_height
-            {
-                grid.paint(bounds, clearance, plane, f32::NAN);
+            for layer in [0, plane] {
+                grid.visit(bounds, clearance, layer, |h| {
+                    if bounds.max.y > *h + STEP_HEIGHT && bounds.min.y < *h + tuning.standing_height
+                    {
+                        *h = f32::NAN;
+                    }
+                });
             }
         }
         grid
     }
 
-    fn paint(&mut self, bounds: Aabb, pad: f32, layer: usize, height: f32) {
+    fn visit(&mut self, bounds: Aabb, pad: f32, layer: usize, mut update: impl FnMut(&mut f32)) {
         let cell = |p: Vec2| ((p - self.min) / CELL - Vec2::splat(0.5)).ceil().as_uvec2();
         let lo = cell(bounds.min.xz() - Vec2::splat(pad));
         let hi = cell(bounds.max.xz() + Vec2::splat(pad));
         for z in lo.y as usize..(hi.y as usize).min(self.plane / self.width) {
             let i = layer + z * self.width;
-            self.heights[i + lo.x as usize..i + (hi.x as usize).min(self.width)].fill(height);
+            let left = (lo.x as usize).min(self.width);
+            let right = (hi.x as usize).min(self.width);
+            for h in &mut self.heights[i + left..i + right] {
+                update(h);
+            }
         }
     }
 
@@ -103,44 +102,54 @@ impl Grid {
         let (Some(start), Some(end)) = (self.nearest(from), self.nearest(to)) else {
             return vec![];
         };
+        let parent = self.search(start, Some(end), from.z > to.z);
+        if parent[end] == NONE {
+            return vec![];
+        }
+        // 逆順に積み、直線が続く区間は曲がり角だけを残す。
+        let mut route = vec![self.position(end)];
+        let mut i = end;
+        while parent[i] != start && i != start {
+            let j = parent[i];
+            if self.position(i).xz() - self.position(j).xz()
+                != self.position(j).xz() - self.position(parent[j]).xz()
+            {
+                route.push(self.position(j));
+            }
+            i = j;
+        }
+        route
+    }
+
+    fn search(&self, start: usize, end: Option<usize>, prefer_x: bool) -> Vec<usize> {
         let mut parent = vec![NONE; self.heights.len()];
         let mut queue = VecDeque::from([start]);
         parent[start] = start;
         while let Some(here) = queue.pop_front() {
-            if here == end {
-                // 逆順に積み、直線が続く区間は曲がり角だけを残す。
-                let mut route = vec![self.position(end)];
-                let mut i = end;
-                while parent[i] != start && i != start {
-                    let j = parent[i];
-                    if self.position(i).xz() - self.position(j).xz()
-                        != self.position(j).xz() - self.position(parent[j]).xz()
-                    {
-                        route.push(self.position(j));
-                    }
-                    i = j;
-                }
-                return route;
+            if Some(here) == end {
+                break;
             }
             // 地区の外周一列は必ず護岸。進む向きで縦と横の優先順を変える。
             let i = here % self.plane;
             let x_pair = [i - 1, i + 1];
             let z_pair = [i - self.width, i + self.width];
-            let pairs = if from.z > to.z {
+            let pairs = if prefer_x {
                 [x_pair, z_pair]
             } else {
                 [z_pair, x_pair]
             };
             for cell in pairs.into_iter().flatten() {
                 for j in (cell..self.heights.len()).step_by(self.plane) {
-                    if parent[j] == NONE && (self.heights[j] - self.heights[here]).abs() <= 0.20 {
+                    if parent[j] == NONE
+                        && (self.heights[j] - self.heights[here]).abs() <= STEP_HEIGHT
+                    {
                         parent[j] = here;
                         queue.push_back(j);
                     }
                 }
             }
         }
-        vec![]
+        parent
     }
 }
 
@@ -228,7 +237,7 @@ mod tests {
 
     #[test]
     fn traverses_every_district_in_both_directions() {
-        for arena in [Arena::Market, Arena::Grove, Arena::Plant] {
+        for arena in Arena::ALL {
             let [p, q] = arena.site().spawns.map(|s| s.position);
             walk(arena, p, q);
             walk(arena, q, p);
@@ -236,13 +245,42 @@ mod tests {
     }
 
     #[test]
-    fn reaches_both_floors_of_the_bridge() {
-        let arena = Arena::Plant;
-        for spawn in arena.site().spawns {
-            let top = Vec3::Y * 3.375;
-            walk(arena, spawn.position, top);
-            walk(arena, top, spawn.position);
-            walk(arena, spawn.position, Vec3::ZERO);
+    fn every_walkable_cell_is_connected() {
+        for arena in Arena::ALL {
+            let site = arena.site();
+            let grid = Grid::new(arena, &site.collision(), &MoveTuning::DEFAULT);
+            let start = grid.nearest(site.spawns[0].position).unwrap();
+            let parent = grid.search(start, None, true);
+            for (i, h) in grid.heights.iter().enumerate() {
+                if h.is_finite() {
+                    assert_ne!(
+                        parent[i],
+                        NONE,
+                        "{arena:?} 孤立した通路 {}",
+                        grid.position(i)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reaches_upper_and_lower_paths_in_every_district() {
+        // 船溜まりは荷台の横、ほかの地区は上層の真下に地上の目標を置く。
+        for (arena, top, ground) in [
+            (Arena::Basin, [14.5, 1.8, 0.], [20., 0., 0.]),
+            (Arena::Market, [0., 3., 28.], [0., 0., 28.]),
+            (Arena::Grove, [15.75, 3.75, 0.], [15.75, 0., 0.]),
+            (Arena::Plant, [0., 3.375, 0.], [0., 0., 0.]),
+        ] {
+            let [top, ground] = [top, ground].map(Vec3::from_array);
+            for spawn in arena.site().spawns {
+                walk(arena, spawn.position, top);
+                walk(arena, top, spawn.position);
+                walk(arena, spawn.position, ground);
+            }
+            walk(arena, top, ground);
+            walk(arena, ground, top);
         }
     }
 }

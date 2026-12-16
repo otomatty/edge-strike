@@ -125,8 +125,19 @@ impl District {
                 }
             }
             Surface::Turbine => self.turbine(p),
-            Surface::Bridge => self.bridge(p),
-            Surface::Step => self.step(p),
+            Surface::Bridge if arena == Arena::Plant && p.origin.z == 0. => self.bridge(p),
+            Surface::Bridge => {
+                let deck = match arena {
+                    Arena::Market => [162, 98, 58],
+                    Arena::Grove => [122, 168, 159],
+                    _ => SLATE,
+                };
+                self.frame.gallery(Plan::new(bounds, 0.07), accent, deck);
+            }
+            Surface::Step => self
+                .frame
+                .step(p, if arena == Arena::Grove { LIME } else { GOLD }),
+            Surface::Partition => self.frame.partition(Plan::new(bounds, 0.055), accent),
             _ => unreachable!("未定義の地区部材 {:?}", part.surface),
         }
     }
