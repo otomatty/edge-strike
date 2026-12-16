@@ -350,6 +350,8 @@ fn spawn_map_meshes(
             illuminance: 8100.0,
             ..default()
         },
+        // ワールドと両プレイヤーの影を同じ太陽光で描く。
+        bevy::camera::visibility::RenderLayers::from_layers(&[0, 1, 2]),
         Transform::IDENTITY.looking_to(SUN_DIRECTION, Vec3::Y),
     ));
 }
@@ -645,6 +647,12 @@ fn spawn_collision_lines(
 #[derive(Component)]
 pub(crate) struct ViewModel;
 
+impl ViewModel {
+    pub(crate) fn placement() -> Transform {
+        Transform::from_xyz(0.19, -0.205, -0.22).with_rotation(Quat::from_rotation_y(0.14))
+    }
+}
+
 /// 主画面の空と霧。分割画面のカメラはこの後に設定する。
 pub(crate) fn harbor(
     mut commands: Commands,
@@ -661,7 +669,7 @@ pub(crate) fn harbor(
             WorldAssetRoot(
                 assets.load(GltfAssetLabel::Scene(0).from_asset("weapons/ar_kite_lod0.glb")),
             ),
-            Transform::from_xyz(0.19, -0.205, -0.22).with_rotation(Quat::from_rotation_y(0.14)),
+            ViewModel::placement(),
         ));
 }
 

@@ -1,4 +1,5 @@
 //! ローカル・通信の1対1を入力、画面、音に接続する。
+mod avatar;
 mod controls;
 mod history;
 mod online;
@@ -48,6 +49,8 @@ impl From<Events> for DuelCue {
         }
     }
 }
+
+const HIT_TICKS: u32 = 12;
 
 pub struct DuelSession {
     pub arena: Arena,
@@ -128,7 +131,7 @@ impl DuelSession {
         }
         for (i, reset_view) in reset.into_iter().enumerate() {
             self.hit_ticks[i] = if cue.hit[1 - i] {
-                12
+                HIT_TICKS
             } else {
                 self.hit_ticks[i].saturating_sub(1)
             };

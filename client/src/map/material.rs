@@ -20,6 +20,7 @@ pub(crate) struct HarborMaterials {
     pub chalk: Handle<StandardMaterial>,
     pub glass: Handle<StandardMaterial>,
     pub contact: Handle<StandardMaterial>,
+    pub canvas: Option<Handle<Image>>,
     pub distant: Handle<StandardMaterial>,
     sky: Skybox,
     environment: EnvironmentMapLight,
@@ -197,6 +198,7 @@ pub(super) fn prepare(
         // 縮小時の輪郭処理で細い塗装がぼける分だけ補う。遠景のちらつきを避けるため上限を設ける。
         mip_bias: MipBias(settings.graphics.resolution_scale.log2().clamp(-0.38, 0.)),
         contact,
+        canvas: canvas.base_color_texture,
         distant,
         surfaces,
         props,
