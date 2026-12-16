@@ -1,4 +1,6 @@
 //! 港の管理棟・回廊・搬送ケース。配置は物理側の箱から取り、描画だけを詳細化する。
+mod districts;
+pub(super) use districts::prepare_district;
 mod landmarks;
 mod shell;
 mod waterfront;
@@ -277,6 +279,7 @@ impl Works {
 pub(super) fn spawn(
     mut commands: Commands,
     map: Res<MapDef>,
+    assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     paint: Res<HarborMaterials>,
@@ -342,6 +345,12 @@ pub(super) fn spawn(
         unlit: true,
         ..default()
     });
+    commands.insert_resource(districts::Finishes::new(
+        &mut materials,
+        &paint,
+        &assets,
+        [&steel, &glass, &light, &clear],
+    ));
     for (layout, works) in [
         (Layout::Practice, practice),
         (Layout::Duel(basin::Arena::Basin), duel),

@@ -107,6 +107,18 @@ impl Batch {
         }
     }
 
+    /// 葉脈を茎から先端まで伸ばす。先端で色を明るくし、葉の重なりに奥行きを付ける。
+    pub fn leaf(&mut self, points: [Vec3; 4], paint: Paint) {
+        let i = self.positions.len();
+        self.face(points, paint);
+        self.uvs[i..].copy_from_slice(&[[0.5, 0.015], [0.015, 0.57], [0.5, 0.985], [0.985, 0.57]]);
+        for (color, light) in self.colors[i..].iter_mut().zip([0.64, 1.18, 2.18, 1.46]) {
+            for c in &mut color[..3] {
+                *c *= light;
+            }
+        }
+    }
+
     pub fn ends(&mut self, plan: Plan, base: f32, roof: f32, paint: Paint) {
         let mut bottom = plan.ring(0., base);
         bottom.reverse();

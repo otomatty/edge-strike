@@ -278,7 +278,15 @@ impl Plugin for MapRenderPlugin {
         )
         .add_systems(
             PostUpdate,
-            (cull_props, show_layout)
+            architecture::prepare_district.before(show_layout),
+        )
+        .add_systems(
+            PostUpdate,
+            (
+                cull_props.before(bevy::transform::TransformSystems::Propagate),
+                show_layout,
+                material::adjust_light,
+            )
                 .after(ClientSet::Present)
                 .before(VisibilitySystems::VisibilityPropagate),
         );
@@ -432,7 +440,8 @@ fn spawn_basin(
 #[derive(Component)]
 struct PropScene {
     level: u8,
-    layout: Layout,
+    locations: Vec<(Layout, Transform)>,
+    active: bool,
 }
 
 fn prop_layouts(map: &MapDef) -> impl Iterator<Item = (Layout, &[PropDef])> {
@@ -441,6 +450,43 @@ fn prop_layouts(map: &MapDef) -> impl Iterator<Item = (Layout, &[PropDef])> {
             .into_iter()
             .map(|a| (Layout::Duel(a), a.site().props)),
     )
+}
+
+// 地区は同時に表示されない。足元の影、コンテナの番号が同じ物を地区間で使い回す。
+struct PropSlot {
+    kind: PropKind,
+    ground: bool,
+    other: bool,
+    locations: Vec<(Layout, Transform)>,
+}
+
+fn prop_slots(map: &MapDef) -> Vec<PropSlot> {
+    let mut slots: Vec<PropSlot> = Vec::new();
+    for (layout, props) in prop_layouts(map) {
+        for prop in props {
+            let kind = prop.kind;
+            let ground = prop.position.y == 0.;
+            let other = kind == PropKind::ContainerSteel && prop.position.x > 0.;
+            let rotation = Quat::from_rotation_y(f32::from(prop.quarter_turns % 4) * FRAC_PI_2);
+            let transform = Transform::from_translation(prop.position).with_rotation(rotation);
+            if let Some(slot) = slots.iter_mut().find(|slot| {
+                slot.kind == kind
+                    && slot.ground == ground
+                    && slot.other == other
+                    && slot.locations.iter().all(|(used, _)| *used != layout)
+            }) {
+                slot.locations.push((layout, transform));
+            } else {
+                slots.push(PropSlot {
+                    kind,
+                    ground,
+                    other,
+                    locations: vec![(layout, transform)],
+                });
+            }
+        }
+    }
+    slots
 }
 
 fn spawn_props(
@@ -452,46 +498,46 @@ fn spawn_props(
 ) {
     let mut labels = std::collections::HashMap::new();
     let mut footprints = std::collections::HashMap::new();
-    for (layout, props) in prop_layouts(&map) {
-        for prop in props {
-            let rotation = Quat::from_rotation_y(f32::from(prop.quarter_turns % 4) * FRAC_PI_2);
-            // 同じ小物は位置と回転だけを変え、両配置・全 LOD で接地影を共用する。
-            let patch = (prop.position.y == 0.).then(|| {
-                footprints
-                    .entry(std::mem::discriminant(&prop.kind))
-                    .or_insert_with(|| meshes.add(contact::prop(prop.kind.local_bounds())))
-                    .clone()
-            });
-            for level in 0..=2 {
-                let path = glb_path(prop.kind).replace("lod0", &format!("lod{level}"));
-                let mut scene = commands.spawn((
-                    PropScene { level, layout },
-                    WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(path))),
-                    Transform::from_translation(prop.position).with_rotation(rotation),
-                    Visibility::Hidden,
+    for prop in prop_slots(&map) {
+        let patch = prop.ground.then(|| {
+            footprints
+                .entry(std::mem::discriminant(&prop.kind))
+                .or_insert_with(|| meshes.add(contact::prop(prop.kind.local_bounds())))
+                .clone()
+        });
+        for level in 0..=2 {
+            let path = glb_path(prop.kind).replace("lod0", &format!("lod{level}"));
+            let mut scene = commands.spawn((
+                PropScene {
+                    level,
+                    locations: prop.locations.clone(),
+                    active: false,
+                },
+                WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(path))),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+            ));
+            if let Some(mesh) = &patch {
+                scene.insert((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(paint.contact.clone()),
+                    NotShadowCaster,
                 ));
-                if let Some(mesh) = &patch {
-                    scene.insert((
-                        Mesh3d(mesh.clone()),
-                        MeshMaterial3d(paint.contact.clone()),
-                        NotShadowCaster,
-                    ));
-                }
-                if prop.kind == PropKind::ContainerSteel {
-                    // 表示距離で本体を隠したとき、文字や警戒帯だけを残さない。
-                    scene.with_child((
-                        Mesh3d(
-                            labels
-                                .entry((level, prop.position.x > 0.))
-                                .or_insert_with_key(|&(l, side)| {
-                                    meshes.add(marks::Sheet::freight(l, side))
-                                })
-                                .clone(),
-                        ),
-                        MeshMaterial3d(paint.marks.clone()),
-                        NotShadowCaster,
-                    ));
-                }
+            }
+            if prop.kind == PropKind::ContainerSteel {
+                // 表示距離で本体を隠したとき、文字や警戒帯だけを残さない。
+                scene.with_child((
+                    Mesh3d(
+                        labels
+                            .entry((level, prop.other))
+                            .or_insert_with_key(|&(l, side)| {
+                                meshes.add(marks::Sheet::freight(l, side))
+                            })
+                            .clone(),
+                    ),
+                    MeshMaterial3d(paint.marks.clone()),
+                    NotShadowCaster,
+                ));
             }
         }
     }
@@ -501,7 +547,8 @@ fn cull_props(
     round: Option<Res<crate::round::Round>>,
     settings: Res<Settings>,
     camera: Single<&Transform, With<PlayerCamera>>,
-    mut props: Query<(&PropScene, &Transform, &mut Visibility)>,
+    mut last: Local<Option<Layout>>,
+    mut props: Query<(&mut PropScene, &mut Transform, &mut Visibility), Without<PlayerCamera>>,
 ) {
     // 画面分割では近い方のカメラに合わせ、2人目の周辺も表示する。
     let other = round
@@ -510,23 +557,35 @@ fn cull_props(
         .filter(|session| session.opponent == crate::duel::Opponent::Local)
         .map(|session| session.game.fighters()[1].eye());
     let layout = Layout::active(round.as_deref());
-    for (scene, prop, mut visibility) in &mut props {
-        if scene.layout != layout {
-            visibility.set_if_neq(Visibility::Hidden);
+    let changed = last.replace(layout) != Some(layout);
+    let max_d = settings.graphics.view_distance.powi(2);
+    for (mut scene, mut prop, mut visibility) in &mut props {
+        if changed {
+            let at = scene
+                .locations
+                .iter()
+                .find(|(id, _)| *id == layout)
+                .map(|(_, p)| *p);
+            scene.active = at.is_some();
+            if let Some(transform) = at {
+                prop.set_if_neq(transform);
+            } else {
+                visibility.set_if_neq(Visibility::Hidden);
+            }
+        }
+        if !scene.active {
             continue;
         }
-        let mut d = camera.translation.distance(prop.translation);
+        let mut d = camera.translation.distance_squared(prop.translation);
         if let Some(eye) = other {
-            d = d.min(eye.distance(prop.translation));
+            d = d.min(eye.distance_squared(prop.translation));
         }
-        let selected = u8::from(d >= 12.) + u8::from(d >= 24.);
-        visibility.set_if_neq(
-            if d <= settings.graphics.view_distance && selected == scene.level {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            },
-        );
+        let selected = u8::from(d >= 12. * 12.) + u8::from(d >= 24. * 24.);
+        visibility.set_if_neq(if d <= max_d && selected == scene.level {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
 }
 
@@ -591,6 +650,65 @@ mod tests {
     use super::*;
     use crate::hit::{HitKind, HitQuery, TargetVolume, hitscan};
     use edge_shared::movement::{MoveTuning, PlayerState, player_aabb};
+
+    #[test]
+    fn reusing_prop_slots_preserves_each_location_and_label() {
+        let map = MapDef::practice();
+        let slots = prop_slots(&map);
+        let total: usize = prop_layouts(&map).map(|(_, props)| props.len()).sum();
+        assert!(slots.len() < total);
+        // 同時に必要となる最大数より多く同じ小物を確保しない。
+        for slot in &slots {
+            let required = prop_layouts(&map)
+                .map(|(_, props)| {
+                    props
+                        .iter()
+                        .filter(|p| {
+                            p.kind == slot.kind
+                                && (p.position.y == 0.) == slot.ground
+                                && (p.kind == PropKind::ContainerSteel && p.position.x > 0.)
+                                    == slot.other
+                        })
+                        .count()
+                })
+                .max()
+                .unwrap();
+            let allocated = slots
+                .iter()
+                .filter(|s| s.kind == slot.kind && s.ground == slot.ground && s.other == slot.other)
+                .count();
+            assert_eq!(allocated, required);
+        }
+        for (layout, props) in prop_layouts(&map) {
+            let used = slots
+                .iter()
+                .flat_map(|slot| {
+                    slot.locations
+                        .iter()
+                        .filter(move |(id, _)| *id == layout)
+                        .map(move |(_, at)| (slot, *at))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(props.len(), used.len());
+            for prop in props {
+                let matches = used
+                    .iter()
+                    .filter(|(slot, t)| {
+                        slot.kind == prop.kind
+                            && t.translation == prop.position
+                            && slot.ground == (prop.position.y == 0.)
+                            && slot.other
+                                == (prop.kind == PropKind::ContainerSteel && prop.position.x > 0.)
+                            && t.rotation
+                                == Quat::from_rotation_y(
+                                    f32::from(prop.quarter_turns % 4) * FRAC_PI_2,
+                                )
+                    })
+                    .count();
+                assert_eq!(matches, 1);
+            }
+        }
+    }
 
     #[test]
     fn prop_glb_files_exist() {
