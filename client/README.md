@@ -46,7 +46,16 @@ cargo run --locked --release -p edge-client -- --realtime-room port-01
 
 ## 1対1で遊ぶ
 
-舞台は **船溜まり**（48 × 56 m）です。青とオレンジの搬入口からスタートします。正面の矢印を進むと中央の管制棟に、背後の広場から左右に回ると屋根付きの回廊に出ます。両岸の荷役デッキには、端から0.6 mずつ3回ジャンプすると上がれます。ソロと交代戦では **練習場**（56 × 72 m）を使います。
+タイトル右下の **DUEL MAP** をクリックするか、左右キーで地区を選んでから **DUEL** を開始します。対戦後も選択は残ります。起動時に地区を指定するには `--arena` を使います。ソロと交代戦は引き続き **練習場**（56 × 72 m）で行います。
+
+| ボタン | 地区 | 床の外寸 | 起動オプション | 見どころ |
+| --- | --- | --- | --- | --- |
+| PORT | TIDAL PORT / 船溜まり | 48 × 56 m | `--arena basin`（既定） | 管制棟、両岸の荷役デッキ、屋根付き回廊 |
+| MARKET | FIRST BELL / 朝市 | 64 × 92 m | `--arena market` | 時計塔の広場と屋台を結ぶ路地 |
+| GROVE | SALTBLOOM / 海上温室 | 92 × 104 m | `--arena grove` | 大樹を囲む植え込みとガラスの温室 |
+| PLANT | TIDECOIL / 潮力発電所 | 88 × 144 m | `--arena plant` | 階段から上る整備橋と下を通る点検路 |
+
+通信で朝市を選ぶ例は `./edge-client --arena market --realtime-room port-01` です。2人で部屋名と地区をそろえてください。地区が違うと **NO LINK** になります。タイトルに戻り、同じ地区で再参加できます。
 
 通信対戦では両方のクライアント、中継、試合サーバーを同じ版のものにそろえてください。地形が異なる旧版との混在を防ぐため、接続時に対戦用の通信バージョン（v3）を確認します。
 
@@ -107,7 +116,7 @@ cargo run --locked --release -p edge-client -- --realtime-room port-01
 | medium（既定） | 0.85 | Low | 100 m | 120 |
 | high | 1.00 | High | 160 m | 無制限 |
 
-練習場と船溜まりでは、路面、岸壁、塗装した鋼板、コンテナの波板、木材、麻布に港専用のテクスチャを使います。既定の `medium` では、視点を動かすと濡れた路面に空が映ります。細かな凹凸まで見たい場合は `--preset high`、動作が重い場合は `--preset low` で起動してください。Low は空と反射の画像を共用し、材質ごとの法線と反射特性の読み込みを省きます。動的な影を切っても地面に接する部分の陰影は残ります。
+練習場と4つの対戦地区では、路面、岸壁、塗装した鋼板、コンテナの波板、木材、麻布に港専用のテクスチャを使います。既定の `medium` では、視点を動かすと濡れた路面に空が映ります。細かな凹凸まで見たい場合は `--preset high`、動作が重い場合は `--preset low` で起動してください。Low は空と反射の画像を共用し、材質ごとの法線と反射特性の読み込みを省きます。動的な影を切っても地面に接する部分の陰影は残ります。
 
 ローカルプレイで **LOADING** が表示されている間は、地形や材質の描画を準備しています。準備が終わると試合の時計が動き始めます。ポーズからの復帰時はすぐに再開します。
 
@@ -166,7 +175,7 @@ PostUpdate   足元の位置と目の高さを補間し、カメラ、的と HUD
 | 連射・弾数・反動・リロード | [weapon.rs](src/weapon.rs) の `WeaponSpec::KESTREL` |
 | 的の体力・復活と明滅時間 | [target.rs](src/target.rs) の `TARGET_HEALTH`、`RESPAWN_SECONDS`、`FLASH_SECONDS` |
 | プリセット・影・視点・ウィンドウ | [settings.rs](src/settings.rs) の `GraphicsSettings::from_preset`、`apply_shadows`、`ControlSettings::default`、`GraphicsSettings::window` |
-| GLB のパスと箱の寸法・配置 | [map.rs](src/map.rs) の `PropKind::asset_and_size` と `MapDef::practice` |
+| GLB のパスと箱の寸法・配置 | [map.rs](src/map.rs) の `glb_path` と `MapDef::practice`、[対戦地区](../shared/src/duel/basin.rs) の `Arena::site` と `PropKind::local_bounds` |
 
 ## GPU のある PC での確認項目
 
