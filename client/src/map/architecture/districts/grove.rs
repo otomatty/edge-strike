@@ -1,4 +1,4 @@
-//! 潮風を防ぐ白い温室。枝は同じ種から分岐させ、葉を地面からも見える両面材に集める。
+//! 潮風を防ぐ温室。葉は花壇や大樹ごとにまとめ、同じ両面材を使う。
 use super::*;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -37,6 +37,7 @@ fn blade(batch: &mut Batch, base: Vec3, dir: Vec3, width: f32, paint: Paint) {
 
 impl District {
     pub(super) fn flowerbed(&mut self, p: Plan) {
+        let mut leaves = Batch::default();
         let steel = &mut self.frame.steel;
         let h = p.height;
         self.masonry.band(p, (0., 0.17), (0.14, 0.17), PINE);
@@ -61,7 +62,7 @@ impl District {
                     let dir = seed.radial() * (0.27 + 0.29 * seed.unit())
                         + Vec3::Y * (0.07 + seed.unit() * 0.33);
                     blade(
-                        &mut self.leaves,
+                        &mut leaves,
                         base,
                         dir,
                         if self.low { 0.16 } else { 0.105 },
@@ -77,7 +78,7 @@ impl District {
                             [255, 203, 48]
                         };
                         blade(
-                            &mut self.leaves,
+                            &mut leaves,
                             head,
                             seed.radial() * 0.127 + Vec3::Y * (0.013 * k as f32),
                             0.064,
@@ -94,16 +95,18 @@ impl District {
                 (seed.unit() * 2. - 1.) * (p.half.y - 0.48),
             );
             blade(
-                &mut self.leaves,
+                &mut leaves,
                 base,
                 seed.radial() * 0.46 + Vec3::Y * 0.18,
                 0.19,
                 LEAF[i % 4],
             );
         }
+        self.foliage.push(leaves);
     }
 
     pub(super) fn tree(&mut self, p: Plan) {
+        let mut leaves = Batch::default();
         let mut seed = Seed(148653);
         let c = p.origin;
         let trunk = &mut self.masonry;
@@ -164,7 +167,7 @@ impl District {
                         let leaf = twig + v * seed.unit() + Vec3::Y * (k - 0.46) * 1.32;
                         let shade = (k * 3.8 + seed.unit() * 1.9) as usize;
                         blade(
-                            &mut self.leaves,
+                            &mut leaves,
                             leaf,
                             seed.radial() * 0.99 + Vec3::Y * (k - 0.25),
                             if self.low { 0.47 } else { 0.335 },
@@ -174,6 +177,7 @@ impl District {
                 }
             }
         }
+        self.foliage.push(leaves);
     }
 
     pub(super) fn dome(&mut self) {

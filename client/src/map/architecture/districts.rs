@@ -80,7 +80,8 @@ struct District {
     frame: Works,
     masonry: Batch,
     fabric: Batch,
-    leaves: Batch,
+    greenhouses: Vec<Batch>,
+    foliage: Vec<Batch>,
 }
 
 impl District {
@@ -112,7 +113,13 @@ impl District {
                 let small = part.surface == Surface::Kiosk;
                 match arena {
                     Arena::Market => self.market(p, small),
-                    Arena::Grove => self.nursery(p, small),
+                    Arena::Grove => {
+                        // 骨組みは一棟ずつ分け、カメラや影の描画範囲から外れた棟を個別に除外できるようにする。
+                        let common = std::mem::take(&mut self.frame.steel);
+                        self.nursery(p, small);
+                        self.greenhouses
+                            .push(std::mem::replace(&mut self.frame.steel, common));
+                    }
                     Arena::Plant => self.factory(p, small),
                     Arena::Basin => unreachable!(),
                 }
@@ -220,9 +227,14 @@ pub(in crate::map) fn prepare_district(
         (lights, &finishes.light, false),
         (district.masonry, &finishes.wall, true),
         (district.fabric, &finishes.cloth, true),
-        (district.leaves, &finishes.leaves, true),
     ] {
         spawn(batch.mesh(), mat, casts);
+    }
+    for frame in district.greenhouses {
+        spawn(frame.mesh(), &finishes.steel, true);
+    }
+    for plants in district.foliage {
+        spawn(plants.mesh(), &finishes.leaves, true);
     }
     spawn(marks.mesh(), &paint.marks, false);
 }
@@ -230,6 +242,47 @@ pub(in crate::map) fn prepare_district(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grove_can_cull_whole_buildings_and_beds_from_the_start() {
+        use bevy::camera::{CameraProjection, primitives::Aabb as CameraBounds};
+
+        let site = Arena::Grove.site();
+        let graphics = crate::settings::Settings::default().graphics;
+        let eye = site.spawns[0].position
+            + Vec3::Y * edge_shared::movement::MoveTuning::DEFAULT.standing_eye_height;
+        let frustum = PerspectiveProjection {
+            fov: graphics.fov_degrees.to_radians(),
+            aspect_ratio: graphics.window_width as f32 / graphics.window_height as f32,
+            ..default()
+        }
+        .compute_frustum(&GlobalTransform::from_translation(eye));
+        for low in [true, false] {
+            let d = District::build(Arena::Grove, low);
+            for (pieces, types) in [
+                (d.greenhouses, &[Surface::Kiosk, Surface::Shop][..]),
+                (
+                    d.foliage,
+                    &[Surface::Bed, Surface::Heart, Surface::Trunk][..],
+                ),
+            ] {
+                let expected = site
+                    .parts
+                    .iter()
+                    .filter(|p| types.contains(&p.surface))
+                    .count();
+                assert_eq!(pieces.len(), expected);
+                let visible = pieces
+                    .iter()
+                    .filter(|batch| {
+                        let points = batch.positions.iter().copied().map(Vec3::from_array);
+                        frustum.intersects_obb_identity(&CameraBounds::enclosing(points).unwrap())
+                    })
+                    .count();
+                assert!(visible > 0 && visible < expected);
+            }
+        }
+    }
 
     #[test]
     fn district_meshes_are_finite_and_bounded() {
@@ -244,8 +297,11 @@ mod tests {
                     ("lamps", d.frame.lights),
                     ("wall", d.masonry),
                     ("cloth", d.fabric),
-                    ("plants", d.leaves),
-                ] {
+                ]
+                .into_iter()
+                .chain(d.greenhouses.into_iter().map(|g| ("greenhouse", g)))
+                .chain(d.foliage.into_iter().map(|g| ("plants", g)))
+                {
                     for (i, &p) in batch.positions.iter().enumerate() {
                         let n = Vec3::from_array(batch.normals[i]);
                         let u = Vec4::from_array(batch.tangents[i]).truncate();
