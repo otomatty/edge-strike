@@ -92,7 +92,7 @@ async fn run(
     };
     let result = tokio::select! {
         _ = output.closed() => Ok(()),
-        result = exchange(&mut link, arena,input, output) => result,
+        result = exchange(&mut link, arena, input, output) => result,
     };
     link.close().await;
     result
@@ -145,7 +145,9 @@ async fn exchange(
                 // Link が検査済みの Pong は、試合状態の受信期限を延長しない。
                 if bytes.len() == PONG_LEN { continue; }
                 let state = State::decode(&bytes)?;
-                if state.arena!=arena { bail!("選んだマップと異なる試合を受信しました"); }
+                if state.arena != arena {
+                    bail!("選んだマップと異なる試合を受信しました");
+                }
                 let finished = terminal(&state);
                 output.send_replace(Update::Frame(seat, Arc::new(state)));
                 if finished {
