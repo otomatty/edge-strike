@@ -1,6 +1,7 @@
 //! ローカル・通信の1対1を入力、画面、音に接続する。
 mod controls;
 mod online;
+mod route;
 mod view;
 
 use crate::{
@@ -73,7 +74,7 @@ impl DuelSession {
             game,
             arena,
             opponent,
-            ai: default(),
+            ai: controls::Pilot::new(opponent, arena, &collision.0, &tuning.0),
             online: room.map(|room| online::Online::connect(room, arena)),
             feedback: "",
             feedback_ticks: 0,

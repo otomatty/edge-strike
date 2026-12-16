@@ -187,16 +187,18 @@ fn pause(
     }
 }
 
+type StartWorld<'w> = (
+    Res<'w, SpawnPoint>,
+    Res<'w, MapCollision>,
+    ResMut<'w, DuelCollision>,
+    Res<'w, MoveTuningRes>,
+    Res<'w, SelectedArena>,
+);
+
 pub(crate) fn begin(
     (mut starts, room): (MessageReader<Start>, Option<Res<Room>>),
     mut round: ResMut<Round>,
-    (spawn, collision, mut duel_world, tuning, arena): (
-        Res<SpawnPoint>,
-        Res<MapCollision>,
-        ResMut<DuelCollision>,
-        Res<MoveTuningRes>,
-        Res<SelectedArena>,
-    ),
+    (spawn, collision, mut duel_world, tuning, arena): StartWorld,
     mut player: Single<&mut SimState, With<Player>>,
     mut targets: Query<(&mut Target, &TargetHome)>,
     (mut look, mut kick, mut tick): (ResMut<LookAngles>, ResMut<ViewKick>, ResMut<SimTick>),
