@@ -6,7 +6,7 @@ use crate::{
         collect_second,
     },
     input::{CursorGrab, LookAngles, PlayerIntent},
-    map::{DuelCollision, MapCollision, SpawnPoint},
+    map::{DuelCollision, MapCollision, SelectedArena, SpawnPoint},
     player::{MoveTuningRes, Player, SIM_HZ, SimState, SimTick, ViewKick},
     target::{Target, TargetHit, TargetHome},
     weapon::Weapon,
@@ -190,11 +190,12 @@ fn pause(
 pub(crate) fn begin(
     (mut starts, room): (MessageReader<Start>, Option<Res<Room>>),
     mut round: ResMut<Round>,
-    (spawn, collision, basin, tuning): (
+    (spawn, collision, mut duel_world, tuning, arena): (
         Res<SpawnPoint>,
         Res<MapCollision>,
-        Res<DuelCollision>,
+        ResMut<DuelCollision>,
         Res<MoveTuningRes>,
+        Res<SelectedArena>,
     ),
     mut player: Single<&mut SimState, With<Player>>,
     mut targets: Query<(&mut Target, &TargetHome)>,
@@ -217,7 +218,14 @@ pub(crate) fn begin(
             Start::Versus => Game::Turns(None),
             Start::Next => Game::Turns(Some(round.score)),
             Start::Duel(opponent) => {
-                Game::Duel(Box::new(DuelSession::new(*opponent, room, &basin, &tuning)))
+                duel_world.0 = arena.0.site().collision();
+                Game::Duel(Box::new(DuelSession::new(
+                    *opponent,
+                    arena.0,
+                    room,
+                    &duel_world,
+                    &tuning,
+                )))
             }
         },
         best: round.best,

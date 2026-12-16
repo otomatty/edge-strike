@@ -2,11 +2,27 @@ use super::*;
 use edge_shared::{duel::Outcome, movement::MoveInput, weapon::WeaponInput};
 
 fn joined() -> Match {
-    let mut game = Match::new(0);
+    let mut game = Match::new(0, Arena::Basin);
     for id in [PlayerId(0), PlayerId(1)] {
         game.join(id, 0);
     }
     game
+}
+
+#[test]
+fn every_room_uses_the_same_site_for_play_and_replication() {
+    for arena in Arena::ALL {
+        let game = Match::new(0, arena);
+        let site = arena.site();
+        assert_eq!(game.world, site.collision());
+        let mut packet = Vec::new();
+        game.state.encode(&mut packet);
+        let restored = State::decode(&packet).unwrap();
+        assert_eq!(arena, restored.arena);
+        for (fighter, start) in restored.game.fighters().iter().zip(site.spawns) {
+            assert_eq!(fighter.body.position, start.position);
+        }
+    }
 }
 
 fn frame(input: Input) -> Command {
@@ -54,7 +70,7 @@ fn extra_inputs_cannot_advance_the_clock_or_replace_a_newer_command() {
     assert!(!game.receive(PlayerId(0), first, 0));
     assert_eq!(game.advance(1, 0).unwrap().ack[0], 500);
     let position = game.state.game.fighters()[0].body.position;
-    let start = basin::SPAWNS[0].position.z;
+    let start = Arena::Basin.site().spawns[0].position.z;
     assert!(position.z < start && position.z > start - 0.1);
     for tick in 2..=50 {
         game.advance(tick, 1);

@@ -320,6 +320,7 @@ pub(super) fn spawn(
     };
     let steel = materials.add(steel);
     commands.spawn((
+        Layout::InnerPort,
         Mesh3d(meshes.add(waterfront::boats().mesh())),
         MeshMaterial3d(steel.clone()),
         NotShadowCaster,
@@ -341,7 +342,10 @@ pub(super) fn spawn(
         unlit: true,
         ..default()
     });
-    for (layout, works) in [(Layout::Practice, practice), (Layout::Basin, duel)] {
+    for (layout, works) in [
+        (Layout::Practice, practice),
+        (Layout::Duel(basin::Arena::Basin), duel),
+    ] {
         for (mesh, material) in [(works.steel.mesh(), &steel), (works.glazing.mesh(), &glass)] {
             commands.spawn((
                 layout,

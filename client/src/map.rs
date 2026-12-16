@@ -1,4 +1,4 @@
-//! 練習場と船溜まりの配置、当たり判定、港の描画を扱う。
+//! 練習場と各対戦地区の配置、当たり判定、港の描画を扱う。
 mod architecture;
 mod contact;
 mod marks;
@@ -7,7 +7,7 @@ mod quay;
 mod scenery;
 mod texture;
 
-use basin::Surface;
+use basin::{Arena, Surface};
 pub(crate) use material::HarborMaterials;
 
 use std::f32::consts::FRAC_PI_2;
@@ -22,6 +22,35 @@ use edge_shared::{
 };
 
 use crate::{ClientSet, player::PlayerCamera, settings::Settings};
+
+/// メニューの選択は再戦・タイトル復帰でも保持し、試合中の地形は開始時に確定する。
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SelectedArena(pub Arena);
+
+impl std::str::FromStr for SelectedArena {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "basin" => Ok(Self(Arena::Basin)),
+            "market" => Ok(Self(Arena::Market)),
+            "grove" => Ok(Self(Arena::Grove)),
+            "plant" => Ok(Self(Arena::Plant)),
+            _ => Err("basin / market / grove / plant のいずれかを指定してください"),
+        }
+    }
+}
+
+impl SelectedArena {
+    pub fn title(self) -> &'static str {
+        match self.0 {
+            Arena::Basin => "TIDAL PORT",
+            Arena::Market => "FIRST BELL",
+            Arena::Grove => "SALTBLOOM",
+            Arena::Plant => "TIDECOIL",
+        }
+    }
+}
 
 #[derive(Resource, Debug, Clone, Copy)]
 pub struct SpawnPoint {
@@ -218,7 +247,8 @@ pub struct MapPlugin;
 impl Plugin for MapPlugin {
     fn build(&self, app: &mut App) {
         let map = MapDef::practice();
-        app.insert_resource(map.collision())
+        app.init_resource::<SelectedArena>()
+            .insert_resource(map.collision())
             .insert_resource(DuelCollision(basin::collision()))
             .insert_resource(map.spawn)
             .insert_resource(map);
@@ -334,16 +364,16 @@ fn floor_markings(floor: Aabb) -> Mesh {
 #[derive(Component, Clone, Copy, PartialEq)]
 enum Layout {
     Practice,
-    Basin,
+    Duel(Arena),
+    /// 既存の港の近景。新地区の床とは一部重なるため切り替える。
+    InnerPort,
 }
 
 impl Layout {
     fn active(round: Option<&crate::round::Round>) -> Self {
-        if round.is_some_and(|round| round.duel().is_some()) {
-            Self::Basin
-        } else {
-            Self::Practice
-        }
+        round
+            .and_then(|round| round.duel())
+            .map_or(Self::Practice, |duel| Self::Duel(duel.arena))
     }
 }
 
@@ -358,7 +388,9 @@ fn show_layout(
     }
     *last = Some(layout);
     for (piece, mut visibility) in &mut pieces {
-        visibility.set_if_neq(if *piece == layout {
+        let backdrop = *piece == Layout::InnerPort
+            && matches!(layout, Layout::Practice | Layout::Duel(Arena::Basin));
+        visibility.set_if_neq(if *piece == layout || backdrop {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -387,7 +419,7 @@ fn spawn_basin(
     for (surface, mut mesh) in groups {
         mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
         let mut piece = commands.spawn((
-            Layout::Basin,
+            Layout::Duel(Arena::Basin),
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(paint.surfaces[&surface].clone()),
         ));
@@ -403,6 +435,14 @@ struct PropScene {
     layout: Layout,
 }
 
+fn prop_layouts(map: &MapDef) -> impl Iterator<Item = (Layout, &[PropDef])> {
+    std::iter::once((Layout::Practice, map.props.as_slice())).chain(
+        Arena::ALL
+            .into_iter()
+            .map(|a| (Layout::Duel(a), a.site().props)),
+    )
+}
+
 fn spawn_props(
     mut commands: Commands,
     map: Res<MapDef>,
@@ -412,10 +452,7 @@ fn spawn_props(
 ) {
     let mut labels = std::collections::HashMap::new();
     let mut footprints = std::collections::HashMap::new();
-    for (layout, props) in [
-        (Layout::Practice, map.props.as_slice()),
-        (Layout::Basin, basin::PROPS),
-    ] {
+    for (layout, props) in prop_layouts(&map) {
         for prop in props {
             let rotation = Quat::from_rotation_y(f32::from(prop.quarter_turns % 4) * FRAC_PI_2);
             // 同じ小物は位置と回転だけを変え、両配置・全 LOD で接地影を共用する。
@@ -502,10 +539,7 @@ fn spawn_collision_lines(
     if !settings.debug.show_collision {
         return;
     }
-    for (layout, props) in [
-        (Layout::Practice, map.props.as_slice()),
-        (Layout::Basin, basin::PROPS),
-    ] {
+    for (layout, props) in prop_layouts(&map) {
         let mut lines = GizmoAsset::new();
         for prop in props {
             let Aabb { min, max } = prop.aabb();

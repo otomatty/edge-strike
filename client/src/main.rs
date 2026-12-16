@@ -12,7 +12,8 @@ fn main() -> std::io::Result<()> {
     if let Some(room) = cli.realtime_room.clone() {
         app.insert_resource(room);
     }
-    app.insert_resource(cli.preferences())
+    app.insert_resource(cli.arena)
+        .insert_resource(cli.preferences())
         .insert_resource(settings)
         .add_plugins(
             DefaultPlugins

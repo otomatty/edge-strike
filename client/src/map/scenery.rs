@@ -305,7 +305,7 @@ pub(super) fn spawn(
     for (layout, view) in [
         (None, harbor(&paint, 1.)),
         (None, harbor(&paint, -1.)),
-        (Some(Layout::Basin), trim(&paint)),
+        (Some(Layout::Duel(basin::Arena::Basin)), trim(&paint)),
         (Some(Layout::Practice), rig(&map, &paint)),
     ] {
         for (material, mut mesh) in view.groups {
@@ -318,7 +318,7 @@ pub(super) fn spawn(
             if let Some(layout) = layout {
                 entity.insert(layout);
             } else {
-                entity.insert(NotShadowReceiver);
+                entity.insert((Layout::InnerPort, NotShadowReceiver));
             }
         }
     }

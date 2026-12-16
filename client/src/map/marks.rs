@@ -256,7 +256,10 @@ pub(super) fn spawn(
     }
     let mut duel = Sheet::default();
     duel.basin();
-    for (layout, sheet) in [(Layout::Practice, practice), (Layout::Basin, duel)] {
+    for (layout, sheet) in [
+        (Layout::Practice, practice),
+        (Layout::Duel(basin::Arena::Basin), duel),
+    ] {
         commands.spawn((
             layout,
             Mesh3d(meshes.add(sheet.mesh())),
