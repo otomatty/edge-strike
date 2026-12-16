@@ -480,7 +480,7 @@ fn draw(
     };
     let background = ImageNode {
         image_mode: bevy::ui::widget::NodeImageMode::Stretch,
-        ..ImageNode::new(assets.load(districts::artwork(preview)))
+        ..ImageNode::new(assets.load(preview.artwork()))
     };
     let root = Node {
         position_type: PositionType::Absolute,

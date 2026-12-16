@@ -13,19 +13,10 @@ fn index(arena: Arena) -> usize {
 
 fn info(arena: Arena) -> (&'static str, &'static str) {
     match arena {
-        Arena::Basin => ("PORT", "Container yard  /  Twin gantries"),
-        Arena::Market => ("MARKET", "Fish market  /  Clock square"),
-        Arena::Grove => ("GROVE", "Glasshouses  /  Canopy walk"),
-        Arena::Plant => ("PLANT", "Power station  /  Split levels"),
-    }
-}
-
-pub(super) fn artwork(arena: SelectedArena) -> &'static str {
-    match arena.0 {
-        Arena::Basin => "desktop/port.png",
-        Arena::Market => "desktop/market.png",
-        Arena::Grove => "desktop/grove.png",
-        Arena::Plant => "desktop/plant.png",
+        Arena::Basin => ("PORT", "Twin gantries  /  1.8 m cargo decks"),
+        Arena::Market => ("MARKET", "Clock square  /  3 m market balconies"),
+        Arena::Grove => ("GROVE", "Glasshouses  /  3.75 m canopy walks"),
+        Arena::Plant => ("PLANT", "Power station  /  Four-way bridge"),
     }
 }
 

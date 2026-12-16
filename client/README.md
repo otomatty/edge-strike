@@ -64,14 +64,16 @@ cargo run --locked --release -p edge-client -- --realtime-room port-01
 
 | ボタン | 地区 | 床の外寸 | 起動オプション | 見どころ |
 | --- | --- | --- | --- | --- |
-| PORT | TIDAL PORT / 船溜まり | 48 × 56 m | `--arena basin`（既定） | 管制棟、両岸の荷役デッキ、屋根付き回廊 |
-| MARKET | FIRST BELL / 朝市 | 64 × 92 m | `--arena market` | 時計塔の広場と屋台を結ぶ路地 |
-| GROVE | SALTBLOOM / 海上温室 | 92 × 104 m | `--arena grove` | 大樹を囲む植え込みとガラスの温室 |
-| PLANT | TIDECOIL / 潮力発電所 | 88 × 144 m | `--arena plant` | 階段から上る整備橋と下を通る点検路 |
+| PORT | TIDAL PORT / 船溜まり | 48 × 56 m | `--arena basin`（既定） | 管制棟脇の仕切り、1.8 m の荷役デッキ、屋根付き回廊 |
+| MARKET | FIRST BELL / 朝市 | 64 × 92 m | `--arena market` | 屋台の路地、時計広場を見渡せる高さ 3 m の桟敷、商店街 |
+| GROVE | SALTBLOOM / 海上温室 | 92 × 104 m | `--arena grove` | 育苗区画、3.75 m の観察回廊、温室沿いの散策路 |
+| PLANT | TIDECOIL / 潮力発電所 | 88 × 144 m | `--arena plant` | 橋脚の間、四方から上れる 3.375 m の整備橋、外周の点検路 |
+
+階段は通常の移動だけで上り下りできます。入口は各地区に 4 か所。段の正面の灯りが目印です。短い距離で相手と出会う道は中央の仕切りや橋脚の間にあり、外側の路面のラインをたどると遠くまで見渡せる直線に出ます。
 
 通信で朝市を選ぶ例は `./edge-client --arena market --realtime-room port-01` です。2人で部屋名と地区をそろえてください。地区が違うと **NO LINK** になります。タイトルに戻り、同じ地区で再参加できます。
 
-通信対戦では両方のクライアント、中継、試合サーバーを同じ版のものにそろえてください。地形が異なる旧版との混在を防ぐため、接続時に対戦用の通信バージョン（v3）を確認します。
+通信対戦では両方のクライアント、中継、試合サーバーを同じ版のものにそろえてください。地形が異なる旧版との混在を防ぐため、接続時に対戦用の通信バージョン（v4）を確認します。
 
 - **DUEL / VS CPU** はオレンジの港湾ロボットとの対戦です。**SETTINGS → CPU LEVEL** で EASY、NORMAL、HARD を切り替えます。EASY は見つかってからの猶予が長く、HARD は相手が早く反応します。初期値の NORMAL は従来と同じ強さです。体力、得点、制限時間はすべての難度で同じです。画面分割と通信対戦には影響しません。
 - **DUEL / SPLIT SCREEN** は1台の PC での同時対戦です。左画面が P1（青）、右画面が P2（オレンジ）です。P1 は通常のキーボードとマウス、P2 は次のキーかゲームパッドで操作します。キーボードの同時押し数に制限がある場合はゲームパッドを使ってください。
@@ -117,7 +119,7 @@ cargo run --locked --release -p edge-client -- --realtime-room port-01
 | `--preset low\|medium\|high` | 描画プリセット |
 | `--resolution-scale N` | 3D 描画解像度の倍率（0.5〜1.0） |
 | `--shadows off\|low\|high` | 平行光源の影の品質 |
-| `--view-distance M` | 描画距離（m） |
+| `--view-distance M` | 描画距離（m）。対戦では地区全体が収まる距離が下限です |
 | `--fps-limit N` | フレームレートの上限（0 は無制限） |
 | `--vsync true\|false` | 垂直同期 |
 | `--fov DEG` | 垂直視野角（度） |
@@ -141,7 +143,7 @@ cargo run --locked --release -p edge-client -- --realtime-room port-01
 
 共通の既定値は垂直同期オン、垂直視野角 80 度、1280 × 720 のウィンドウ表示です。影は Low で 1024 px・1 カスケード・最大 24 m、High で 2048 px・4 カスケード・最大 72 m です。影の距離は描画距離でも制限されます。
 
-3D は指定の倍率で描き、FXAA で輪郭を滑らかにします。分割プレイでは左右の視点に半幅ずつの画像を割り当てます。HUD はその上にウィンドウ解像度で描画します。ウィンドウをリサイズすると 3D の画像サイズも同じ倍率で更新します。FPS 上限と垂直同期を両方有効にすると、遅い方に従います。既定の描画距離はマップ全体を収められるため、距離による非表示は `--view-distance 10` で確認できます。
+3D は指定の倍率で描き、FXAA で輪郭を滑らかにします。分割プレイでは左右の視点に半幅ずつの画像を割り当てます。HUD はその上にウィンドウ解像度で描画します。ウィンドウをリサイズすると 3D の画像サイズも同じ倍率で更新します。FPS 上限と垂直同期を両方有効にすると、遅い方に従います。対戦では相手と遮蔽物が同時に見えるように、描画距離を地区の対角線以上に保ちます。低画質でも霧の濃さは共通で、遠くの荷物には簡略化したモデルを使います。練習場では指定した描画距離をそのまま使います。
 
 ### 設定ファイルの例
 
@@ -213,7 +215,7 @@ PostUpdate   足元の位置と目の高さを補間し、カメラ、的と HUD
 - [ ] 射撃の連射速度、反動と復帰、リロード、ヒットマーカーと的の反応が適切。`WeaponSpec::KESTREL`、`target.rs` の体力・復活と明滅時間、`hud.rs` の `HIT_MARKER_SECONDS`。
 - [ ] HUD の位置と文字が読みやすい。`hud.rs` の `spawn_hud` に位置・余白・文字サイズがある。
 - [ ] 1対1で得点すると右上に残り時間と得点の履歴が新しい順に3件まで表示され、結果画面でも確認できること。再戦時に前の試合の記録は残りません。
-- [ ] 影を `off`・`low`・`high` で比較し、`--view-distance 10` で遠い小物が消える。`settings.rs` の `apply_shadows` と `map.rs` の `cull_props`。
+- [ ] 影を `off`・`low`・`high` で比較し、練習場で `--view-distance 10` を使うと遠い小物が消える。対戦に切り替えると遠い小物も見える。`settings.rs` の `apply_shadows` と `map.rs` の `cull_props`。
 - [ ] `--resolution-scale 0.5` と `1.0` で 3D の精細さが変わり、リサイズしても HUD が読みやすい。`settings.rs` の `scene_image_size`。
 - [ ] `--fps-limit 30` と `0`、`--vsync true` と `false` を切り替えて測る。低スペック機でもリリースビルドで各プリセットの FPS を測る。`settings.rs` の `frame_wait`、`window`、`from_preset`。
 - [ ] 60 Hz を超える画面で、移動としゃがみ切り替え時の目の高さがなめらかに見える。`player.rs` の `SIM_HZ`、`present_player`、`present_camera` と `MoveTuning::DEFAULT` の `eye_height_speed`。
@@ -234,7 +236,9 @@ GitHub Actions の「Desktop」を手動で実行すると、Windows と Linux �
 
 必要な素材とファイル形式を検査し、`--smoke-test` で ZIP の展開と実行ファイルの `--help` まで確認します。描画や音声は実機で上の確認項目を試してください。開発用ファイルは同梱しません。素材を追加した場合は `tools/desktop/package.py` の一覧も更新します。
 
-`python3 tools/desktop/media.py` は FFmpeg で既存の港湾都市の設定画とメニュー曲・試合終盤曲を変換し、波形と固定シードのノイズで効果音を合成します。元素材の生成条件は `assets/concept/` と `assets/audio/` を参照してください。合成効果音に外部サンプルは使っていません。公開配布前に既存素材の利用条件と音を確認してください。
+`bash tools/maps/previews.sh` で 4 地区の背景画像をゲーム内で撮影できます。画面と 3D 描画環境が必要です。
+
+`python3 tools/desktop/media.py` は FFmpeg でメニュー曲・試合終盤曲を変換し、波形と固定シードのノイズで効果音を合成します。元素材の生成条件は `assets/audio/` を参照してください。合成効果音に外部サンプルは使っていません。公開配布前に既存素材の利用条件と音を確認してください。
 
 ## 効果音
 

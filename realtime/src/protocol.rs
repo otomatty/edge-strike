@@ -83,6 +83,7 @@ mod tests {
         for (protocol_version, tick_hz, max_players, id, expected) in [
             (duel::VERSION, 60, 2, 1, true),
             (PROTOCOL_VERSION, 60, 2, 0, false),
+            (3, 60, 2, 0, false), // 同じ地区名で旧地形を使う対戦サーバー。
             (duel::VERSION, 30, 2, 0, false),
             (duel::VERSION, 60, 8, 0, false),
             (duel::VERSION, 60, 2, 2, false),

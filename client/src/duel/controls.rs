@@ -96,8 +96,7 @@ impl Pilot {
         tuning: &MoveTuning,
     ) -> Self {
         Self {
-            route: (opponent == Opponent::Cpu && arena != Arena::Basin)
-                .then(|| Route::new(arena, world, tuning)),
+            route: (opponent == Opponent::Cpu).then(|| Route::new(arena, world, tuning)),
             ..default()
         }
     }

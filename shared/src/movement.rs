@@ -255,8 +255,14 @@ pub fn step(
 
     let target_y = finite_or(position.y + vertical_delta, position.y);
     let upwards = vertical_delta > 0.0;
-    let (end_y, blocked) = sweep_axis(position, target_y, 1, upwards, body, world);
-    position.y = end_y;
+    // 歩いて段を下りる間も接地を保つ。一段以内に床がないときは通常の落下量に戻す。
+    let probe_y = if can_step && !upwards {
+        target_y.min(position.y - STEP_HEIGHT)
+    } else {
+        target_y
+    };
+    let (end_y, blocked) = sweep_axis(position, probe_y, 1, upwards, body, world);
+    position.y = if blocked { end_y } else { target_y };
     if blocked {
         velocity.y = 0.0;
     }
@@ -270,6 +276,9 @@ pub fn step(
     }
 }
 
+/// 歩行と CPU 経路探索で許容する一段の高さ（m）。
+pub const STEP_HEIGHT: f32 = 0.20;
+
 /// 接触面から上・横・下の順に空間を確認し、実際に一段高い床があるときだけ上る。
 /// 空中やジャンプ中は呼ばず、斜め移動でも一刻みに二段は越えない。
 fn step_up(
@@ -279,12 +288,11 @@ fn step_up(
     body: Aabb,
     world: &CollisionWorld,
 ) -> Option<Vec3> {
-    const HEIGHT: f32 = 0.20;
     let distance = target - contact[axis];
     if distance == 0. || distance.abs() > body.max[axis] {
         return None;
     }
-    let (y, _) = sweep_axis(contact, contact.y + HEIGHT, 1, true, body, world);
+    let (y, _) = sweep_axis(contact, contact.y + STEP_HEIGHT, 1, true, body, world);
     let mut raised = contact.with_y(y);
     let (end, _) = sweep_axis(raised, target, axis, distance > 0., body, world);
     if end == contact[axis] {
@@ -727,6 +735,31 @@ mod tests {
         );
         assert_eq!(state.position.x, near.min.x - TUNING.radius);
         assert_eq!(state.velocity.x, 0.0);
+    }
+
+    #[test]
+    fn descent_follows_one_riser_without_snapping_jumps_or_drops() {
+        // あと 1 cm で足場を離れる。低い段は接地したまま、高い縁なら重力で落下する。
+        let leave = |height: f32, jump: bool| {
+            let ledge = Aabb::from_min_max(Vec3::new(-1., 0., 0.), Vec3::new(1., height, 2.));
+            let world = CollisionWorld {
+                boxes: vec![ledge],
+                ..Default::default()
+            };
+            let state = PlayerState {
+                position: Vec3::new(0., height, 0.01 - TUNING.radius),
+                ..grounded()
+            };
+            tick(state, MoveInput { jump, ..forward() }, &world)
+        };
+        let down = leave(STEP_HEIGHT, false);
+        assert!(down.position.z < -TUNING.radius && down.on_ground);
+        assert_eq!(down.position.y, 0.);
+        assert_eq!(down.velocity.y, 0.);
+        let fall = leave(0.21, false);
+        assert!(!fall.on_ground && fall.position.y > 0.20 && fall.velocity.y < 0.);
+        let leap = leave(0.15, true);
+        assert!(!leap.on_ground && leap.position.y > 0.15 && leap.velocity.y > 0.);
     }
 
     #[test]
