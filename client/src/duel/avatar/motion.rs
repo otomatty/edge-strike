@@ -195,23 +195,36 @@ impl Gait {
             let shoulder = torso + chest * arm_root.with_x(arm_root.x * fit.shoulder);
             let balance = self.airborne * (0.58 + s * 0.12);
             let swing = s * sway * (0.32 + 0.51 * run) * (1. - 0.72 * crouch);
-            let upper = Quat::from_rotation_y(0.17 * sway + s * 0.17 + twist * 0.1)
-                * Quat::from_rotation_z(s * (0.134 + 0.18 * crouch + balance))
-                * Quat::from_rotation_x(
-                    swing * (1. - 0.65 * flex) - 0.08 - 0.15 * run
-                        + (0.57 - s * 0.13) * flex
-                        + 0.16 * flinch
-                        + (0.42 + 0.18 * s * fit.stance) * crouch
-                        + idle * (0.12 * s * fit.stance + 0.02 * breath)
-                        - 0.1 * self.airborne,
-                );
+            // 静止時は片腕をベルトの前に寄せ、反対の手を腿のポケットから離す。
+            let ready = idle * (1. - crouch) * (1. - self.airborne) * (1. - flex);
+            let leading = 0.5 + 0.5 * s * fit.stance;
+            // しゃがみや横移動では肘を開き、腰をひねる方向へ腕を向ける。
+            let spread = 0.16
+                + 0.37 * crouch
+                + balance
+                + 0.15 * ready * leading
+                + (0.15 + 0.04 * heading.x.abs()) * moving * (1. - crouch);
+            let upper =
+                Quat::from_rotation_y(0.17 * sway + s * 0.17 + twist * (0.1 + 0.45 * moving))
+                    * Quat::from_rotation_z(s * spread)
+                    * Quat::from_rotation_x(
+                        swing * (1. - 0.65 * flex) - 0.08 - 0.15 * run
+                            + (0.57 - s * 0.13) * flex
+                            + 0.16 * flinch
+                            + (0.42 + 0.18 * s * fit.stance) * crouch
+                            + idle * (0.12 * s * fit.stance + 0.02 * breath)
+                            + ready * (0.06 + 0.15 * leading)
+                            - 0.1 * self.airborne,
+                    );
             let lower = upper
+                * Quat::from_rotation_y(s * 0.61 * ready * leading)
                 * Quat::from_rotation_x(
                     0.58 + 0.87 * run
                         + 0.57 * flex
                         + 0.35 * crouch
                         + 0.17 * self.airborne
-                        + idle * s * 0.17 * fit.stance,
+                        + idle * s * 0.17 * fit.stance
+                        + ready * (0.26 + 0.04 * leading),
                 );
             let elbow = shoulder + upper * (REST[side.elbow] - REST[side.upper]);
             let wrist = elbow + lower * (REST[side.wrist] - REST[side.elbow]);
