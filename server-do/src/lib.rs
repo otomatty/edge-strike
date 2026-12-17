@@ -8,6 +8,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use edge_shared::{
     constants::MAX_PLAYERS,
+    duel::Arena,
     protocol::duel::STATE_LEN,
     protocol::{PlayerId, ServerMessage, patch_snapshot_ack},
 };
@@ -111,8 +112,10 @@ fn parse_layout(value: &str) -> Option<Layout> {
     match value {
         "benchmark" => Some(Layout::Benchmark),
         "basin" => Some(Layout::Basin),
-        "duel" => Some(Layout::Duel),
-        _ => None,
+        _ => Arena::ALL
+            .into_iter()
+            .find(|arena| arena.room_key() == value)
+            .map(Layout::Duel),
     }
 }
 
@@ -131,7 +134,7 @@ fn parse_query(query: &str) -> Option<Settings> {
             return None;
         }
     }
-    (settings.layout != Layout::Duel || settings.tick_hz == edge_shared::duel::TICKS_PER_SECOND)
+    (settings.layout.arena().is_none() || settings.tick_hz == edge_shared::duel::TICKS_PER_SECOND)
         .then_some(settings)
 }
 
@@ -403,7 +406,7 @@ impl MatchRoom {
             }
             if let Some((id, settings)) = read_attachment(&ws)
                 // 対戦の途中状態は永続化しない。再起動後に同じ接続で試合を初期化しない。
-                && settings.layout != Layout::Duel
+                && settings.layout.arena().is_none()
                 && active.room.restore_player(id, settings)
             {
                 active.sockets[usize::from(id.0)] = Some(ws);
@@ -434,7 +437,7 @@ impl MatchRoom {
         if count >= active.room.settings.layout.capacity() {
             return Response::error("Room is full", 503);
         }
-        let settings = if count == 0 {
+        let settings = if count == 0 || active.room.settings.layout.arena().is_some() {
             let url = req.url()?;
             let Some(settings) = parse_query(url.query().unwrap_or_default()) else {
                 return Response::error("Invalid room settings", 400);
@@ -463,7 +466,9 @@ impl MatchRoom {
         } else {
             active.room.settings
         };
-        if settings.layout.version() != requested.layout.version()
+        // 入室要求と Hello の間に他の端末が部屋を確定する場合も、異なる地形を混ぜない。
+        if settings.layout.arena() != requested.layout.arena()
+            || settings.layout.version() != requested.layout.version()
             || active.duel.as_ref().is_some_and(|duel| !duel.waiting())
         {
             return server.close(Some(4003), Some("Room unavailable"));
@@ -487,11 +492,11 @@ impl MatchRoom {
             let _ = server.close(Some(1011), Some("Connection setup failed"));
             return Err(error);
         }
-        if settings.layout == Layout::Duel {
+        if let Some(arena) = settings.layout.arena() {
             let now = Date::now().as_millis();
             active
                 .duel
-                .get_or_insert_with(|| duel::Match::new(now))
+                .get_or_insert_with(|| duel::Match::new(now, arena))
                 .join(id, now);
         }
         active.sockets[usize::from(id.0)] = Some(server);
@@ -654,10 +659,19 @@ mod tests {
     #[test]
     fn parses_default_and_custom_settings() {
         assert_eq!(parse_query("hint=apac"), Some(Settings::default()));
+        for arena in Arena::ALL {
+            let key = arena.room_key();
+            let layout = parse_query(&format!("map={key}&tick_hz=60"))
+                .unwrap()
+                .layout;
+            assert_eq!(layout, Layout::Duel(arena));
+            assert_eq!(layout.as_str(), key);
+            assert!(parse_query(&format!("map={key}&tick_hz=30")).is_none());
+        }
         assert_eq!(parse_query("map=basin").unwrap().layout, Layout::Basin);
         assert_eq!(
             parse_query("map=duel&tick_hz=60").unwrap().layout,
-            Layout::Duel
+            Layout::Duel(Arena::Basin)
         );
         assert_eq!(parse_query("map=benchmark"), Some(Settings::default()));
         assert_eq!(

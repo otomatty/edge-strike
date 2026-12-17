@@ -1,9 +1,12 @@
 //! 練習、交代戦、ローカルと通信の1対1の開始と画面遷移。
 use crate::{
     ClientSet, SimSet,
-    duel::{DuelCue, DuelSession, Opponent, Room, SecondInput, advance_duel, collect_second},
+    duel::{
+        DuelCue, DuelSession, Opponent, ReadyFrames, Room, SecondInput, advance_duel,
+        collect_second,
+    },
     input::{CursorGrab, LookAngles, PlayerIntent},
-    map::{DuelCollision, MapCollision, SpawnPoint},
+    map::{DuelCollision, MapCollision, SelectedArena, SpawnPoint},
     player::{MoveTuningRes, Player, SIM_HZ, SimState, SimTick, ViewKick},
     target::{Target, TargetHit, TargetHome},
     weapon::Weapon,
@@ -47,6 +50,13 @@ pub struct Round {
 }
 
 impl Round {
+    pub(crate) fn loading(&self, frames: Option<&ReadyFrames>) -> bool {
+        // 通信対戦は準備中も接続処理を進め、従来どおりサーバーに開始を委ねる。
+        self.screen == Screen::Playing
+            && !self.duel().is_some_and(|s| s.opponent == Opponent::Online)
+            && frames.is_some_and(|f| !f.ready())
+    }
+
     pub fn duel(&self) -> Option<&DuelSession> {
         match &self.game {
             Game::Duel(duel) => Some(duel),
@@ -149,12 +159,12 @@ fn join_from_cli(mut starts: MessageWriter<Start>) {
     starts.write(Start::Duel(Opponent::Online));
 }
 
-fn practice(round: Res<Round>) -> bool {
-    round.screen == Screen::Playing && round.duel().is_none()
+fn practice(round: Res<Round>, frames: Option<Res<ReadyFrames>>) -> bool {
+    round.duel().is_none() && playing(round, frames)
 }
 
-fn playing(round: Res<Round>) -> bool {
-    round.screen == Screen::Playing
+fn playing(round: Res<Round>, frames: Option<Res<ReadyFrames>>) -> bool {
+    round.screen == Screen::Playing && !round.loading(frames.as_deref())
 }
 
 fn pause(
@@ -178,15 +188,18 @@ fn pause(
     }
 }
 
+type StartWorld<'w> = (
+    Res<'w, SpawnPoint>,
+    Res<'w, MapCollision>,
+    ResMut<'w, DuelCollision>,
+    Res<'w, MoveTuningRes>,
+    Res<'w, SelectedArena>,
+);
+
 pub(crate) fn begin(
     (mut starts, room): (MessageReader<Start>, Option<Res<Room>>),
     mut round: ResMut<Round>,
-    (spawn, collision, basin, tuning): (
-        Res<SpawnPoint>,
-        Res<MapCollision>,
-        Res<DuelCollision>,
-        Res<MoveTuningRes>,
-    ),
+    (spawn, collision, mut duel_world, tuning, arena): StartWorld,
     mut player: Single<&mut SimState, With<Player>>,
     mut targets: Query<(&mut Target, &TargetHome)>,
     (mut look, mut kick, mut tick): (ResMut<LookAngles>, ResMut<ViewKick>, ResMut<SimTick>),
@@ -208,7 +221,14 @@ pub(crate) fn begin(
             Start::Versus => Game::Turns(None),
             Start::Next => Game::Turns(Some(round.score)),
             Start::Duel(opponent) => {
-                Game::Duel(Box::new(DuelSession::new(*opponent, room, &basin, &tuning)))
+                duel_world.0 = arena.0.site().collision();
+                Game::Duel(Box::new(DuelSession::new(
+                    *opponent,
+                    arena.0,
+                    room,
+                    &duel_world,
+                    &tuning,
+                )))
             }
         },
         best: round.best,

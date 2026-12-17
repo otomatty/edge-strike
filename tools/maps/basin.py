@@ -7,7 +7,16 @@ OUTPUT = ROOT / "shared/src/duel/basin/layout.rs"
 
 
 def vector(values):
-    return "[" + ", ".join(str(float(v)) for v in values) + "]"
+    # 浮動小数点の端数が Rust の配置表に残らないよう、0.1 mm にそろえる。
+    return "[" + ", ".join(str(round(float(v), 4)) for v in values) + "]"
+
+
+def steps(edge, count, height):
+    """踊り場の端から外側へ、各段の中心と上端を返す。最上段は踊り場そのもの。"""
+    assert edge != 0 and count > 1 and 0 < height / count <= 0.20
+    stride = 0.5 if edge > 0 else -0.5
+    for i in range(1, count):
+        yield edge + (i - 0.5) * stride, height * (count - i) / count
 
 
 def layout():
@@ -28,51 +37,88 @@ def layout():
             point = vector([sign * x, y, sign * z])
             props.append(f"    PropDef {{ kind: PropKind::{kind}, position: Vec3::from_array({point}), quarter_turns: {rotation} }},")
 
-    # 岸壁と出撃地点の色帯。各陣地の背後にも退避できる余白を取る。
-    box("Floor", (-16, -0.2, -16), (16, 0, 16), False)
-    box("Seawall", (-16, 0, 15.6), (16, 4.2, 16))
-    box("Seawall", (15.6, 0, -15.6), (16, 4.2, 15.6))
-    box("Blue", (-16, 4.2, 15.6), (16, 4.6, 16))
-    box("Blue", (-4.5, 0, 15.4), (4.5, 3.2, 15.6))
-    box("Light", (-3.6, 2.6, 15.35), (3.6, 2.8, 15.4))
+    # 外周を48 × 56 mに広げる。出発地点の背後から両側の荷役回廊へ抜けられる。
+    box("Floor", (-24, -0.2, -28), (24, 0, 28), False)
+    box("Seawall", (-24, 0, 27.6), (24, 4.6, 28))
+    box("Seawall", (23.6, 0, -27.6), (24, 4.6, 27.6))
+    box("Blue", (-24, 4.6, 27.6), (24, 5.0, 28))
+    box("Blue", (-4.5, 0, 27.4), (4.5, 3.3, 27.6))
+    box("Light", (-3.6, 2.67, 27.35), (3.6, 2.87, 27.4))
+    # 搬入口。柱を抜けると中央棟と二つのクレーンが同時に見える。
+    box("Awning", (-5.8, 4.8, 11.35), (5.8, 5.46, 22.3))
+    for x in (-4.95, 4.95):
+        for z in (13, 20.8):
+            box("Pillar", (x - 0.4, 0, z - 0.55), (x + 0.4, 4.8, z + 0.55))
     for x in (-1.8, 1.7):
-        box("Stripe", (x, 0.002, 9), (x + 0.1, 0.006, 13))
-    box("Stripe", (-1.8, 0.002, 9), (1.8, 0.006, 9.10))
+        box("Stripe", (x, 0.002, 14), (x + 0.1, 0.006, 18))
+    box("Stripe", (-1.8, 0.002, 14), (1.8, 0.006, 14.1))
+    box("Terminal", (7.0, 0, 20.7), (15.2, 5.4, 26.4))
+    box("Skid", (-13.6, 0, 21.5), (-10, 1.3, 23.6))
+    prop("ContainerSteel", -7.7, 0, 21.8, 1)
+    prop("CrateWood", -10.7, 0, 20.7)
+    prop("DrumMetal", 6.8, 0, 19.4)
 
-    # 中央の制御棟。出撃直後の直線を遮り、左右の低い通路へ誘導する。
-    box("Frame", (-1.5, 0, -1.25), (1.5, 2.8, 1.25), False)
-    box("Crane", (-1.65, 2.8, -1.4), (1.65, 3.15, 1.4), False)
-    box("Light", (-1.2, 2.2, 1.25), (1.2, 2.42, 1.28))
-    box("Blue", (-0.50, 0, 1.25), (0.50, 1.76, 1.33))
+    # 中央の制御棟。角を落とした展望室と左右に張り出す庇が目印。
+    box("Frame", (-1.92, 0, -1.62), (1.92, 3.55, 1.62), False)
+    box("Awning", (-2.78, 3.55, -2.58), (2.78, 4.02, 2.58), False)
+    box("Terminal", (-2.43, 4.02, -2.04), (2.43, 7.24, 2.04), False)
+    box("Light", (-1.34, 2.64, 1.62), (1.34, 2.83, 1.66))
+    box("Blue", (-0.72, 0, 1.62), (0.72, 2.48, 1.76))
     for x in (-3.0, 2.91):
-        for z in (1, 3, 5, 7):
+        for z in range(1, 14, 2):
             box("Stripe", (x, 0.002, z), (x + 0.09, 0.006, z + 1.0))
-    prop("ContainerSteel", -6.6, 0, 5.0, 1)
-    prop("WallConcrete", 5.8, 0, 8.6)
-    prop("SandbagWall", 5.3, 0, 3.4)
-    prop("BarrierConcrete", -4.2, 0, 10.9, 1)
-    prop("DrumMetal", 7.7, 0, 9.8)
-    prop("CrateWood", -7.8, 0, 11.2)
-    prop("CrateWood", -8.85, 0, 11.2)
-    prop("CrateWood", -7.8, 1, 11.2)
+    # 低い荷台・縦積みの貨物・ガラス張りの入出庫棟を別の輪郭で並べる。
+    prop("ContainerSteel", -6.85, 0, 5.4, 1)
+    prop("ContainerSteel", -6.85, 2.59, 5.4, 3)
+    box("Skid", (-8.7, 0, 9.55), (-5.6, 1.32, 11.15))
+    box("Terminal", (5.45, 0, 7.7), (9.65, 4.8, 12.7))
+    prop("SandbagWall", 5.5, 0, 3.6)
+    prop("BarrierConcrete", 4.9, 0, 6.85)
+    prop("CrateWood", 8.7, 0, 5.9)
+    prop("CrateWood", 8.7, 1, 5.9, 1)
+    prop("DrumMetal", -5.05, 0, 10.4)
+    prop("WallConcrete", -8, 0, 15.8)
+    prop("BarrierConcrete", 7.25, 0, 16.8, 1)
 
-    # 両岸の荷役デッキ。0.6 mずつジャンプで上り、反対側へ抜けられる。
-    box("Deck", (10, 0, -7), (15.6, 1.8, 7))
+    # 仕切りを片側ずつずらし、制御棟を回る近道と直線の回廊を分ける。
+    box("Partition", (4.1, 0, 1.65), (7.65, 2.35, 2.06))
+    box("Partition", (8.95, 0, -0.7), (9.4, 2.15, 2.5))
+
+    # 内側の荷台は 0.6 m 刻み。外側はジャンプせず階段で荷台につながる。
+    box("Deck", (10.35, 0, -7), (16.4, 1.8, 7))
     for low, high in ((7, 10), (-10, -7)):
-        box("Deck", (10, 0, low), (15.6, 1.2, high))
+        box("Deck", (10.35, 0, low), (13.5, 1.2, high))
     for low, high in ((10, 13), (-13, -10)):
-        box("Deck", (10, 0, low), (15.6, 0.6, high))
-    box("Stripe", (10.05, 1.801, -7), (10.20, 1.81, 7))
-    prop("BarrierConcrete", 11.5, 1.8, 4.2, 1)
-    prop("CrateWood", 14.3, 1.8, -4.5)
-    # ティール色の骨組みと黄色のガントリー。通路の頭上は開けておく。
-    for x in (10.5, 14.6):
-        box("Frame", (x, 1.8, -0.45), (x + 0.65, 7.5, 0.45))
-    box("Crane", (8, 7.5, -0.68), (16, 8.4, 0.68))
-    box("Frame", (12.1, 8.4, -0.65), (14.6, 9.7, 0.65))
-    box("Light", (12.08, 8.7, -0.66), (14.61, 9.3, 0.66))
-    box("Frame", (8.4, 5.9, -0.08), (8.55, 7.5, 0.08))
-    box("Crane", (7.65, 5.15, -0.55), (9.3, 5.9, 0.55))
+        box("Deck", (10.35, 0, low), (13.5, 0.6, high))
+    for edge in (-7, 7):
+        for z, height in steps(edge, 12, 1.8):
+            box("Step", (13.5, 0, z - 0.25), (16.4, height, z + 0.25))
+    for x in (10.4, 16.2):
+        box("Stripe", (x, 1.801, -7), (x + 0.15, 1.81, 7))
+    prop("BarrierConcrete", 11.35, 1.8, 4.2, 1)
+    prop("CrateWood", 11.9, 1.8, -4.5)
+    for x in (10.72, 15.32):
+        box("Frame", (x, 1.8, -0.54), (x + 0.74, 8.25, 0.54))
+    box("Crane", (8, 8.25, -0.78), (18.5, 9.28, 0.78))
+    box("Frame", (12.1, 9.28, -0.75), (15.1, 10.75, 0.75))
+    box("Light", (12.08, 9.6, -0.76), (15.12, 10.31, 0.76))
+    box("Frame", (8.7, 6.4, -0.08), (8.85, 8.25, 0.08))
+    box("Crane", (7.85, 5.65, -0.55), (9.7, 6.4, 0.55))
+
+    # 東西の回廊。両端の広場とデッキの間に一周できる道を通す。
+    box("Awning", (16.65, 4.15, -11.8), (23.6, 4.87, 11.8))
+    for z in (-10.2, -3.25, 3.25, 10.2):
+        for x in (17.35, 22.95):
+            box("Pillar", (x - 0.37, 0, z - 0.5), (x + 0.37, 4.15, z + 0.5))
+    box("Skid", (21.34, 0, 0.6), (23.4, 1.26, 2.25))
+    box("Skid", (17.0, 0, -7.3), (18.6, 1.12, -4.7))
+    box("Stripe", (19.91, 0.002, -24.5), (20.09, 0.006, 24.5))
+    box("Terminal", (13.7, 0, 15.65), (18.7, 4.3, 20.0))
+    prop("ContainerSteel", 22.2, 0, 18.3, 1)
+    prop("CrateWood", 14.3, 0, -18.1)
+    prop("WallConcrete", 17.1, 0, -16.0)
+    prop("BarrierConcrete", 17.85, 0, -23.0)
+    prop("ContainerSteel", 11.7, 0, -16.7, 1)
 
     return "\n".join([
         "// tools/maps/basin.py で生成。手で変更しない。",
@@ -80,8 +126,8 @@ def layout():
         "",
         "#[rustfmt::skip]",
         "pub const SPAWNS: [Spawn; 2] = [",
-        "    Spawn { position: Vec3::new(0.0, 0.0, 11.0), yaw: 0.0 },",
-        "    Spawn { position: Vec3::new(0.0, 0.0, -11.0), yaw: std::f32::consts::PI },",
+        "    Spawn { position: Vec3::new(0.0, 0.0, 16.0), yaw: 0.0 },",
+        "    Spawn { position: Vec3::new(0.0, 0.0, -16.0), yaw: std::f32::consts::PI },",
         "];",
         "",
         "#[rustfmt::skip]",

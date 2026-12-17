@@ -173,12 +173,18 @@ pub(super) fn update(
                 } else if local && round.seconds() > 54 {
                     "P2    ARROWS   /   IJKL   /   U   FIRE".into()
                 } else {
-                    format!("FIRST TO {SCORE_LIMIT}     /     PORT DUEL")
+                    format!(
+                        "FIRST TO {SCORE_LIMIT}     /     {}",
+                        crate::map::SelectedArena(duel.arena).title()
+                    )
                 }
             }
             Display::Vitals(_) if waiting.is_some() => {
                 if grab.0 {
-                    "PORT DUEL    /    1 v 1    /    60 SEC".into()
+                    format!(
+                        "{}    /    1 v 1    /    60 SEC",
+                        crate::map::SelectedArena(duel.arena).title()
+                    )
                 } else {
                     "CLICK TO PLAY    /    1 v 1    /    60 SEC".into()
                 }

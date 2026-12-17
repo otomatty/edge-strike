@@ -293,6 +293,9 @@ pub struct PreferredRelay(pub edge_realtime::Endpoint);
 #[derive(Parser, Debug)]
 #[command(name = "edge-strike")]
 pub struct Cli {
+    /// 対戦地区を選ぶ。練習・交代戦は練習場を使用
+    #[arg(long, default_value = "basin", value_name = "basin|market|grove|plant")]
+    pub arena: crate::map::SelectedArena,
     /// この部屋で通信対戦を開始する
     #[arg(long, value_name = "NAME")]
     realtime_room: Option<crate::duel::Room>,
@@ -546,7 +549,12 @@ pub struct GraphicsApplyPlugin;
 impl Plugin for GraphicsApplyPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, apply_camera_graphics.after(spawn_camera))
-            .add_systems(Update, resize_scene_image)
+            .add_systems(
+                PostUpdate,
+                resize_scene_images
+                    .after(crate::ClientSet::Present)
+                    .before(bevy::camera::CameraUpdateSystems),
+            )
             .add_systems(
                 Update,
                 (apply_window, apply_shadows).run_if(resource_changed::<Settings>),
@@ -616,33 +624,47 @@ fn apply_camera_graphics(
     mut commands: Commands,
     settings: Res<Settings>,
     window: Single<&Window, With<PrimaryWindow>>,
-    camera: Single<(&mut Camera, &mut Projection, &mut RenderTarget), With<PlayerCamera>>,
+    camera: Single<(Entity, &mut Camera, &mut Projection), With<PlayerCamera>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let (mut camera, mut projection, mut target) = camera.into_inner();
+    let (entity, mut camera, mut projection) = camera.into_inner();
     let graphics = &settings.graphics;
     if let Projection::Perspective(perspective) = &mut *projection {
         perspective.far = graphics.view_distance;
     }
     camera.order = -2;
-    // 等倍でも左右の描画を1枚の画像に合成してから UI に渡す。
-    // 同じウィンドウへ3台目のカメラで全画面の HUD を描くと左の視点が消える。
     let size = scene_image_size(&window, graphics.resolution_scale);
+    let target = scene_target(&mut commands, &mut images, size);
+    commands.entity(entity).insert(target);
+    // このカメラは描画済みの画面と UI の合成だけに使う。
+    commands.spawn((Camera2d, IsDefaultUiCamera, Msaa::Off));
+}
+
+#[derive(Component)]
+struct ScenePanel(Entity);
+
+/// 視点ごとに独立した画像を持ち、輪郭処理や空の描画もその範囲だけで完結させる。
+pub(crate) fn scene_target(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    size: UVec2,
+) -> impl Bundle + use<> {
     let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
     image.copy_on_resize = false;
     let image = images.add(image);
-    *target = RenderTarget::Image(image.clone().into());
-    commands.spawn((Camera2d, IsDefaultUiCamera));
-    commands.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            width: percent(100),
-            height: percent(100),
-            ..default()
-        },
-        ImageNode::new(image),
-        GlobalZIndex(-1),
-    ));
+    let panel = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                display: Display::None,
+                height: percent(100),
+                ..default()
+            },
+            ImageNode::new(image.clone()),
+            GlobalZIndex(-1),
+        ))
+        .id();
+    (RenderTarget::Image(image.into()), ScenePanel(panel))
 }
 
 fn scene_image_size(window: &Window, scale: f32) -> UVec2 {
@@ -652,32 +674,65 @@ fn scene_image_size(window: &Window, scale: f32) -> UVec2 {
         .max(UVec2::ONE)
 }
 
-fn resize_scene_image(
+fn resize_scene_images(
     settings: Res<Settings>,
     window: Single<&Window, With<PrimaryWindow>>,
-    camera: Single<(&RenderTarget, &mut Projection), With<PlayerCamera>>,
+    mut views: Query<(&ScenePanel, &Camera, &mut Projection, Has<PlayerCamera>)>,
+    mut panels: Query<(&mut Node, &ImageNode)>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let (target, mut projection) = camera.into_inner();
-    let RenderTarget::Image(target) = target else {
-        return;
+    let full = scene_image_size(&window, settings.graphics.resolution_scale);
+    let split = views
+        .iter()
+        .any(|(_, camera, _, main)| !main && camera.is_active);
+    let playing = views
+        .iter()
+        .any(|(_, camera, _, main)| main && camera.is_active);
+    let sizes = if split {
+        // 奇数幅の残りの1ピクセルを右側へ。最小化の途中でも幅 0 は作らない。
+        [
+            full.with_x((full.x / 2).max(1)),
+            full.with_x(full.x.div_ceil(2)),
+        ]
+    } else {
+        // 1人用に戻ったら、2人目の使わない大きな画像を解放する。
+        [full, UVec2::ONE]
     };
-    if window.physical_width() == 0 || window.physical_height() == 0 {
-        return;
-    }
-    let size = scene_image_size(&window, settings.graphics.resolution_scale);
-    if images
-        .get(&target.handle)
-        .is_some_and(|image| image.size() != size)
-        && let Some(mut image) = images.get_mut(&target.handle)
-    {
-        image.resize(Extent3d {
-            width: size.x,
-            height: size.y,
-            depth_or_array_layers: 1,
-        });
-        // 画像の変更イベントを待たず、同じフレームでカメラの描画範囲を更新する。
-        projection.set_changed();
+    for (panel, camera, mut projection, main) in &mut views {
+        let Ok((mut node, target)) = panels.get_mut(panel.0) else {
+            continue;
+        };
+        let display = if camera.is_active {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        if !playing || window.physical_width() == 0 || window.physical_height() == 0 {
+            continue;
+        }
+        let left = if main { percent(0) } else { percent(50) };
+        let width = if split { percent(50) } else { percent(100) };
+        if node.width != width || node.left != left {
+            node.width = width;
+            node.left = left;
+        }
+        let size = sizes[usize::from(!main)];
+        if images
+            .get(&target.image)
+            .is_some_and(|image| image.size() != size)
+            && let Some(mut image) = images.get_mut(&target.image)
+        {
+            image.resize(Extent3d {
+                width: size.x,
+                height: size.y,
+                depth_or_array_layers: 1,
+            });
+            // 画像の変更イベントを待たず、同じフレームで射影も更新する。
+            projection.set_changed();
+        }
     }
 }
 
@@ -940,6 +995,66 @@ mod tests {
                     .unwrap(),
                 RenderTarget::Window(_)
             ));
+        }
+    }
+
+    #[test]
+    fn split_views_are_independent_and_fit_odd_sized_windows() {
+        let mut app = App::new();
+        let mut settings = Settings::default();
+        settings.graphics.resolution_scale = 1.;
+        app.insert_resource(settings)
+            .init_resource::<Assets<Image>>()
+            .add_systems(Startup, (spawn_camera, apply_camera_graphics).chain())
+            .add_systems(
+                PostStartup,
+                |mut commands: Commands, mut images: ResMut<Assets<Image>>| {
+                    let target = scene_target(&mut commands, &mut images, UVec2::ONE);
+                    commands.spawn((Camera3d::default(), target));
+                },
+            )
+            .add_systems(Update, resize_scene_images);
+        let window = Window {
+            resolution: WindowResolution::new(961, 540),
+            ..default()
+        };
+        app.world_mut().spawn((window, PrimaryWindow));
+        app.update();
+        let world = app.world_mut();
+        let second = world
+            .query_filtered::<Entity, (With<ScenePanel>, Without<PlayerCamera>)>()
+            .single(world)
+            .unwrap();
+        for split in [true, false, true] {
+            app.world_mut().get_mut::<Camera>(second).unwrap().is_active = split;
+            app.update();
+            let world = app.world_mut();
+            let mut views = world.query::<(&ScenePanel, &RenderTarget, Has<PlayerCamera>)>();
+            let images = world.resource::<Assets<Image>>();
+            let mut seen = Vec::new();
+            for (panel, target, main) in views.iter(world) {
+                let RenderTarget::Image(target) = target else {
+                    panic!()
+                };
+                assert_eq!(
+                    world.get::<ImageNode>(panel.0).unwrap().image,
+                    target.handle
+                );
+                let expected = match (main, split) {
+                    (true, false) => UVec2::new(961, 540),
+                    (true, true) => UVec2::new(480, 540),
+                    (false, true) => UVec2::new(481, 540),
+                    (false, false) => UVec2::ONE,
+                };
+                assert_eq!(images.get(&target.handle).unwrap().size(), expected);
+                let panel = world.get::<Node>(panel.0).unwrap();
+                assert_eq!(panel.display != Display::None, main || split);
+                assert_eq!(panel.left, if main { percent(0) } else { percent(50) });
+                assert_eq!(panel.width, if split { percent(50) } else { percent(100) });
+                seen.push(target.handle.id());
+            }
+            assert_eq!(seen.len(), 2);
+            assert_ne!(seen[0], seen[1]);
         }
     }
 

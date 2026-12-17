@@ -84,6 +84,7 @@ fn roundtrip_keeps_both_fighters_and_reverses_only_the_local_view() {
     let mut cues = [Cues::default(); 2];
     cues[0].record(&events, 0);
     let state = State {
+        arena: Arena::Basin,
         tick: 82,
         phase: Phase::Playing,
         ack: [51, 72],
@@ -110,7 +111,7 @@ fn roundtrip_keeps_both_fighters_and_reverses_only_the_local_view() {
     let mut trailing = bytes.clone();
     trailing.push(0);
     assert!(State::decode(&trailing).is_err());
-    for at in [0, 5, 9, 19, STATE_LEN - 1] {
+    for at in [0, 5, 9, 19, STATE_LEN - 2, STATE_LEN - 1] {
         let mut invalid = bytes.clone();
         invalid[at] = 255;
         assert!(State::decode(&invalid).is_err(), "{at}");

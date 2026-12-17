@@ -4,7 +4,7 @@ use std::{f32::consts::TAU, mem};
 
 use edge_shared::{
     constants::{DEFAULT_TICK_HZ, MAX_PLAYERS, TICK_RATES_HZ},
-    duel::{basin, body_contact},
+    duel::{Arena, basin, body_contact},
     hit::{self, Aabb, Ray},
     movement::{self, CollisionWorld, MoveTuning},
     protocol::{
@@ -47,7 +47,7 @@ pub(super) enum Layout {
     #[default]
     Benchmark,
     Basin,
-    Duel,
+    Duel(Arena),
 }
 
 impl Layout {
@@ -55,13 +55,20 @@ impl Layout {
         match self {
             Self::Benchmark => "benchmark",
             Self::Basin => "basin",
-            Self::Duel => "duel",
+            Self::Duel(arena) => arena.room_key(),
+        }
+    }
+
+    pub(super) fn arena(self) -> Option<Arena> {
+        match self {
+            Self::Duel(arena) => Some(arena),
+            _ => None,
         }
     }
 
     pub(super) fn version(self) -> u16 {
         match self {
-            Self::Duel => edge_shared::protocol::duel::VERSION,
+            Self::Duel(_) => edge_shared::protocol::duel::VERSION,
             _ => edge_shared::constants::PROTOCOL_VERSION,
         }
     }
@@ -69,7 +76,7 @@ impl Layout {
     pub(super) fn capacity(self) -> usize {
         match self {
             Self::Benchmark => MAX_PLAYERS,
-            Self::Basin | Self::Duel => basin::SPAWNS.len(),
+            Self::Basin | Self::Duel(_) => basin::SPAWNS.len(),
         }
     }
 }
@@ -157,8 +164,9 @@ impl Player {
                 let (sin, cos) = angle.sin_cos();
                 (angle, [8.0 * sin, 0.0, 8.0 * cos], None)
             }
-            Layout::Basin | Layout::Duel => {
-                let spawn = basin::SPAWNS[usize::from(id.0)];
+            Layout::Basin | Layout::Duel(_) => {
+                let spawn =
+                    settings.layout.arena().unwrap_or_default().site().spawns[usize::from(id.0)];
                 let body = movement::PlayerState {
                     position: spawn.position,
                     on_ground: true,
@@ -300,7 +308,8 @@ impl Room {
         let empty = self.player_count() == 0;
         let active = if empty { settings } else { self.settings };
         if !active.valid()
-            || (active.layout == Layout::Duel
+            || active.layout.arena() != settings.layout.arena()
+            || (active.layout.arena().is_some()
                 && active.tick_hz != edge_shared::duel::TICKS_PER_SECOND)
             || usize::from(id.0) >= active.layout.capacity()
         {
@@ -474,6 +483,25 @@ mod tests {
         player.state.yaw = yaw;
         if let Some(history) = &mut player.history {
             *history = PositionHistory::new(position);
+        }
+    }
+
+    #[test]
+    fn district_is_locked_until_the_room_empties() {
+        let settings = |arena| Settings {
+            layout: Layout::Duel(arena),
+            tick_hz: 60,
+            ..Default::default()
+        };
+        let mut room = Room::default();
+        for arena in Arena::ALL {
+            let id = room.join(settings(arena)).unwrap();
+            for alternate in Arena::ALL.into_iter().filter(|&a| a != arena) {
+                assert_eq!(room.join(settings(alternate)), None);
+            }
+            let other = room.join(settings(arena)).unwrap();
+            room.leave(id);
+            room.leave(other);
         }
     }
 

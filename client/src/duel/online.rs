@@ -5,7 +5,7 @@ use super::DuelCue;
 use bevy::prelude::Resource;
 use edge_realtime::Endpoint;
 use edge_shared::{
-    duel::{Duel, Input, TICKS_PER_SECOND},
+    duel::{Arena, Duel, Input, TICKS_PER_SECOND},
     movement::{self, CollisionWorld, MoveInput, MoveTuning, PlayerState},
     protocol::duel::{Command, Cues, Phase, State},
 };
@@ -32,11 +32,12 @@ impl Room {
         &self.relay
     }
 
-    fn url(&self) -> String {
+    fn url(&self, arena: Arena) -> String {
         format!(
-            "{}/room/{}/ws?map=duel&tick_hz=60&timer=timeout",
+            "{}/room/{}/ws?map={}&tick_hz=60&timer=timeout",
             self.relay.as_str(),
-            self.name
+            self.name,
+            arena.room_key()
         )
     }
 }
@@ -133,9 +134,9 @@ pub(super) struct Presentation {
 }
 
 impl Online {
-    pub fn connect(room: &Room) -> Self {
+    pub fn connect(room: &Room, arena: Arena) -> Self {
         Self {
-            network: Network::connect(room),
+            network: Network::connect(room, arena),
             room: room.clone(),
             status: Status::Connecting,
             replica: Replica::default(),

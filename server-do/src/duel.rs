@@ -1,6 +1,6 @@
 //! 1試合の時間と2人の入力を管理する。状態を進めるのは DO のタイマーだけ。
 use edge_shared::{
-    duel::{Duel, Input, TICKS_PER_SECOND, TIME_LIMIT, basin},
+    duel::{Arena, Duel, Input, TICKS_PER_SECOND, TIME_LIMIT},
     movement::{CollisionWorld, MoveTuning},
     protocol::{
         PlayerId,
@@ -60,12 +60,14 @@ pub(super) struct Match {
 }
 
 impl Match {
-    pub(super) fn new(now: u64) -> Self {
-        let world = basin::collision();
-        let game = Duel::new(basin::SPAWNS, &world, &MoveTuning::DEFAULT);
+    pub(super) fn new(now: u64, arena: Arena) -> Self {
+        let site = arena.site();
+        let world = site.collision();
+        let game = Duel::new(site.spawns, &world, &MoveTuning::DEFAULT);
         Self {
             world,
             state: State {
+                arena,
                 tick: 0,
                 phase: Phase::Waiting,
                 game,
