@@ -2,7 +2,7 @@ use super::*;
 use edge_shared::{duel::Outcome, movement::MoveInput, weapon::WeaponInput};
 
 fn joined() -> Match {
-    let mut game = Match::new(0, Arena::Basin);
+    let mut game = Match::new(0, Arena::Basin, false);
     for id in [PlayerId(0), PlayerId(1)] {
         game.join(id, 0);
     }
@@ -12,7 +12,7 @@ fn joined() -> Match {
 #[test]
 fn every_room_uses_the_same_site_for_play_and_replication() {
     for arena in Arena::ALL {
-        let game = Match::new(0, arena);
+        let game = Match::new(0, arena, false);
         let site = arena.site();
         assert_eq!(game.world, site.collision());
         let mut packet = Vec::new();
@@ -177,12 +177,40 @@ fn first_press_is_applied_once_for_both_seats_regardless_of_arrival_order() {
         game.receive(PlayerId(first), command, 10);
         let waiting = game.advance(1, 20).unwrap();
         assert_eq!(waiting.phase, Phase::Waiting);
-        assert_eq!(waiting.ack, [0, 0]);
+        assert_eq!(waiting.ack, [0; 4]);
         game.receive(PlayerId(1 - first), command, 30);
         for (tick, now) in [(2, 30), (3, 50)] {
             let state = game.advance(tick, now).unwrap();
-            assert_eq!(state.ack, [1, 1]);
-            assert_eq!(state.cues.map(|cue| cue.fired), [1, 1]);
+            assert_eq!(state.ack, [1, 1, 0, 0]);
+            assert_eq!(state.cues.map(|cue| cue.fired), [1, 1, 0, 0]);
         }
     }
+}
+
+#[test]
+fn squad_needs_four_fresh_seats_and_abandons_on_disconnect_in_play() {
+    let mut game = Match::new(0, Arena::Plant, true);
+    for id in 0..3 {
+        game.join(PlayerId(id), 0);
+        assert!(game.receive(PlayerId(id), frame(Input::default()), 0));
+    }
+    let state = game.advance(1, 3200).unwrap();
+    assert_eq!(state.phase, Phase::Waiting);
+    assert_eq!(state.game.seconds(), TIME_LIMIT);
+    assert_eq!(state.joined, 7);
+    game.leave(PlayerId(2), 3300);
+    game.join(PlayerId(3), 3300);
+    game.receive(PlayerId(3), frame(Input::default()), 3300);
+    assert_eq!(game.advance(2, 3310).unwrap().joined, 0b1011);
+    game.join(PlayerId(2), 3320);
+    assert_eq!(game.advance(3, 3330).unwrap().phase, Phase::Waiting);
+    assert!(game.receive(PlayerId(2), frame(Input::default()), 3331));
+    let state = game.advance(4, 3335).unwrap();
+    assert_eq!(state.phase, Phase::Playing);
+    assert_eq!(state.ack, [1; 4]);
+    assert_eq!(state.joined, 15);
+    game.leave(PlayerId(3), 3380);
+    assert_eq!(game.advance(5, 3400).unwrap().phase, Phase::Abandoned);
+    assert!(!game.waiting());
+    assert!(game.advance(6, 3380 + FINAL_MS).is_none());
 }

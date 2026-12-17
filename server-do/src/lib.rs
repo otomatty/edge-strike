@@ -9,7 +9,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 use edge_shared::{
     constants::MAX_PLAYERS,
     duel::Arena,
-    protocol::duel::STATE_LEN,
+    protocol::duel::{SQUAD_STATE_LEN, STATE_LEN},
     protocol::{PlayerId, ServerMessage, patch_snapshot_ack},
 };
 use worker::wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
@@ -115,7 +115,13 @@ fn parse_layout(value: &str) -> Option<Layout> {
         _ => Arena::ALL
             .into_iter()
             .find(|arena| arena.room_key() == value)
-            .map(Layout::Duel),
+            .map(Layout::Duel)
+            .or_else(|| {
+                Arena::ALL
+                    .into_iter()
+                    .find(|a| a.squad_key() == value)
+                    .map(Layout::Squad)
+            }),
     }
 }
 
@@ -331,7 +337,11 @@ impl ActiveRoom {
                 }
                 return;
             };
-            let mut bytes = Vec::with_capacity(STATE_LEN);
+            let mut bytes = Vec::with_capacity(if frame.game.is_squad() {
+                SQUAD_STATE_LEN
+            } else {
+                STATE_LEN
+            });
             frame.encode(&mut bytes);
             for ws in self.sockets.iter().flatten() {
                 if ws.send_with_bytes(&bytes).is_ok() {
@@ -496,7 +506,9 @@ impl MatchRoom {
             let now = Date::now().as_millis();
             active
                 .duel
-                .get_or_insert_with(|| duel::Match::new(now, arena))
+                .get_or_insert_with(|| {
+                    duel::Match::new(now, arena, matches!(settings.layout, Layout::Squad(_)))
+                })
                 .join(id, now);
         }
         active.sockets[usize::from(id.0)] = Some(server);
@@ -665,6 +677,10 @@ mod tests {
                 .unwrap()
                 .layout;
             assert_eq!(layout, Layout::Duel(arena));
+            let teams = parse_query(&format!("map={}&tick_hz=60", arena.squad_key())).unwrap();
+            assert_eq!(teams.layout, Layout::Squad(arena));
+            assert_eq!(teams.layout.as_str(), arena.squad_key());
+            assert_eq!(teams.layout.capacity(), 4);
             assert_eq!(layout.as_str(), key);
             assert!(parse_query(&format!("map={key}&tick_hz=30")).is_none());
         }

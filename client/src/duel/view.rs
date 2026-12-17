@@ -67,6 +67,7 @@ impl Plugin for DuelViewPlugin {
                         .chain()
                         .after(crate::player::present_camera)
                         .before(CameraUpdateSystems),
+                    avatar::prepare,
                     avatar::present,
                 )
                     .in_set(ClientSet::Present),

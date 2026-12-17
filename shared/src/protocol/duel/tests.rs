@@ -83,13 +83,14 @@ fn roundtrip_keeps_both_fighters_and_reverses_only_the_local_view() {
         &world,
         &tuning,
     );
-    let mut cues = [Cues::default(); 2];
+    let mut cues = [Cues::default(); 4];
     cues[0].record(&events, 0);
     let state = State {
         arena: Arena::Basin,
         tick: 82,
         phase: Phase::Playing,
-        ack: [51, 72],
+        ack: [51, 72, 0, 0],
+        joined: 3,
         cues,
         game,
     };
@@ -100,7 +101,7 @@ fn roundtrip_keeps_both_fighters_and_reverses_only_the_local_view() {
     assert_eq!(bytes, encoded(&restored));
     let mut predicted = state.game.fighters()[1].body;
     predicted.position.x += 1.0;
-    let view = restored.view(true, predicted);
+    let view = restored.view(1, predicted);
     assert_eq!(view.fighters()[0].body, predicted);
     assert_eq!(view.fighters()[1].weapon, state.game.fighters()[0].weapon);
     assert_eq!(view.fighters()[1].body, state.game.fighters()[0].body);
@@ -128,4 +129,54 @@ fn roundtrip_keeps_both_fighters_and_reverses_only_the_local_view() {
     let mut invalid = bytes;
     invalid[20..24].copy_from_slice(&f32::NAN.to_le_bytes());
     assert!(State::decode(&invalid).is_err());
+}
+
+#[test]
+fn squad_state_roundtrips_and_keeps_each_local_player_on_the_blue_side() {
+    for arena in Arena::ALL {
+        let world = arena.site().collision();
+        let mut state = State {
+            arena,
+            tick: 71,
+            phase: Phase::Playing,
+            ack: [1, 2, 7, 9],
+            cues: Default::default(),
+            joined: 15,
+            game: Duel::squad(arena, &world, &MoveTuning::DEFAULT),
+        };
+        let mut events = Events::<4>::default();
+        events.attacker[1] = Some(2);
+        events.defeated[1] = true;
+        state.cues[1].record(&events, 1);
+        let bytes = encoded(&state);
+        assert_eq!(bytes.len(), SQUAD_STATE_LEN);
+        let decoded = State::decode(&bytes).unwrap();
+        assert_eq!(encoded(&decoded), bytes);
+        assert_eq!(decoded.cues[1].killer, Some(2));
+        assert_eq!(decoded.cues[1].attacker, Some(2));
+        assert_eq!(decoded.cues[1].wounded, 1);
+        for seat in 0..4 {
+            let body = decoded.game.fighters()[seat].body;
+            let view = decoded.view(seat, body);
+            for (i, f) in view.fighters().iter().enumerate() {
+                assert_eq!(f.body, state.game.fighters()[seat ^ i].body);
+            }
+        }
+        for end in 0..bytes.len() {
+            assert!(State::decode(&bytes[..end]).is_err());
+        }
+        for (index, value) in [
+            (0, STATE),
+            (SQUAD_STATE_LEN - 2, 7),  // 3人で開始
+            (SQUAD_STATE_LEN - 2, 16), // 存在しない席
+            (20, 1),                   // 0番への攻撃者が自分
+            (21, 3),                   // 0番を倒したのが味方
+            (20, 5),
+            (10 + 97 - 12, 1), // 0番と2番の得点が違う
+        ] {
+            let mut invalid = bytes.clone();
+            invalid[index] = value;
+            assert!(State::decode(&invalid).is_err(), "{index} {value}");
+        }
+    }
 }

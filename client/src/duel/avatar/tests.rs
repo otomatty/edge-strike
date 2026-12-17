@@ -224,7 +224,7 @@ fn scene() -> App {
         PostStartup,
         |mut commands: Commands, assets: AvatarAssets| {
             let view = commands.spawn(crate::map::ViewModel).id();
-            assets.spawn_pair(commands, None, &Handle::default(), view, Handle::default());
+            assets.spawn_players(commands, None, &Handle::default(), view, Handle::default());
         },
     )
     .add_systems(PostUpdate, present);
@@ -236,7 +236,9 @@ fn actors(app: &mut App) -> [Entity; 2] {
     let world = app.world_mut();
     let mut roots = [Entity::PLACEHOLDER; 2];
     for (id, avatar) in world.query::<(Entity, &Avatar)>().iter(world) {
-        roots[avatar.side] = id;
+        if let Some(root) = roots.get_mut(avatar.seat) {
+            *root = id;
+        }
     }
     roots
 }
@@ -261,11 +263,90 @@ fn solo_cpu_and_split_screen_show_only_the_other_player() {
             for mesh in actor.parts.into_iter().chain(actor.shadows) {
                 assert_eq!(
                     world.get::<RenderLayers>(mesh),
-                    Some(&RenderLayers::layer(actor.side + 1))
+                    Some(&RenderLayers::layer(actor.seat + 1))
                 );
             }
         }
     }
+}
+
+#[test]
+fn loading_only_overrides_one_avatars_visibility_until_the_playfield_is_shown() {
+    use bevy::camera::visibility::NoFrustumCulling;
+    let mut app = scene();
+    app.init_resource::<crate::duel::ReadyFrames>()
+        .add_systems(PostUpdate, prepare);
+    app.world_mut().write_message(Start::Duel(Opponent::Cpu));
+    app.update();
+    let id = actors(&mut app)[1];
+    let parts = app.world().get::<Avatar>(id).unwrap().parts;
+    for mesh in parts {
+        assert!(app.world().get::<NoFrustumCulling>(mesh).is_some());
+        assert_eq!(
+            app.world().get::<Visibility>(mesh),
+            Some(&Visibility::Visible)
+        );
+    }
+    app.world_mut()
+        .remove_resource::<crate::duel::ReadyFrames>();
+    app.update();
+    for mesh in parts {
+        assert!(app.world().get::<NoFrustumCulling>(mesh).is_none());
+        assert_eq!(
+            app.world().get::<Visibility>(mesh),
+            Some(&Visibility::Inherited)
+        );
+    }
+}
+
+#[test]
+fn squad_shares_clothing_but_shows_three_distinct_actors_on_the_main_camera() {
+    let mut app = scene();
+    app.world_mut().write_message(Start::Duel(Opponent::Cpu));
+    app.update();
+    {
+        let mut round = app.world_mut().resource_mut::<Round>();
+        let session = round.duel_mut().unwrap();
+        session.opponent = Opponent::Online;
+        session.game = Duel::squad(
+            session.arena,
+            &session.arena.site().collision(),
+            &MoveTuning::DEFAULT,
+        );
+        for (p, f) in session.previous.iter_mut().zip(session.game.fighters()) {
+            *p = f.body;
+        }
+    }
+    app.update();
+    let w = app.world_mut();
+    let mut seen = [false; 4];
+    let mut meshes: [Option<Handle<Mesh>>; 2] = [None, None];
+    for (a, shown) in w.query::<(&Avatar, &Visibility)>().iter(w) {
+        let i = a.seat;
+        seen[i] = *shown == Visibility::Inherited;
+        assert_eq!(
+            a.near[0],
+            *meshes[i % 2].get_or_insert_with(|| a.near[0].clone())
+        );
+        assert_eq!(
+            w.get::<RenderLayers>(a.parts[1]),
+            Some(&RenderLayers::layer(if i == 0 { 1 } else { 2 }))
+        );
+        let colour = &w
+            .get::<MeshMaterial3d<StandardMaterial>>(a.parts[1])
+            .unwrap()
+            .0;
+        assert_eq!(colour, &w.resource::<Paint>().teams[i % 2]);
+    }
+    assert_eq!(seen, [false, true, true, true]);
+    app.world_mut().write_message(Start::Duel(Opponent::Cpu));
+    app.update();
+    let w = app.world_mut();
+    assert!(
+        w.query::<(&Avatar, &Visibility)>()
+            .iter(w)
+            .all(|(a, v)| a.seat == 1 || *v == Visibility::Hidden)
+    );
 }
 
 #[test]
@@ -298,7 +379,7 @@ fn moving_between_detail_levels_preserves_joints_and_feedback() {
                 yaw: 0.,
             });
             session.game = Duel::new(spawns, &CollisionWorld::default(), &MoveTuning::DEFAULT);
-            session.previous = session.game.fighters().each_ref().map(|f| f.body);
+            session.previous[..2].copy_from_slice(&session.game.sides().each_ref().map(|f| f.body));
             session.hit_ticks[1] = hit;
             session.firing_ticks[1] = pulse;
         }

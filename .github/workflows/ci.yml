@@ -70,7 +70,7 @@ jobs:
           (cd server-do && worker-build --release)
       - name: 試合サーバーの起動失敗と中断時の終了処理を検査する
         run: PATH="$RUNNER_TEMP/edge-runtime/node_modules/.bin:$PATH" python3 tools/ci/test_local_match.py -v
-      - name: 試合サーバー・中継・2人のクライアントで WebRTC 対戦を検査する
+      - name: 試合サーバー・中継・2人と4人のクライアントで WebRTC 対戦を検査する
         timeout-minutes: 8
         # 上のワークスペース試験でビルドした中継と同じプロファイルを使う。
         run: >-

@@ -6,6 +6,7 @@ use crate::{
 };
 use bevy::{
     input_focus::{AutoFocus, FocusCause, InputFocus},
+    picking::hover::Hovered,
     prelude::*,
     text::{EditableText, FontSize, TextCursorStyle},
     ui_widgets::{SelectAllOnFocus, TextInput},
@@ -24,10 +25,40 @@ pub(super) enum Field {
 #[derive(Component)]
 pub(super) struct Hint;
 
-const TIP: &str = "USE THE SAME ROOM CODE AND MAP";
+const TIP: &str = "MATCH THE ROOM CODE, MAP AND MODE";
+
+#[derive(Component)]
+pub(super) struct Size(pub bool);
+
+impl Size {
+    fn label(&self) -> &'static str {
+        if self.0 {
+            "2 VS 2   /   TEAMS      F2  CHANGE"
+        } else {
+            "1 VS 1   /   DUEL       F2  CHANGE"
+        }
+    }
+}
 
 pub(super) fn fields(panel: &mut ChildSpawnerCommands, room: Option<&Room>, relay: &Endpoint) {
     let address = room.map(Room::relay).unwrap_or(relay);
+    let size = Size(room.is_some_and(Room::teams));
+    panel.spawn((
+        Text::new(size.label()),
+        size,
+        TextFont {
+            font_size: FontSize::VMin(2.38),
+            ..default()
+        },
+        TextColor(MINT),
+        Hovered::default(),
+        Node {
+            width: percent(100),
+            padding: UiRect::axes(vmin(1.8), vmin(1.4)),
+            ..default()
+        },
+        BackgroundColor(ROW),
+    ));
     for (field, title, content) in [
         (
             Field::Code,
@@ -100,9 +131,9 @@ fn destination(name: &str, url: &str) -> Result<Room, (Field, &'static str)> {
 // 編集内容が反映されてから読む。同じフレームで最後の文字と Enter が届く場合もある。
 pub(super) fn update(
     mut commands: Commands,
-    mut submit: MessageReader<Submit>,
-    mut starts: MessageWriter<Start>,
-    keys: Res<ButtonInput<KeyCode>>,
+    (mut submit, mut starts): (MessageReader<Submit>, MessageWriter<Start>),
+    (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
+    mut selector: Single<(&mut Size, &Hovered, &mut Text, &mut BackgroundColor), Without<Hint>>,
     mut focus: ResMut<InputFocus>,
     mut inputs: Query<(Entity, &Field, Ref<EditableText>, &mut BorderColor)>,
     mut hint: Single<(&mut Text, &mut TextColor), With<Hint>>,
@@ -121,6 +152,19 @@ pub(super) fn update(
     else {
         return;
     };
+    let (size, hover, mode, fill) = &mut *selector;
+    if keys.just_pressed(KeyCode::F2) || hover.0 && mouse.just_pressed(MouseButton::Left) {
+        size.0 = !size.0;
+        mode.0 = size.label().into();
+        if focus.get().is_none() {
+            focus.set(code, FocusCause::Navigated);
+        }
+    }
+    fill.set_if_neq(BackgroundColor(if hover.0 {
+        Color::srgb(0.13, 0.36, 0.43)
+    } else {
+        ROW
+    }));
     if keys.just_pressed(KeyCode::Tab) {
         let next = if focus.get() == Some(code) {
             relay
@@ -134,7 +178,7 @@ pub(super) fn update(
     if join || (ink.0 != DIM && (value.is_changed() || address.is_changed())) {
         match destination(&value.value().to_string(), &address.value().to_string()) {
             Ok(room) if join => {
-                commands.insert_resource(room);
+                commands.insert_resource(room.with_teams(size.0));
                 starts.write(Start::Duel(Opponent::Online));
                 focus.clear();
             }

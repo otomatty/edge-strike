@@ -36,6 +36,12 @@ impl Plugin for MenuPlugin {
             )
             .add_systems(
                 PostUpdate,
+                duel_hud::ally
+                    .after(bevy::camera::CameraUpdateSystems)
+                    .before(bevy::ui::UiSystems::Prepare),
+            )
+            .add_systems(
+                PostUpdate,
                 (draw, scoreboard, duel_hud::update, duel_hud::meters::update)
                     .chain()
                     .before(bevy::ui::UiSystems::Prepare),
@@ -315,7 +321,7 @@ fn draw(
                     format!("DUEL   /   VS CPU    {}", settings.cpu_level.label()),
                 ),
                 (Duel(Opponent::Local), "DUEL   /   SPLIT SCREEN".into()),
-                (Rooms, "DUEL   /   NETWORK".into()),
+                (Rooms, "NETWORK   /   1v1 OR 2v2".into()),
                 (Versus, "TWO PLAYERS   /   TAKE TURNS".into()),
                 (Options, "SETTINGS".into()),
                 (Quit, "QUIT".into()),
@@ -329,7 +335,7 @@ fn draw(
             rows.extend([(Join, "JOIN ROOM".into()), (Back, "MAIN MENU".into())]);
             (
                 "NETWORK",
-                format!("1 VS 1    /    {}    /    60 SEC", area.title()),
+                format!("{}  /  60 SEC  /  FIRST TO 5", area.title()),
             )
         }
         Screen::Options if *editor != Editor::Closed => {
@@ -443,7 +449,7 @@ fn draw(
             let detail = match (round.duel(), round.first()) {
                 (Some(duel), _) => match duel.network_status() {
                     Some(Status::Unavailable) => {
-                        "CHECK RELAY AND MAP   /   ROOM MAY BE FULL".into()
+                        "CHECK RELAY, MAP AND MODE   /   ROOM MAY BE FULL".into()
                     }
                     Some(Status::Interrupted) => "NO MATCH DATA   /   REJOIN TO RETRY".into(),
                     Some(Status::Abandoned) => "PLAYER LEFT OR TIMED OUT".into(),

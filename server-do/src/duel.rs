@@ -1,4 +1,4 @@
-//! 1試合の時間と2人の入力を管理する。状態を進めるのは DO のタイマーだけ。
+//! 1試合の時間と全員の入力を管理する。状態を進めるのは DO のタイマーだけ。
 use edge_shared::{
     duel::{Arena, Duel, Input, TICKS_PER_SECOND, TIME_LIMIT},
     movement::{CollisionWorld, MoveTuning},
@@ -54,7 +54,7 @@ impl Controller {
 
 pub(super) struct Match {
     world: CollisionWorld,
-    controls: [Controller; 2],
+    controls: [Controller; 4],
     state: State,
     created: u64,
     started: Option<u64>,
@@ -63,10 +63,14 @@ pub(super) struct Match {
 }
 
 impl Match {
-    pub(super) fn new(now: u64, arena: Arena) -> Self {
+    pub(super) fn new(now: u64, arena: Arena, squad: bool) -> Self {
         let site = arena.site();
         let world = site.collision();
-        let game = Duel::new(site.spawns, &world, &MoveTuning::DEFAULT);
+        let game = if squad {
+            Duel::squad(arena, &world, &MoveTuning::DEFAULT)
+        } else {
+            Duel::new(site.spawns, &world, &MoveTuning::DEFAULT)
+        };
         Self {
             world,
             state: State {
@@ -74,7 +78,8 @@ impl Match {
                 tick: 0,
                 phase: Phase::Waiting,
                 game,
-                ack: [0; 2],
+                ack: [0; 4],
+                joined: 0,
                 cues: Default::default(),
             },
             controls: Default::default(),
@@ -90,6 +95,7 @@ impl Match {
     }
 
     pub(super) fn join(&mut self, id: PlayerId, now: u64) {
+        self.state.joined |= 1 << id.0;
         self.controls[usize::from(id.0)] = Controller {
             last_seen: Some(now),
             ..Default::default()
@@ -108,10 +114,23 @@ impl Match {
     pub(super) fn leave(&mut self, id: PlayerId, now: u64) {
         let i = usize::from(id.0);
         if self.waiting() {
+            self.state.joined &= !(1 << i);
             self.controls[i] = Controller::default();
             self.state.ack[i] = 0;
         } else if self.finished.is_none() {
             self.abandon(now);
+        }
+    }
+
+    fn step<const N: usize>(&mut self, now: u64) {
+        let inputs: [Input; N] = std::array::from_fn(|slot| self.controls[slot].take(now));
+        let events = self
+            .state
+            .game
+            .tick(inputs, &self.world, &MoveTuning::DEFAULT);
+        for (slot, control) in self.controls[..N].iter().enumerate() {
+            self.state.cues[slot].record(&events, slot);
+            self.state.ack[slot] = control.applied.seq;
         }
     }
 
@@ -135,8 +154,11 @@ impl Match {
             return Some(&self.state);
         }
         if self.waiting() {
-            if self.controls.iter().any(|c| c.latest.seq == 0) {
-                // 最初の刻みで両者の押下を適用してから処理済みの連番を返す。
+            if self.controls[..self.state.game.fighters().len()]
+                .iter()
+                .any(|c| c.latest.seq == 0)
+            {
+                // 最初の刻みで全員の押下を適用してから処理済みの連番を返す。
                 return Some(&self.state);
             }
             self.state.phase = Phase::Playing;
@@ -146,14 +168,10 @@ impl Match {
         let due = (1 + now.saturating_sub(*start) * u64::from(TICKS_PER_SECOND) / 1000)
             .min(u64::from(TIME_LIMIT * TICKS_PER_SECOND));
         for _ in 0..due.saturating_sub(self.steps).min(4) {
-            let inputs = self.controls.each_mut().map(|c| c.take(now));
-            let events = self
-                .state
-                .game
-                .tick(inputs, &self.world, &MoveTuning::DEFAULT);
-            for (slot, control) in self.controls.iter().enumerate() {
-                self.state.cues[slot].record(&events, slot);
-                self.state.ack[slot] = control.applied.seq;
+            if self.state.game.is_squad() {
+                self.step::<4>(now);
+            } else {
+                self.step::<2>(now);
             }
             self.steps += 1;
             if self.state.game.outcome().is_some() {

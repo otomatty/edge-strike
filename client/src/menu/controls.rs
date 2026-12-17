@@ -270,6 +270,13 @@ mod tests {
         };
         let relay = field(Field::Relay, "ws://example.com");
         let code = field(Field::Code, "invalid/code");
+        app.world_mut().spawn((
+            rooms::Size(false),
+            Hovered::default(),
+            Text::default(),
+            BackgroundColor(ROW),
+        ));
+        press(&mut app, KeyCode::F2);
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(code));
         assert!(
@@ -297,6 +304,7 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         let room = app.world().resource::<Room>();
         assert_eq!(room.name(), "port-01");
+        assert!(room.teams());
         assert_eq!(room.relay().as_str(), "ws://127.0.0.1:9100");
         assert_eq!(app.world().resource::<Messages<Start>>().len(), 1);
         assert_eq!(app.world().resource::<InputFocus>().get(), None);

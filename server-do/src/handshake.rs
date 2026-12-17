@@ -33,7 +33,7 @@ pub(super) enum Action {
 
 impl State {
     pub(super) fn binary(self, bytes: &[u8], now_ms: u64) -> Action {
-        if let Self::Joined(id, Layout::Duel(_)) = self
+        if let Self::Joined(id, Layout::Duel(_) | Layout::Squad(_)) = self
             && let Ok(command) = Command::decode(bytes)
         {
             return Action::Duel(id, command);
@@ -60,9 +60,10 @@ impl State {
             }
             (Self::Waiting { .. }, _) => Close(4002, "Hello required"),
             (Self::Joined(..), Some(ClientMessage::Hello { .. })) => Close(4002, "Duplicate Hello"),
-            (Self::Joined(_, Layout::Duel(_)), Some(ClientMessage::Input(_))) => {
-                Close(4001, "Duel input required")
-            }
+            (
+                Self::Joined(_, Layout::Duel(_) | Layout::Squad(_)),
+                Some(ClientMessage::Input(_)),
+            ) => Close(4001, "Duel input required"),
             (Self::Joined(id, _), Some(ClientMessage::Input(frame))) => Action::Input(id, frame),
             (
                 Self::Joined(id, _),

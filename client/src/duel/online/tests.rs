@@ -7,7 +7,8 @@ fn state(world: &CollisionWorld) -> State {
         arena: edge_shared::duel::Arena::Basin,
         tick: 1,
         phase: Phase::Playing,
-        ack: [0; 2],
+        ack: [0; 4],
+        joined: 3,
         cues: Default::default(),
         game: Duel::new(basin::SPAWNS, world, &MoveTuning::DEFAULT),
     }
@@ -131,7 +132,7 @@ fn second_player_sees_own_view_and_receives_each_cue_once() {
     };
     state.phase = Phase::Waiting;
     let initial = replica.apply(&state, 1, right, &world, &tuning);
-    assert_eq!(initial.reset, [true, true]);
+    assert_eq!(initial.reset, [true; 4]);
     assert_eq!(
         initial.game.fighters()[0].body,
         state.game.fighters()[1].body
@@ -148,11 +149,11 @@ fn second_player_sees_own_view_and_receives_each_cue_once() {
     let moved = replica.apply(&state, 1, right, &world, &tuning);
     assert!(moved.game.fighters()[0].body.position.x < 0.);
     assert_eq!(moved.game.fighters()[1].body, state.game.fighters()[0].body);
-    assert_eq!(moved.cue.fired, [true, false]);
-    assert_eq!(moved.cue.hit, [true, false]);
+    assert_eq!(moved.cue.fired, [true, false, false, false]);
+    assert_eq!(moved.cue.hit, [true, false, false, false]);
     let duplicate = replica.apply(&state, 1, right, &world, &tuning);
-    assert_eq!(duplicate.cue.fired, [false; 2]);
-    assert_eq!(duplicate.cue.hit, [false; 2]);
+    assert_eq!(duplicate.cue.fired, [false; 4]);
+    assert_eq!(duplicate.cue.hit, [false; 4]);
 
     state.cues[1].respawned = 1;
     let restored = replica.apply(&state, 1, right, &world, &tuning);
@@ -162,4 +163,40 @@ fn second_player_sees_own_view_and_receives_each_cue_once() {
         restored.game.fighters()[0].body,
         state.game.fighters()[1].body
     );
+}
+
+#[test]
+fn squad_translates_damage_and_defeat_sources_for_each_seat_once() {
+    let world = basin::collision();
+    let tuning = MoveTuning::DEFAULT;
+    let mut frame = state(&world);
+    frame.game = Duel::squad(frame.arena, &world, &tuning);
+    frame.joined = 15;
+    frame.cues[2] = Cues {
+        fired: 1,
+        hit: 1,
+        ..Default::default()
+    };
+    frame.cues[1] = Cues {
+        wounded: 2,
+        attacker: Some(0),
+        defeated: 1,
+        killer: Some(2),
+        ..Default::default()
+    };
+    for seat in 0..4 {
+        let mut replica = Replica::default();
+        let view = replica.apply(&frame, seat, Input::default(), &world, &tuning);
+        assert_eq!(
+            view.game.fighters()[0].body,
+            frame.game.fighters()[seat].body
+        );
+        assert_eq!(view.cue.attacker[1 ^ seat], Some(seat));
+        assert_eq!(view.cue.killer[1 ^ seat], Some(2 ^ seat));
+        assert!(view.cue.hit[2 ^ seat]);
+        let duplicate = replica.apply(&frame, seat, Input::default(), &world, &tuning);
+        assert_eq!(duplicate.cue.attacker, [None; 4]);
+        assert_eq!(duplicate.cue.killer, [None; 4]);
+        assert_eq!(duplicate.cue.hit, [false; 4]);
+    }
 }
