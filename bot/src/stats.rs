@@ -20,6 +20,7 @@ enum Timing {
         gap: Option<u32>,
         interval: Option<Duration>,
         ack_delay: Option<Duration>,
+        server_time_ms: u64,
     },
     Pong {
         t: Duration,
@@ -36,6 +37,7 @@ impl Samples {
                 gap,
                 interval,
                 ack_delay,
+                server_time_ms,
                 ..
             } => self.timings.push(Timing::Snapshot {
                 t: record.t,
@@ -43,6 +45,7 @@ impl Samples {
                 gap,
                 interval,
                 ack_delay,
+                server_time_ms,
             }),
             Kind::Pong { rtt: Some(rtt), .. } => {
                 self.timings.push(Timing::Pong { t: record.t, rtt })
@@ -71,6 +74,7 @@ pub(crate) struct Summary {
     interval: Vec<Duration>,
     rtt: Vec<Duration>,
     ack_delay: Vec<Duration>,
+    slow: SlowIntervals,
     longest: Option<ReceiveGap>,
     stalls: u64,
     stalls_at_end: u64,
@@ -86,9 +90,53 @@ pub(crate) struct Summary {
 
 #[derive(Default)]
 struct BotSamples {
-    received: bool,
+    last_server_time_ms: Option<u64>,
     snapshots: u64,
     intervals: Vec<Duration>,
+}
+
+// #3 の受信間隔の目安。試合の両端を含める --stall-ms とは別に集計する。
+const INTERVAL_TARGET: Duration = Duration::from_millis(50);
+// 差は u32 の折り返しを含む。半周以上の差は欠番に数えない。
+const FORWARD_SKIP: std::ops::Range<u32> = 2..(1 << 31);
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct SlowIntervals {
+    skipped: u64,
+    server_over: u64,
+    server_within: u64,
+    unknown: u64,
+}
+
+impl SlowIntervals {
+    fn observe(&mut self, interval: Duration, gap: Option<u32>, server_ms: Option<u64>) {
+        if interval <= INTERVAL_TARGET {
+            return;
+        }
+        // 欠番をまたいだ時刻差は、連続する2回の配信間隔と比較できない。
+        match (gap, server_ms) {
+            (Some(1), Some(ms)) if Duration::from_millis(ms) > INTERVAL_TARGET => {
+                self.server_over += 1
+            }
+            (Some(1), Some(_)) => self.server_within += 1,
+            (Some(delta), _) if FORWARD_SKIP.contains(&delta) => self.skipped += 1,
+            _ => self.unknown += 1,
+        }
+    }
+
+    fn print(&self, count: usize) {
+        if count > 0 {
+            println!(
+                "{} ms 超の受信間隔 {} / {count} 件（欠番あり {}、連番でサーバー時刻差も超過 {}、連番で時刻差は基準内 {}、比較不能 {}）",
+                INTERVAL_TARGET.as_millis(),
+                self.skipped + self.server_over + self.server_within + self.unknown,
+                self.skipped,
+                self.server_over,
+                self.server_within,
+                self.unknown,
+            );
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -113,6 +161,7 @@ impl Summary {
             interval: Vec::new(),
             rtt: Vec::new(),
             ack_delay: Vec::new(),
+            slow: SlowIntervals::default(),
             longest: None,
             stalls: 0,
             stalls_at_end: 0,
@@ -140,18 +189,20 @@ impl Summary {
                     gap,
                     interval,
                     ack_delay,
+                    server_time_ms,
                 } => {
                     summary.snapshots += 1;
-                    // 制御経路で接続できても、個別の DataChannel だけが無音の場合がある。
-                    if let Some(samples) = by_bot.get_mut(&bot) {
-                        samples.received = true;
-                    }
+                    // ウォームアップをまたぐ区間にも、同じボットの直前の時刻を使う。
+                    let server_ms = by_bot
+                        .get_mut(&bot)
+                        .and_then(|samples| samples.last_server_time_ms.replace(server_time_ms))
+                        .and_then(|previous| server_time_ms.checked_sub(previous));
                     if t < cutoff {
                         continue;
                     }
                     summary.measured_snapshots += 1;
                     summary.tick_gaps += u64::from(gap.is_some_and(|value| value != 1));
-                    if let Some(gap) = gap.filter(|gap| (2..(1 << 31)).contains(gap)) {
+                    if let Some(gap) = gap.filter(|gap| FORWARD_SKIP.contains(gap)) {
                         summary.skipped_ticks += u64::from(gap - 1);
                     }
                     summary.ack_delay.extend(ack_delay);
@@ -161,6 +212,7 @@ impl Summary {
                     }
                     if let Some(interval) = interval {
                         summary.interval.push(interval);
+                        summary.slow.observe(interval, gap, server_ms);
                         summary.add_gap(
                             ReceiveGap {
                                 interval,
@@ -183,7 +235,10 @@ impl Summary {
             .iter()
             .map(|(&bot, samples)| (bot, samples.snapshots))
             .min_by_key(|&(bot, count)| (count, bot));
-        summary.bots_without_snapshots = by_bot.values().filter(|b| !b.received).count();
+        summary.bots_without_snapshots = by_bot
+            .values()
+            .filter(|b| b.last_server_time_ms.is_none())
+            .count();
         summary.bots_without_intervals = by_bot
             .values()
             .filter(|samples| samples.intervals.is_empty())
@@ -235,6 +290,7 @@ impl Summary {
         print_metric("受信間隔", &mut self.interval);
         print_metric("往復遅延", &mut self.rtt);
         print_metric("入力の反映までの時間", &mut self.ack_delay);
+        self.slow.print(self.interval.len());
         if let Some(ReceiveGap {
             interval,
             t,
@@ -457,7 +513,65 @@ mod tests {
             gap: Some(gap),
             interval: Some(Duration::from_millis(interval_ms)),
             ack_delay: None,
+            server_time_ms: t_ms,
         }
+    }
+
+    #[test]
+    fn slow_intervals_compare_each_bots_own_server_clock_across_warmup() {
+        let mut samples = Samples {
+            connected: vec![(0, 30), (1, 30)],
+            ..Default::default()
+        };
+        for (bot, received_ms, server_time_ms, interval, gap) in [
+            (0, 880, 4000, 80, 1),
+            (1, 940, 1000, 80, 1),
+            (0, 1000, 4050, 120, 1),
+            (1, 1010, 1051, 70, 1),
+            (0, 1050, 4102, 50, 1),
+            (1, 1110, 1200, 100, 4),
+            (0, 1120, 4101, 70, 1),
+        ] {
+            samples.timings.push(Timing::Snapshot {
+                bot,
+                t: Duration::from_millis(received_ms),
+                gap: Some(gap),
+                interval: Some(Duration::from_millis(interval)),
+                ack_delay: None,
+                server_time_ms,
+            });
+        }
+        let args = Args::parse_from(["edge-bot", "--stall-ms", "100"]);
+        let summary = Summary::new(samples, Duration::ZERO, &args);
+        assert_eq!(summary.interval.len(), 5);
+        assert_eq!(summary.stalls, 1);
+        assert_eq!(summary.skipped_ticks, 3);
+        assert_eq!(
+            summary.slow,
+            SlowIntervals {
+                skipped: 1,
+                server_over: 1,
+                server_within: 1,
+                unknown: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn slow_intervals_do_not_treat_invalid_ticks_as_loss() {
+        let mut slow = SlowIntervals::default();
+        let late = INTERVAL_TARGET + Duration::from_nanos(1);
+        for gap in [None, Some(0), Some(1 << 31), Some(u32::MAX)] {
+            slow.observe(late, gap, Some(10));
+        }
+        slow.observe(late, Some(1), None);
+        assert_eq!(
+            slow,
+            SlowIntervals {
+                unknown: 5,
+                ..Default::default()
+            }
+        );
     }
 
     #[test]
@@ -645,6 +759,7 @@ mod tests {
             gap: Some(1),
             interval: Some(Duration::from_millis(33)),
             ack_delay: None,
+            server_time_ms: 1200,
         });
         for (bot, t_ms, interval_ms) in [(0, 1300, 500), (1, 900, 900), (2, 2000, 200)] {
             samples.add(Record {
@@ -661,6 +776,7 @@ mod tests {
         let summary = Summary::new(samples, Duration::ZERO, &args);
         assert_eq!(summary.stalls, 1);
         assert_eq!(summary.stalls_at_end, 1);
+        assert_eq!(summary.slow, SlowIntervals::default());
         assert_eq!(summary.interval, [Duration::from_millis(33)]);
         assert_eq!(summary.snapshots, 1);
         assert_eq!(
@@ -691,6 +807,7 @@ mod tests {
                 gap: Some(1),
                 interval: Some(Duration::from_millis(33)),
                 ack_delay: None,
+                server_time_ms: 3200,
             });
             let t = Duration::from_millis(t_ms);
             let interval = Duration::from_millis(interval_ms);
