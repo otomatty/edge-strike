@@ -12,11 +12,14 @@ pub(super) fn control_hint<'a>(round: &Round, standard: &'a str) -> &'a str {
     if round.duel().is_some_and(|s| s.opponent == Opponent::Online) {
         "ENTER   REJOIN ROOM       ESC   MAIN MENU"
     } else if round.duel().is_some_and(|s| s.opponent == Opponent::Local) {
-        "P2   ARROWS  MOVE    IJKL  LOOK    U  FIRE\nO  RELOAD    N  JUMP    OR USE A GAMEPAD"
+        "P2  ARROWS MOVE   IJKL LOOK   U FIRE\nR-CTRL AIM    O RELOAD    N JUMP"
     } else {
         standard
     }
 }
+
+#[derive(Component)]
+pub(super) struct SightDot(usize);
 
 #[derive(Component)]
 pub(super) enum Display {
@@ -94,6 +97,18 @@ pub(super) fn spawn(commands: &mut Commands, duel: &DuelSession) {
                 })
                 .with_children(|screen| {
                     screen.spawn((
+                        SightDot(i),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: px(4),
+                            height: px(4),
+                            border_radius: BorderRadius::MAX,
+                            ..default()
+                        },
+                        Visibility::Hidden,
+                        BackgroundColor(Color::WHITE),
+                    ));
+                    screen.spawn((
                         Display::Aim(i),
                         BackgroundColor::default(),
                         label("+", 3.8, Color::WHITE),
@@ -117,6 +132,8 @@ pub(super) fn spawn(commands: &mut Commands, duel: &DuelSession) {
 pub(super) fn update(
     round: Res<Round>,
     grab: Res<CursorGrab>,
+    sights: Res<crate::weapon::Sights>,
+    mut dots: Query<(&SightDot, &mut Visibility)>,
     mut labels: Query<(
         &Display,
         &mut Text,
@@ -126,6 +143,16 @@ pub(super) fn update(
 ) {
     let Some(duel) = round.duel() else { return };
     let players = duel.game.fighters();
+    for (dot, mut visible) in &mut dots {
+        let i = dot.0;
+        visible.set_if_neq(
+            if players[i].alive() && duel.hit_ticks[1 - i] == 0 && sights.raised(i) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            },
+        );
+    }
     let waiting = match duel.network_status() {
         Some(Status::Connecting) => Some("CONNECTING"),
         Some(Status::Preparing) => Some("PREPARING MAP"),
@@ -228,7 +255,7 @@ pub(super) fn update(
                     ink = Color::srgb(1., 0.45, 0.1);
                     "x".into()
                 } else {
-                    "+".into()
+                    if sights.raised(i) { "" } else { "+" }.into()
                 }
             }
         };

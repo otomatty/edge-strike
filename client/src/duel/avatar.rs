@@ -152,6 +152,7 @@ impl AvatarAssets<'_> {
                 MeshMaterial3d(material.clone()),
                 bevy::light::NotShadowCaster,
                 ChildOf(view),
+                crate::weapon::SupportHand,
             ));
         }
         let contact_mesh = meshes.add(contact::mesh());
