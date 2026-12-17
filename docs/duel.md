@@ -1,6 +1,6 @@
 # オフライン対戦の暫定ルール
 
-[Issue #28](https://github.com/otomatty/edge-strike/issues/28) の操作感を1台の PC で試すためのルール。通信対戦は [1対1・2対2の試作](realtime-duel.md) を参照。メニュー名と操作方法は [遊び方](../client/README.md#1対1で遊ぶ) を参照。
+[Issue #28](https://github.com/otomatty/edge-strike/issues/28) の操作感を1台の PC で試すためのルール。通信対戦は [1対1・2対2の試作](realtime-duel.md) を参照。メニュー名と操作方法は [遊び方](../client/README.md#オフライン対戦で遊ぶ) を参照。
 
 | 項目 | 今回の設定 |
 | --- | --- |

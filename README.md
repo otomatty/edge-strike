@@ -4,7 +4,7 @@ Rust + Bevy のクライアントと Cloudflare Durable Objects の試合サー�
 
 ## デスクトップで遊ぶ
 
-`cargo run --locked -p edge-client -- --preset low` で起動します。ソロチャレンジ、交代戦、CPU との1対1、1台の PC での画面分割対戦があります。[試合サーバーと中継](docs/realtime-duel.md) を起動すると、各地区で1対1と2対2の通信対戦も試せます。[遊び方と配布手順](client/README.md) を参照してください。
+`cargo run --locked -p edge-client -- --preset low` で起動します。1人でチーム戦を遊ぶには **2 VS 2 / CPU TEAM** を選びます。味方1人と敵2人を CPU が操作します。ソロチャレンジ、交代戦、CPU との1対1、画面分割対戦もオフラインで遊べます。[試合サーバーと中継](docs/realtime-duel.md) を起動すると、各地区で1対1と2対2の通信対戦も試せます。[遊び方と配布手順](client/README.md) を参照してください。
 
 ## フォルダと持ち主
 
