@@ -116,17 +116,37 @@ fn belt(m: &mut Model, u: Uniform, close: bool) {
 
 fn harness(m: &mut Model, u: Uniform, s: f32) {
     let chest = bind(CHEST);
-    let point = [s * 134., 1360., -115.];
+    let front = if u.guard { -123. } else { -115. };
+    let point = [s * 134., 1360., front];
+    let pitch = if u.guard { 0.27 } else { 0.44 };
     m.surface(Surface::Webbing);
     m.orient(
         point,
-        Quat::from_rotation_z(-s * 0.20) * Quat::from_rotation_x(0.44),
+        Quat::from_rotation_z(-s * 0.20) * Quat::from_rotation_x(pitch),
         |m| {
             m.panel(point, [70., 193., 36., 12.], u.strap, chest);
-            m.tab([s * 134., 1356., -135.], [45., 175., 9.], u.vest, chest);
+            if u.guard {
+                let x = point[0];
+                m.panel([x, 1415., front - 26.], [64., 31., 10., 5.], INK, chest);
+                m.tab([x, 1415., front - 32.], [47., 15., 6.], CLIP, chest);
+                for sign in [-1., 1.] {
+                    m.tab(
+                        [x + sign * 14., 1415., front - 36.],
+                        [8., 17., 4.],
+                        u.strap,
+                        chest,
+                    );
+                }
+            }
+            m.tab(
+                [s * 134., 1356., front - 20.],
+                [45., 175., 9.],
+                u.vest,
+                chest,
+            );
             for t in [-1., 1.] {
                 m.tab(
-                    [s * 134. + t * 20., 1359., -140.],
+                    [s * 134. + t * 20., 1359., front - 25.],
                     [3., 148., 3.],
                     u.edge,
                     chest,
@@ -268,63 +288,79 @@ fn pack(m: &mut Model, band: &mut Model, u: Uniform, close: bool) {
 }
 fn collar(m: &mut Model, band: &mut Model, u: Uniform, close: bool) {
     let chest = bind(CHEST);
-    let n = if close { 26 } else { 12 };
-    m.surface(Surface::Webbing);
-    // 太い巻き襟の正面だけ高さを抑え、顔を下げたときに口元が隠れないようにする。
+    let n = if close { 38 } else { 12 };
+    m.surface(Surface::Knit);
+    // 巻き襟の山と谷を交互に置く。顎に当たる前側を低くし、襟の内側まで布を返す。
+    let cloth = if u.guard { [56, 67, 72] } else { [91, 80, 59] };
     let wrap = |mut p: Vec3, a: f32| {
-        p.y -= a.cos().max(0.).powi(3) * 49. + a.sin() * 9.;
+        let fold = 0.52 * (4. * a + p.y * 0.04).sin() + 0.48 * (7. * a - p.y * 0.13).cos();
+        let depth = 1. + 0.033 * fold;
+        p.x *= depth;
+        p.z *= depth;
+        p.y -= 38. * a.cos().max(0.).powi(3) + a.sin() * 10. + fold * 5.;
         p
     };
-    m.loft(
-        0.,
-        n,
-        &[
-            [1422., 128., 126., -14.],
-            [1447., 151., 141., -11.],
-            [1468., 144., 131., -6.],
-            [1478., 129., 127., -5.],
-            [1497., 132., 129., 1.],
-            [1508., 119., 122., 1.],
-            [1527., 118., 115., 4.],
-            [1534., 109., 107., 4.],
-            [1514., 71., 77., 5.],
-        ],
-        |p, a| {
-            let shade = 0.92 + 0.12 * (p.y * 0.183).cos() + 0.054 * (a * 6.).sin();
-            let color = if u.guard { u.strap } else { u.vest };
-            (wrap(p, a), tint(color, shade), chest)
-        },
-    );
+    // 高さ、左右と前後の半径、奥行きの中心、布の明るさ。
+    let rolls = [
+        [1401., 110., 119., -2., 0.58],
+        [1434., 135., 137., -8., 0.92],
+        [1454., 144., 146., -9., 1.15],
+        [1460., 135., 138., -8., 0.92],
+        [1463., 127., 123., 0., 0.58],
+        [1482., 139., 133., -3., 1.15],
+        [1492., 132., 130., -1., 0.92],
+        [1501., 114., 114., 3., 0.58],
+        [1517., 124., 119., 4., 1.15],
+        [1529., 116., 113., 4., 0.92],
+        [1538., 104., 106., 4., 0.82],
+        [1521., 68., 61., 5., 0.58],
+    ];
+    m.grid(n, rolls.len(), true, |i, j| {
+        let a = i as f32 * std::f32::consts::TAU / n as f32;
+        let [y, rx, rz, z, light] = rolls[j];
+        let p = Vec3::new(rx * a.sin(), y, z - rz * a.cos());
+        let v = light + 0.1 * (a * 9. + y * 0.052).cos();
+        (wrap(p, a), tint(cloth, v), chest)
+    });
+    if close {
+        let edge: Vec<_> = (0..=n)
+            .map(|i| {
+                let a = i as f32 * std::f32::consts::TAU / n as f32;
+                let at = Vec3::new(117. * a.sin(), 1529., 4. - 114. * a.cos());
+                wrap(at, a).extend(1.5).to_array()
+            })
+            .collect();
+        m.cord(&edge, tint(cloth, 1.5), chest);
+    }
     if u.guard {
-        // 警備兵は片肩に防水布を重ね、胸に向かって縁を斜めに落とす。
-        m.loft(
-            0.,
-            n,
-            &[
-                [1412., 190., 155., -15.],
-                [1420., 198., 158., -16.],
-                [1426., 199., 157., -16.],
-                [1461., 171., 145., -9.],
-                [1475., 144., 134., -7.],
-            ],
-            |p, a| {
-                let mut v = wrap(p, a);
-                v.x -= 12.;
-                v.y += a.sin() * 21. + (5. * a).sin() * 5.;
-                v.z -= 15. * a.cos();
-                let shade = 0.87 + 0.13 * (a * 9. + p.y * 0.027).cos();
-                (
-                    v,
-                    if p.y < 1425. {
-                        u.strap
-                    } else {
-                        tint(u.vest, shade)
-                    },
-                    chest,
-                )
-            },
-        );
+        // 防水布をベストの留め具の間に垂らし、肩ひもを貫通させない。
+        let columns = if close { 23 } else { 7 };
+        m.grid(columns, 7, false, |i, j| {
+            let u = i as f32 / (columns - 1) as f32 * 2. - 1.;
+            let (rx, y, z) = [
+                (17., 1360., -189.),
+                (26., 1365., -195.),
+                (42., 1376., -196.),
+                (71., 1393., -184.),
+                (99., 1416., -161.),
+                (102., 1437., -127.),
+                (91., 1450., -96.),
+            ][j];
+            let wave = (u * 8. + j as f32 * 0.32).cos();
+            let p = Vec3::new(
+                u * rx - 9.,
+                y + u * 8. + wave * 1.5,
+                z + 15. * u * u + wave * 3.5,
+            );
+            let ink = if i == 0 || i == columns - 1 || j == 1 {
+                [91, 100, 99]
+            } else {
+                cloth
+            };
+            (p, tint(ink, 0.92 - 0.15 * wave), chest)
+        });
     } else {
+        m.surface(Surface::Webbing);
         // 工兵の襟は肩から胸の留め具へ回し、先端だけに反射布を縫う。
         for s in [-1., 1.] {
             let pivot = [125. * s, 1402., -130.];

@@ -50,7 +50,7 @@ pub(super) fn sleeve(m: &mut Model, band: &mut Model, side: Side, u: Uniform, cl
     band.solid(
         x,
         n,
-        &[[1225., 82., 95., -3.], [1278., 88., 104., -3.]],
+        &[[1231., 82., 97., -3.], [1272., 88., 103., -3.]],
         CLOTH,
         upper,
     );

@@ -1,3 +1,5 @@
+mod masks;
+
 use super::*;
 use crate::round::{RoundPlugin, Start};
 use bevy::{input::InputPlugin, mesh::VertexAttributeValues as Values, time::TimeUpdateStrategy};
@@ -394,7 +396,7 @@ fn uniforms_use_the_same_fabric_regions_in_both_views_and_keep_skin_plain() {
         let Some(Values::Float32x2(uv)) = body.attribute(Mesh::ATTRIBUTE_UV_1) else {
             panic!("本体の模様には第2のUVが必要");
         };
-        let mut used = [false; 4];
+        let mut used = [false; 5];
         assert_eq!(uv.len(), body.count_vertices());
         for &[u, v] in uv {
             assert!(u.is_finite());
@@ -404,6 +406,7 @@ fn uniforms_use_the_same_fabric_regions_in_both_views_and_keep_skin_plain() {
                 263.99..=376.01 => 1,
                 391.99..=440.01 => 2,
                 480. => 3,
+                504. => 4,
                 _ => panic!("領域外のV座標 {v}"),
             };
             used[region] = true;
