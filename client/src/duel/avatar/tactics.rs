@@ -2,7 +2,7 @@
 use super::{
     motion::Sample,
     rig::*,
-    stance::{GRIP, SUPPORT},
+    stance::{GRIP, support},
 };
 use bevy::prelude::*;
 use edge_shared::duel::{RESPAWN_TICKS, TICKS_PER_SECOND};
@@ -130,11 +130,23 @@ pub(super) fn pose(joints: &mut Pose, sample: Sample, phase: f32, vault: f32) {
         let offset = REST[arm.upper] - REST[CHEST];
         let shoulder =
             joints[CHEST].transform_point(offset.with_x(offset.x * FIT[sample.side].shoulder));
-        let mut wrist = grip + rotation * if i == 0 { SUPPORT } else { GRIP };
+        let mut wrist = grip
+            + rotation
+                * if i == 0 {
+                    support(sample.loadout)
+                } else {
+                    GRIP
+                };
         if i == 0 {
             let draw =
                 smooth((sample.reload - 0.24) / 0.17) * smooth((0.69 - sample.reload) / 0.17);
-            let mag = grip + rotation * Vec3::new(-0.033, -0.12 - 0.17 * draw, -0.16);
+            use edge_shared::weapon::WeaponKind;
+            let z = match sample.loadout {
+                WeaponKind::Kite => -0.166,
+                WeaponKind::Moth => -0.157,
+                WeaponKind::Wren => 0.039,
+            };
+            let mag = grip + rotation * Vec3::new(-0.033, -0.12 - 0.17 * draw, z);
             wrist = wrist.lerp(mag, load);
             wrist = wrist.lerp(Vec3::new(-0.26, 0.8, -0.37), vault);
             wrist = wrist.lerp(Vec3::new(-0.45, 0.115, -0.18), down);

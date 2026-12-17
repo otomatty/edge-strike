@@ -14,6 +14,7 @@ fn main() -> std::io::Result<()> {
     }
     app.insert_resource(cli.preferred_relay())
         .insert_resource(cli.arena)
+        .insert_resource(edge_client::weapon::Loadout([cli.weapon, cli.weapon_p2]))
         .insert_resource(cli.preferences())
         .insert_resource(settings)
         .add_plugins(

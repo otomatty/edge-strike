@@ -237,8 +237,11 @@ pub(super) fn update(
                     DIM
                 };
                 format!(
-                    "HP {:03}     /     {}  +  {}   {status}",
-                    pilot.health, pilot.weapon.magazine, pilot.weapon.reserve
+                    "HP {:03}   /   {}   {} + {}   {status}",
+                    pilot.health,
+                    crate::weapon::armory::name(pilot.loadout),
+                    pilot.weapon.magazine,
+                    pilot.weapon.reserve
                 )
             }
             Display::Aim(i) => {

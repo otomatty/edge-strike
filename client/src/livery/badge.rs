@@ -145,6 +145,7 @@ pub(super) fn attach(
 ) {
     commands.entity(*model).with_child((
         Mesh3d(meshes.add(Badge::default().mesh())),
+        crate::weapon::armory::KiteBadge,
         MeshMaterial3d(finish.trim.clone()),
         NotShadowCaster,
     ));

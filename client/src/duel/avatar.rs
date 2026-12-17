@@ -156,6 +156,16 @@ impl AvatarAssets<'_> {
                 crate::weapon::SupportHand,
             ));
         }
+        for (mesh, material) in arm::trigger().into_iter().zip([&body, &paint.teams[0]]) {
+            commands.spawn((
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(material.clone()),
+                bevy::light::NotShadowCaster,
+                ChildOf(view),
+                Visibility::Hidden,
+                crate::weapon::TriggerHand,
+            ));
+        }
         let contact_mesh = meshes.add(contact::mesh());
         for (side, uniform) in paint.teams.iter().enumerate() {
             let near = outfit::tailor(side, true).map(|m| meshes.add(m));
@@ -306,6 +316,7 @@ pub(super) fn present(
         let remaining = (session.hit_ticks[i] as f32 - fraction).max(0.) / super::HIT_TICKS as f32;
         let sample = Sample {
             side: i,
+            loadout: fighter.loadout,
             position: root.translation,
             velocity: body.velocity,
             yaw: fighter.yaw,
@@ -319,7 +330,7 @@ pub(super) fn present(
             vaulting: body.vaulting,
             fall,
             reload: fighter.weapon.reload_remaining.map_or(0., |t| {
-                (1. - t / edge_shared::weapon::WeaponSpec::KESTREL.reload_seconds).clamp(0., 1.)
+                (1. - t / fighter.loadout.spec().reload_seconds).clamp(0., 1.)
             }),
             grounded: body.on_ground,
             active: session.firing_ticks[i] > 0,

@@ -342,9 +342,13 @@ fn the_first_person_sleeve_stays_below_the_center_and_uses_the_view_model() {
         .query_filtered::<&Children, With<ViewModel>>()
         .single(world)
         .unwrap();
-    assert_eq!(children.len(), 2);
+    assert_eq!(children.len(), 4);
     let meshes = world.resource::<Assets<Mesh>>();
     for child in children.iter() {
+        if world.get::<Visibility>(child) == Some(&Visibility::Hidden) {
+            // 拳銃専用の右腕には別の保持位置を使う。
+            continue;
+        }
         assert!(world.get::<bevy::light::NotShadowCaster>(child).is_some());
         let mesh = meshes.get(&world.get::<Mesh3d>(child).unwrap().0).unwrap();
         assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT));

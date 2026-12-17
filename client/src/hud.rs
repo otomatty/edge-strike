@@ -47,6 +47,9 @@ struct Reticle {
 struct AmmoText;
 
 #[derive(Component)]
+struct WeaponLabel;
+
+#[derive(Component)]
 enum HudNotice {
     Reloading,
     Capture,
@@ -142,6 +145,7 @@ fn spawn_hud(mut commands: Commands, weapon: Res<Weapon>) {
         ))
         .with_children(|panel| {
             panel.spawn((
+                WeaponLabel,
                 Text::new(weapon.spec.name),
                 TextFont::from_font_size(14.0),
                 TextColor(Color::srgb(0.83, 0.89, 0.94)),
@@ -162,9 +166,13 @@ fn present_weapon(
     grab: Res<CursorGrab>,
     round: Option<Res<crate::round::Round>>,
     mut ammo: Single<&mut Text, With<AmmoText>>,
+    mut title: Single<&mut Text, (With<WeaponLabel>, Without<AmmoText>)>,
     mut last_ammo: Local<Option<(u32, u32)>>,
     mut notices: Query<(&HudNotice, &mut Visibility)>,
 ) {
+    if title.0 != weapon.spec.name {
+        title.0 = weapon.spec.name.to_string();
+    }
     let counts = (weapon.state.magazine, weapon.state.reserve);
     if *last_ammo != Some(counts) {
         let (magazine, reserve) = counts;

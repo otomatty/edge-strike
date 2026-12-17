@@ -666,6 +666,7 @@ pub(crate) fn harbor(
         .insert(paint.atmosphere())
         .with_child((
             ViewModel,
+            crate::weapon::armory::Equipped::local(),
             WorldAssetRoot(
                 assets.load(GltfAssetLabel::Scene(0).from_asset("weapons/ar_kite_lod0.glb")),
             ),

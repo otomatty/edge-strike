@@ -1,4 +1,4 @@
-//! タイトルの右側は対戦地区の選択専用。上下キーの種目選択とは独立に操作する。
+//! タイトル右下の対戦地区を選ぶ。上下キーの種目選択とは独立に操作する。
 use super::{DIM, INK, MINT, ROW, Round, Screen, label};
 use crate::map::SelectedArena;
 use bevy::{input::keyboard::Key, picking::hover::Hovered, prelude::*};
@@ -52,7 +52,11 @@ pub(super) fn pick(
     }
 }
 
-pub(super) fn picker(root: &mut ChildSpawnerCommands, area: SelectedArena) {
+pub(super) fn picker(
+    root: &mut ChildSpawnerCommands,
+    area: SelectedArena,
+    loadout: crate::weapon::Loadout,
+) {
     let bounds = area.0.site().floor();
     let span = bounds.max - bounds.min;
     let number = format!(
@@ -88,6 +92,7 @@ pub(super) fn picker(root: &mut ChildSpawnerCommands, area: SelectedArena) {
         ..default()
     };
     root.spawn(column).with_children(|space| {
+        super::loadout::panel(space, loadout);
         space
             .spawn((
                 card,

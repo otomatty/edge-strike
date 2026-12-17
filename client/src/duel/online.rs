@@ -206,7 +206,10 @@ impl Replica {
         let mut predicted = me.body;
         if reset[0] || !me.alive() || !playing {
             self.prediction.pending.clear();
-            input = Input::default();
+            input = Input {
+                loadout: input.loadout,
+                ..Input::default()
+            };
             input.movement.yaw = me.yaw;
             input.movement.pitch = me.pitch;
         }

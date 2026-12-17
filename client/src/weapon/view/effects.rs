@@ -244,7 +244,10 @@ mod tests {
             eject: Vec3::new(0.035, 0.046, -0.075),
             ..default()
         };
-        for rest in [ViewModel::placement(), ports.sight()] {
+        for rest in [
+            ViewModel::placement(),
+            ports.sight(crate::weapon::WeaponKind::Kite),
+        ] {
             let model = close_to_eye(rest);
             let socket = eye.mul_transform(model).transform_point(ports.eject);
             let shell = Flight::new(&eye, &model, ports.eject, 1).pose();

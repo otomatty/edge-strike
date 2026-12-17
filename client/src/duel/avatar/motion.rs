@@ -12,6 +12,7 @@ use std::f32::consts::{PI, TAU};
 #[derive(Clone, Copy, Default)]
 pub(super) struct Sample {
     pub side: usize,
+    pub loadout: edge_shared::weapon::WeaponKind,
     pub position: Vec3,
     pub velocity: Vec3,
     pub yaw: f32,

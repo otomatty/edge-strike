@@ -628,6 +628,7 @@ mod tests {
                 let fire = i == 0 && (tick == 1 || tick == 56);
                 room.receive_input([first, second][i], frame(tick, movement, fire));
                 edge_shared::duel::Input {
+                    loadout: Default::default(),
                     movement,
                     weapon: edge_shared::weapon::WeaponInput {
                         trigger_pressed: fire,

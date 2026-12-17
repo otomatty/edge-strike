@@ -8,12 +8,24 @@ use super::{
 use bevy::prelude::*;
 
 pub(super) fn hand() -> [Mesh; 2] {
+    sleeve(false)
+}
+
+pub(super) fn trigger() -> [Mesh; 2] {
+    sleeve(true)
+}
+
+fn sleeve(right_hand: bool) -> [Mesh; 2] {
     let mut m = Model::default();
     let mut band = Model::default();
     let fixed = bind(HIPS);
     // 手首が原点。前腕の軸に沿って袖の断面と時計の文字盤を配置する。
-    let cuff = Vec3::new(-42., -77., -332.);
-    let axis = Vec3::new(0.52, 0.55, -0.674).normalize();
+    let (cuff, axis) = if right_hand {
+        (Vec3::new(34., -80., 65.), Vec3::new(-0.34, 0.46, -0.82))
+    } else {
+        (Vec3::new(-42., -77., -332.), Vec3::new(0.52, 0.55, -0.674))
+    };
+    let axis = axis.normalize();
     let right = axis.cross(Vec3::Y).normalize();
     let back = right.cross(axis);
     let project = |p: Vec3| cuff + right * p.x + axis * p.y + back * p.z;
@@ -110,10 +122,12 @@ pub(super) fn hand() -> [Mesh; 2] {
     spot([-6., 47., 27.], [39., 36., 12.], black);
     spot([-6., 49., 33.], [34., 32., 9.], gray);
     spot([-6., 49., 36.], [31., 29., 7.], dark);
-    spot([0., -17., 45.], [24., 23., 7.], black);
-    spot([0., -17., 50.], [20., 20., 6.], gray);
-    spot([0., -17., 54.], [18., 18., 4.], black);
-    spot([0., -17., 58.], [2., 2., 1.], tape);
+    if !right_hand {
+        spot([0., -17., 45.], [24., 23., 7.], black);
+        spot([0., -17., 50.], [20., 20., 6.], gray);
+        spot([0., -17., 54.], [18., 18., 4.], black);
+        spot([0., -17., 58.], [2., 2., 1.], tape);
+    }
     let line = |path: &[[f32; 4]], m: &mut Model, c: Ink| {
         m.cord(
             &path
@@ -130,6 +144,43 @@ pub(super) fn hand() -> [Mesh; 2] {
             &mut m,
             tape,
         );
+    }
+    if right_hand {
+        // 拳銃のグリップを握る3本の指と、引き金に添えた人差し指。
+        for y in [-39., -58., -77.] {
+            m.cord(
+                &[
+                    [36., y, 22., 12.],
+                    [29., y, -6., 12.],
+                    [16., y, -20., 11.],
+                    [-11., y, -17., 10.],
+                    [-18., y, -4., 7.],
+                ],
+                black,
+                fixed,
+            );
+        }
+        m.cord(
+            &[
+                [33., -18., 23., 12.],
+                [29., -16., -10., 11.],
+                [14., -16., -34., 9.],
+                [1., -17., -34., 7.],
+            ],
+            gray,
+            fixed,
+        );
+        m.cord(
+            &[
+                [15., -33., 45., 16.],
+                [-16., -22., 30., 15.],
+                [-26., -15., 1., 13.],
+                [-28., -13., -24., 9.],
+            ],
+            dark,
+            fixed,
+        );
+        return [m.rigid(false), band.rigid(true)];
     }
     for n in 0..12 {
         let angle = n as f32 * std::f32::consts::TAU / 12.;

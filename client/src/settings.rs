@@ -296,6 +296,12 @@ pub struct Cli {
     /// 対戦地区を選ぶ。練習・交代戦は練習場を使用
     #[arg(long, default_value = "basin", value_name = "basin|market|grove|plant")]
     pub arena: crate::map::SelectedArena,
+    /// 1人目の銃
+    #[arg(long, default_value="kite", value_parser=crate::weapon::armory::parse, value_name="kite|moth|wren")]
+    pub weapon: crate::weapon::WeaponKind,
+    /// 分割・交代戦の2人目と CPU の銃
+    #[arg(long, default_value="kite", value_parser=crate::weapon::armory::parse, value_name="kite|moth|wren")]
+    pub weapon_p2: crate::weapon::WeaponKind,
     /// この部屋で通信対戦を開始する
     #[arg(long, value_name = "NAME")]
     realtime_room: Option<crate::duel::Room>,

@@ -20,7 +20,13 @@ pub struct Weapon {
 
 impl Default for Weapon {
     fn default() -> Self {
-        let spec = WeaponSpec::KESTREL;
+        Self::new(super::WeaponKind::Kite)
+    }
+}
+
+impl Weapon {
+    pub fn new(kind: super::WeaponKind) -> Self {
+        let spec = kind.spec();
         Self {
             spec,
             state: WeaponState::new(&spec),
@@ -39,7 +45,8 @@ pub struct WeaponPlugin;
 
 impl Plugin for WeaponPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Weapon>()
+        app.init_resource::<super::Loadout>()
+            .init_resource::<Weapon>()
             .add_message::<ShotFired>()
             .add_systems(
                 FixedUpdate,

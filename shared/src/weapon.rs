@@ -1,7 +1,57 @@
 //! 固定刻みで進む武器の状態と、発射順から決まる反動。
 
+/// 値は対戦パケットの2ビット。未定義の値を既定の銃に読み替えない。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum WeaponKind {
+    #[default]
+    Kite = 0,
+    Moth = 1,
+    Wren = 2,
+}
+
+impl WeaponKind {
+    pub const ALL: [Self; 3] = [Self::Kite, Self::Moth, Self::Wren];
+
+    pub const fn spec(self) -> WeaponSpec {
+        match self {
+            Self::Kite => WeaponSpec::KESTREL,
+            Self::Moth => WeaponSpec {
+                kind: Self::Moth,
+                name: "MT-9 Moth",
+                rounds_per_minute: 900.,
+                magazine_size: 36,
+                reserve_ammo: 144,
+                reload_seconds: 1.55,
+                damage: 26.,
+                recoil_pitch: 0.014,
+                recoil_yaw: 0.008,
+                recoil_recovery: 11.,
+                recoil_max_pitch: 0.108,
+                ..WeaponSpec::KESTREL
+            },
+            Self::Wren => WeaponSpec {
+                kind: Self::Wren,
+                name: "WR-2 Wren",
+                rounds_per_minute: 360.,
+                magazine_size: 12,
+                reserve_ammo: 72,
+                reload_seconds: 1.28,
+                damage: 50.,
+                recoil_pitch: 0.028,
+                recoil_yaw: 0.006,
+                recoil_recovery: 14.,
+                recoil_max_pitch: 0.13,
+                automatic: false,
+                ..WeaponSpec::KESTREL
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct WeaponSpec {
+    pub kind: WeaponKind,
     /// 武器の表示名。
     pub name: &'static str,
     /// 連射速度（発/分）。
@@ -30,6 +80,7 @@ pub struct WeaponSpec {
 
 impl WeaponSpec {
     pub const KESTREL: Self = Self {
+        kind: WeaponKind::Kite,
         name: "VK-7 Kestrel",
         rounds_per_minute: 720.0,
         magazine_size: 30,

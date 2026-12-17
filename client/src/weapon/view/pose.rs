@@ -1,10 +1,12 @@
 //! カメラの反動は共有計算に任せ、こちらでは銃床の後退と手の姿勢だけを解く。
-use crate::map::ViewModel;
+use super::Ports;
+use crate::{map::ViewModel, weapon::WeaponKind};
 use bevy::prelude::*;
 use edge_shared::movement::{MoveTuning, PlayerState};
 
 #[derive(Resource, Default)]
 pub(super) struct Motion {
+    pub kind: WeaponKind,
     pub active: bool,
     pub fired: bool,
     pub age: Option<f32>,
@@ -59,8 +61,14 @@ impl Motion {
         self.stride = (self.stride + dt * speed * 1.86) % std::f32::consts::TAU;
     }
 
-    pub fn pose(&self, lift: f32, sight: Transform) -> Pose {
-        let rest = ViewModel::placement();
+    pub fn pose(&self, lift: f32, ports: &Ports) -> Pose {
+        let sight = ports.sight(self.kind);
+        let mut rest = ViewModel::placement();
+        match self.kind {
+            WeaponKind::Kite => {}
+            WeaponKind::Moth => rest.translation = Vec3::new(0.17, -0.205, -0.258),
+            WeaponKind::Wren => rest.translation = Vec3::new(0.13, -0.17, -0.38),
+        }
         let age = self.age.unwrap_or(1.);
         let kick = (1. - ease(0., 0.112, age))
             - 0.11 * ease(0.06, 0.12, age) * (1. - ease(0.12, 0.22, age));
@@ -83,10 +91,12 @@ impl Motion {
         // 手袋と袖口の帯を同じ行列で動かし、抜き差し中は弾倉の移動に追従する。
         let vault = self.vault * (1. - tilt);
         let crawl = self.prone * (1. - lift) * (1. - tilt);
+        // 手袋の原点は Kite の補助グリップに合わせた造形。持ち替え先では
+        // 銃ごとのソケットに合わせ、装填の間だけ弾倉をつかむ。
+        let support = ports.support - Vec3::new(0., -0.004, -0.326);
+        let magazine = ports.magazine + Vec3::new(-0.004, -0.060, 0.321);
         let hand = Transform::from_translation(
-            Vec3::new(-0.004, -0.095, 0.155) * grip
-                + pull
-                + Vec3::new(-0.12, -0.065, -0.12) * vault,
+            support.lerp(magazine, grip) + pull + Vec3::new(-0.12, -0.065, -0.12) * vault,
         );
         let mut origin = rest.translation.lerp(sight.translation, lift);
         origin += Vec3::new(
@@ -119,7 +129,6 @@ impl Motion {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Ports;
     use super::*;
 
     #[test]
@@ -136,7 +145,7 @@ mod tests {
                     reload,
                     ..default()
                 };
-                let model = super::super::close_to_eye(motion.pose(lift, ports.sight()).root);
+                let model = super::super::close_to_eye(motion.pose(lift, &ports).root);
                 assert!(model.transform_point(ports.rear).z < -0.04);
                 assert!(
                     model.transform_point(ports.muzzle).xz().length() < MoveTuning::DEFAULT.radius
@@ -150,6 +159,8 @@ mod tests {
         let ports = Ports {
             rear: Vec3::new(0., 0.109, 0.066),
             front: Vec3::new(0., 0.109, -0.433),
+            support: Vec3::new(0., -0.004, -0.326),
+            magazine: Vec3::new(0., -0.035, -0.166),
             ..default()
         };
         let mut motion = Motion {
@@ -158,19 +169,19 @@ mod tests {
             stride: 1.,
             ..default()
         };
-        let pose = motion.pose(1., ports.sight());
+        let pose = motion.pose(1., &ports);
         for socket in [ports.rear, ports.front] {
             let p = pose.root.transform_point(socket);
             assert!(p.z < -0.1 && p.xy().length() < 0.0011);
         }
         motion.reload = 0.48;
-        let pose = motion.pose(0., ports.sight());
+        let pose = motion.pose(0., &ports);
         assert!(pose.pull.y < -0.20);
         assert!((pose.hand.translation.y - pose.pull.y + 0.095).abs() < 1e-5);
         motion.reload = 0.79;
-        assert!(motion.pose(0., ports.sight()).bolt.z > 0.05);
+        assert!(motion.pose(0., &ports).bolt.z > 0.05);
         motion.reload = 1.;
-        let pose = motion.pose(0., ports.sight());
+        let pose = motion.pose(0., &ports);
         assert_eq!(pose.bolt, Vec3::ZERO);
         assert_eq!(pose.pull, Vec3::ZERO);
         assert_eq!(pose.hand, Transform::IDENTITY);

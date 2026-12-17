@@ -2,7 +2,7 @@
 mod effects;
 mod pose;
 
-use super::{ShotFired, Sights, Weapon};
+use super::{ShotFired, Sights, Weapon, WeaponKind};
 use crate::{
     ClientSet,
     duel::{DuelCue, Opponent},
@@ -10,7 +10,7 @@ use crate::{
     player::{Player, SimState},
     round::{Round, Screen},
 };
-pub(crate) use Part::SupportHand;
+pub(crate) use Part::{SupportHand, TriggerHand};
 use bevy::{prelude::*, transform::TransformSystems, world_serialization::WorldInstanceReady};
 use pose::Motion;
 
@@ -22,6 +22,7 @@ impl Plugin for WeaponViewPlugin {
             .init_resource::<Ports>()
             .add_systems(PostStartup, effects::prepare.after(crate::map::harbor))
             .add_observer(bind)
+            .add_systems(Update, super::armory::equip.after(crate::round::begin))
             .add_systems(
                 PostUpdate,
                 (advance, animate, effects::present)
@@ -35,6 +36,7 @@ impl Plugin for WeaponViewPlugin {
 #[derive(Component)]
 pub(crate) enum Part {
     SupportHand,
+    TriggerHand,
     Bolt(Transform),
     Magazine(Transform),
 }
@@ -46,16 +48,23 @@ struct Ports {
     front: Vec3,
     eject: Vec3,
     muzzle: Vec3,
+    support: Vec3,
+    magazine: Vec3,
 }
 
 impl Ports {
-    fn sight(&self) -> Transform {
+    fn sight(&self, kind: WeaponKind) -> Transform {
         let forward = (self.front - self.rear)
             .try_normalize()
             .unwrap_or(Vec3::NEG_Z);
         let rotation = Quat::from_rotation_arc(forward, Vec3::NEG_Z);
         // 照門の少し上を通り、照星の先端を画面中央に合わせる。
-        let origin = Vec3::new(0., -0.001, -0.21) - rotation * self.rear;
+        let distance = if kind == WeaponKind::Wren {
+            0.337
+        } else {
+            0.21
+        };
+        let origin = Vec3::new(0., -0.001, -distance) - rotation * self.rear;
         Transform::from_translation(origin).with_rotation(rotation)
     }
 }
@@ -76,7 +85,7 @@ fn bind(
             continue;
         };
         match name.as_str() {
-            "bolt" => {
+            "bolt" | "slide" => {
                 commands.entity(entity).insert(Part::Bolt(*rest));
             }
             "magazine" => {
@@ -84,6 +93,8 @@ fn bind(
             }
             "socket_sight_rear" => ports.rear = rest.translation,
             "socket_sight_front" => ports.front = rest.translation,
+            "socket_grip_support" => ports.support = rest.translation,
+            "socket_magazine" => ports.magazine = rest.translation,
             "socket_ejection" => ports.eject = rest.translation,
             "socket_muzzle" => ports.muzzle = rest.translation,
             _ => {}
@@ -113,6 +124,7 @@ fn advance(
     let reload = weapon.state.reload_remaining.map_or(0., |time| {
         (1. - time / weapon.spec.reload_seconds).clamp(0., 1.)
     });
+    motion.kind = weapon.spec.kind;
     motion.update(
         time.delta_secs(),
         &state.current,
@@ -135,13 +147,23 @@ fn animate(
     ports: Res<Ports>,
     sights: Res<Sights>,
     mut model: Single<&mut Transform, With<ViewModel>>,
-    mut parts: Query<(&Part, &mut Transform), Without<ViewModel>>,
+    mut parts: Query<(&Part, &mut Transform, Option<&mut Visibility>), Without<ViewModel>>,
 ) {
-    let pose = motion.pose(sights.lift(0), ports.sight());
+    let pose = motion.pose(sights.lift(0), &ports);
     model.set_if_neq(close_to_eye(pose.root));
-    for (part, mut local) in &mut parts {
+    for (part, mut local, visible) in &mut parts {
         local.set_if_neq(match part {
             Part::SupportHand => pose.hand,
+            Part::TriggerHand => {
+                if let Some(mut visible) = visible {
+                    visible.set_if_neq(if motion.kind == WeaponKind::Wren {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    });
+                }
+                continue;
+            }
             Part::Bolt(rest) => Transform::from_translation(rest.translation + pose.bolt)
                 .with_rotation(rest.rotation)
                 .with_scale(rest.scale),
