@@ -1,5 +1,6 @@
 //! 港湾警備兵と回収隊の工兵。状態色は識別布だけに重ねる。
 mod carrier;
+mod gloves;
 mod headgear;
 mod limbs;
 
@@ -29,17 +30,17 @@ const TEAMS: [Uniform; 2] = [
     Uniform {
         guard: true,
         camo: GUARD_CAMO,
-        vest: [57, 72, 79],
-        plate: [85, 102, 110],
-        strap: [100, 110, 112],
+        vest: [49, 61, 67],
+        plate: [67, 84, 92],
+        strap: [95, 101, 99],
         edge: [155, 171, 174],
     },
     Uniform {
         guard: false,
-        camo: [160, 154, 113],
-        vest: [98, 98, 69],
-        plate: [134, 123, 90],
-        strap: [164, 146, 107],
+        camo: [149, 139, 101],
+        vest: [81, 78, 56],
+        plate: [113, 103, 74],
+        strap: [144, 125, 88],
         edge: [204, 185, 140],
     },
 ];
@@ -57,7 +58,8 @@ pub(super) fn tailor(player: usize, close: bool) -> [Mesh; 2] {
     }
     body.tailor(FIT[player]);
     band.tailor(FIT[player]);
-    body.surface(Surface::Plain);
+    // 手は体格に合わせて縮めず、共通の握りの太さに合わせる。
+    gloves::hold(&mut body, uniform, close);
     portrait::sculpt(&mut body, player, close);
     headgear::equip(&mut body, &mut band, player, close);
     [body.finish(false), band.finish(true)]

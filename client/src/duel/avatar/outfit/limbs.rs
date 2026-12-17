@@ -50,7 +50,7 @@ pub(super) fn sleeve(m: &mut Model, band: &mut Model, side: Side, u: Uniform, cl
     band.solid(
         x,
         n,
-        &[[1225., 82., 95., -3.], [1278., 88., 104., -3.]],
+        &[[1231., 82., 97., -3.], [1272., 88., 103., -3.]],
         CLOTH,
         upper,
     );
@@ -122,13 +122,11 @@ pub(super) fn sleeve(m: &mut Model, band: &mut Model, side: Side, u: Uniform, cl
             }
         });
     }
-    glove(m, band, side, u, close);
+    cuff(m, band, side, u, close);
 }
 
-fn glove(body: &mut Model, team: &mut Model, side: Side, u: Uniform, close: bool) {
-    let s = side.sign;
+fn cuff(body: &mut Model, team: &mut Model, side: Side, u: Uniform, close: bool) {
     let x = REST[side.upper].x * 1000.;
-    let wrist = bind(side.wrist);
     let forearm = bind(side.elbow);
     body.surface(Surface::Webbing);
     body.solid(
@@ -142,18 +140,6 @@ fn glove(body: &mut Model, team: &mut Model, side: Side, u: Uniform, close: bool
         INK,
         forearm,
     );
-    body.solid(
-        x,
-        if close { 14 } else { 6 },
-        &[
-            [701., 25., 33., -4.],
-            [737., 40., 49., -1.],
-            [808., 39., 51., -3.],
-            [850., 37., 41., 0.],
-        ],
-        CLIP,
-        wrist,
-    );
     if !close {
         return;
     }
@@ -164,49 +150,10 @@ fn glove(body: &mut Model, team: &mut Model, side: Side, u: Uniform, close: bool
         u.vest,
         forearm,
     );
-    if s < 0. {
+    if side.sign < 0. {
         body.oval([x, 861., -55.], [25., 24., 10.], u.strap, forearm);
         body.oval([x, 861., -62.], [18., 17., 7.], INK, forearm);
         team.tab([x + 4., 864., -69.], [9., 3., 2.], CLOTH, forearm);
-    }
-    body.panel(
-        [x + s * 34., 778., -1.],
-        [17., 59., 79., 7.],
-        u.plate,
-        wrist,
-    );
-    for j in 0..4 {
-        body.tab(
-            [x + s * 38., 758., -32. + 20. * j as f32],
-            [15., 22., 13.],
-            RUBBER,
-            wrist,
-        );
-    }
-    // 親指を内側に寄せ、ほかの指を軽く曲げる。
-    body.cord(
-        &[
-            [x, 795., -35., 17.],
-            [x - s * 8., 772., -55., 16.],
-            [x - s * 28., 751., -59., 13.],
-            [x - s * 35., 747., -54., 7.],
-        ],
-        INK,
-        wrist,
-    );
-    for finger in 0..4 {
-        let z = -34. + finger as f32 * 22.;
-        let end = [692., 685., 690., 703.][finger];
-        body.cord(
-            &[
-                [x + s * 9., 747., z, 13.],
-                [x + s * 12., end + 16., z, 12.],
-                [x - s * 6., end, z, 10.],
-                [x - s * 27., end + 9., z, 8.],
-            ],
-            INK,
-            wrist,
-        );
     }
 }
 
