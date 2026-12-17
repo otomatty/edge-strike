@@ -9,6 +9,7 @@ use crate::{
     map::DuelCollision,
     player::{MoveTuningRes, Player, SimState, SimTick, ViewKick},
     round::{Round, Screen},
+    settings::Settings,
     weapon::{Weapon, WeaponInput},
 };
 use bevy::prelude::*;
@@ -164,10 +165,11 @@ pub(crate) fn advance_duel(
     (mut first, mut second): (ResMut<PlayerIntent>, ResMut<SecondInput>),
     (mut look, mut kick, mut weapon): (ResMut<LookAngles>, ResMut<ViewKick>, ResMut<Weapon>),
     (mut tick, mut grab): (ResMut<SimTick>, ResMut<CursorGrab>),
-    (world, tuning, frames): (
+    (world, tuning, frames, settings): (
         Res<DuelCollision>,
         Res<MoveTuningRes>,
         Option<Res<view::ReadyFrames>>,
+        Res<Settings>,
     ),
     mut cues: MessageWriter<DuelCue>,
 ) {
@@ -205,7 +207,7 @@ pub(crate) fn advance_duel(
         (view.cue, view.reset)
     } else {
         let rival = match session.opponent {
-            Opponent::Cpu => session.ai.input(two, one, &world.0),
+            Opponent::Cpu => session.ai.input(two, one, &world.0, settings.cpu_level),
             Opponent::Local => second.consume(two),
             Opponent::Online => return,
         };

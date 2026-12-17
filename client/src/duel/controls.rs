@@ -1,6 +1,9 @@
 //! 2人目の入力と、固定刻みで動く練習相手。
 use super::Opponent;
-use crate::round::{Round, Screen};
+use crate::{
+    round::{Round, Screen},
+    settings::CpuLevel,
+};
 use bevy::{input::keyboard::Key, prelude::*};
 use edge_shared::{
     duel::{Fighter, Input, TICKS_PER_SECOND, clear_path},
@@ -90,6 +93,7 @@ impl Pilot {
         cpu: &Fighter,
         other: &Fighter,
         world: &CollisionWorld,
+        level: CpuLevel,
     ) -> Input {
         if !cpu.alive() || !other.alive() {
             *self = default();
@@ -119,9 +123,14 @@ impl Pilot {
         let turn = difference.sin().atan2(difference.cos());
         let yaw = cpu.yaw + turn.clamp(-0.055, 0.055);
         let pitch = cpu.pitch + (delta.y.atan2(distance) - cpu.pitch).clamp(-0.035, 0.035);
-        // 開始時の照準合わせと、遮蔽物から出た直後に猶予を設ける。
-        let fire = self.visible_ticks >= 80
-            && (self.visible_ticks - 80).is_multiple_of(58)
+        // どの難度でも同じルールを使い、相手を見つけてからの猶予と次の操作までの間隔を変える。
+        let (reaction, interval) = match level {
+            CpuLevel::Easy => (120, 86),
+            CpuLevel::Normal => (80, 58),
+            CpuLevel::Hard => (42, 34),
+        };
+        let fire = self.visible_ticks >= reaction
+            && (self.visible_ticks - reaction).is_multiple_of(interval)
             && turn.abs() < 0.12
             && other.shield_ticks == 0;
         let forward = if !visible || distance > 14.0 {
