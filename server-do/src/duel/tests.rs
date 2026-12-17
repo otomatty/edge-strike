@@ -92,6 +92,7 @@ fn movement_score_respawn_and_final_result_are_authoritative() {
         let now = (u64::from(step) * 1000).div_ceil(60);
         for (slot, command) in commands.iter_mut().enumerate() {
             let input = Input {
+                loadout: Default::default(),
                 movement: MoveInput {
                     yaw: if slot == 0 { 0.0 } else { std::f32::consts::PI },
                     right: if step < 35 {
@@ -138,6 +139,7 @@ fn ping_does_not_start_the_match_or_extend_movement() {
     }
     assert_eq!(game.advance(1, 5500).unwrap().phase, Phase::Waiting);
     let pressed = frame(Input {
+        loadout: Default::default(),
         movement: MoveInput {
             forward: 1.0,
             ..Default::default()

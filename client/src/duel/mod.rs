@@ -171,7 +171,11 @@ pub(crate) fn advance_duel(
     mut player: Single<&mut SimState, With<Player>>,
     (mut first, mut second): (ResMut<PlayerIntent>, ResMut<SecondInput>),
     (mut look, mut kick, mut weapon): (ResMut<LookAngles>, ResMut<ViewKick>, ResMut<Weapon>),
-    (mut tick, mut grab): (ResMut<SimTick>, ResMut<CursorGrab>),
+    (mut tick, mut grab, loadout): (
+        ResMut<SimTick>,
+        ResMut<CursorGrab>,
+        Res<crate::weapon::Loadout>,
+    ),
     (world, tuning, frames, settings): (
         Res<DuelCollision>,
         Res<MoveTuningRes>,
@@ -186,6 +190,7 @@ pub(crate) fn advance_duel(
     let [one, two] = session.game.fighters();
     session.previous = [one.body, two.body];
     let input = Input {
+        loadout: loadout.0[0],
         movement: MoveInput {
             forward: first.forward,
             right: first.right,
@@ -214,11 +219,12 @@ pub(crate) fn advance_duel(
         session.game = view.game;
         (view.cue, view.reset)
     } else {
-        let rival = match session.opponent {
+        let mut rival = match session.opponent {
             Opponent::Cpu => session.ai.input(two, one, &world.0, settings.cpu_level),
             Opponent::Local => second.consume(two),
             Opponent::Online => return,
         };
+        rival.loadout = loadout.0[1];
         let events = session.game.tick([input, rival], &world.0, &tuning.0);
         (DuelCue::from(events), events.respawned)
     };
@@ -227,6 +233,7 @@ pub(crate) fn advance_duel(
     player.previous = session.previous[0];
     player.current = one.body;
     **kick = one.recoil;
+    weapon.spec = one.loadout.spec();
     weapon.state.clone_from(&one.weapon);
     if reset[0] || !one.alive() {
         *look = LookAngles {

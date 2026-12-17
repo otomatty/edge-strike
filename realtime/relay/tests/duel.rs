@@ -48,6 +48,7 @@ async fn play(mut link: Link, seat: usize) -> Result<State> {
             .iter()
             .all(|f| f.alive() && f.shield_ticks == 0 && (2.5..2.8).contains(&f.body.position.x));
         input = Input {
+            loadout: Default::default(),
             movement: MoveInput {
                 right: direction * ((2.65 - x) * 3.0).clamp(-1.0, 1.0),
                 yaw: if seat == 0 { 0.0 } else { std::f32::consts::PI },

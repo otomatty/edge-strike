@@ -41,7 +41,10 @@ impl Controller {
         {
             // 通信が止まったときに移動と押しっぱなしだけが延々と続くことを避ける。
             let look = input.movement;
-            input = Input::default();
+            input = Input {
+                loadout: input.loadout,
+                ..Input::default()
+            };
             input.movement.yaw = look.yaw;
             input.movement.pitch = look.pitch;
         }

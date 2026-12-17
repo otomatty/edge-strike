@@ -1,4 +1,4 @@
-//! 伏せと乗り越えを共有する通信対戦専用の v5。計測用 v0 の Hello / Welcome と Ping / Pong を共用。
+//! 各自が銃を選べる通信対戦専用の v6。計測用 v0 の Hello / Welcome と Ping / Pong を共用。
 use super::{DecodeError, Reader, check_len};
 use crate::{
     duel::{
@@ -6,12 +6,12 @@ use crate::{
         TICKS_PER_SECOND, TIME_LIMIT,
     },
     movement::{MoveInput, PlayerState},
-    weapon::{Recoil, WeaponInput, WeaponSpec, WeaponState},
+    weapon::{Recoil, WeaponInput, WeaponKind, WeaponState},
 };
 use glam::Vec3;
 
 // 地形は通信せず双方で生成する。旧マップの端末とは接続しない。
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 const COMMAND: u8 = 0x04;
 const STATE: u8 = 0x84;
 pub const COMMAND_LEN: usize = 25;
@@ -23,6 +23,7 @@ pub struct Command {
     pub seq: u32,
     motion: MoveInput,
     held: bool,
+    loadout: WeaponKind,
     presses: [u8; 3],
 }
 
@@ -35,6 +36,7 @@ impl Command {
             ..input.movement
         };
         self.held = input.weapon.trigger_held;
+        self.loadout = input.loadout;
         for (count, pressed) in self.presses.iter_mut().zip([
             input.movement.jump,
             input.weapon.trigger_pressed,
@@ -48,6 +50,7 @@ impl Command {
         let [jump, trigger_pressed, reload_pressed] =
             std::array::from_fn(|i| self.presses[i] != previous.presses[i]);
         Input {
+            loadout: self.loadout,
             movement: MoveInput {
                 jump,
                 ..self.motion
@@ -72,7 +75,8 @@ impl Command {
             u8::from(m.sprint)
                 | u8::from(m.crouch) << 1
                 | u8::from(self.held) << 2
-                | u8::from(m.prone) << 3,
+                | u8::from(m.prone) << 3
+                | (self.loadout as u8) << 4,
         );
         out.extend(self.presses);
         out
@@ -86,7 +90,7 @@ impl Command {
         let yaw = input.f32()?;
         let pitch = input.f32()?;
         let flags = input.u8()?;
-        if seq == 0 || flags & !15 != 0 || forward.abs() > 1.0 || right.abs() > 1.0 {
+        if seq == 0 || flags & !63 != 0 || forward.abs() > 1.0 || right.abs() > 1.0 {
             return Err(DecodeError::InvalidDuel);
         }
         Ok(Self {
@@ -102,9 +106,17 @@ impl Command {
                 jump: false,
             },
             held: flags & 4 != 0,
+            loadout: kind(flags >> 4)?,
             presses: input.take()?,
         })
     }
+}
+
+fn kind(code: u8) -> Result<WeaponKind, DecodeError> {
+    WeaponKind::ALL
+        .get(usize::from(code))
+        .copied()
+        .ok_or(DecodeError::InvalidDuel)
 }
 
 fn payload(bytes: &[u8], tag: u8, size: usize) -> Result<Reader<'_>, DecodeError> {
@@ -231,7 +243,8 @@ fn write_fighter(out: &mut Vec<u8>, fighter: &Fighter) {
             | u8::from(w.trigger_was_held) << 2
             | u8::from(w.reload_remaining.is_some()) << 3
             | u8::from(body.prone) << 4
-            | u8::from(body.vaulting) << 5,
+            | u8::from(body.vaulting) << 5
+            | (fighter.loadout as u8) << 6,
     );
     for x in body
         .position
@@ -289,6 +302,7 @@ fn read_fighter(input: &mut Reader<'_>) -> Result<Fighter, DecodeError> {
         reserve: input.u32()?,
     };
     let fighter = Fighter {
+        loadout: kind(flags >> 6)?,
         body,
         yaw,
         pitch,
@@ -299,9 +313,8 @@ fn read_fighter(input: &mut Reader<'_>) -> Result<Fighter, DecodeError> {
         respawn_ticks: input.u32()?,
         shield_ticks: input.u32()?,
     };
-    let spec = WeaponSpec::KESTREL;
-    if flags & !63 != 0
-        || (body.prone && body.crouching)
+    let spec = fighter.loadout.spec();
+    if (body.prone && body.crouching)
         || (body.vaulting && (body.on_ground || body.prone || body.crouching))
         || fighter.weapon.magazine > spec.magazine_size
         || fighter.weapon.reserve > spec.reserve_ammo

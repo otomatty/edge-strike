@@ -104,3 +104,7 @@ python3 -B -m unittest discover -s tools/desktop -v
 - 空のノード（`socket_*`）は Bevy では `Name` と `Transform` だけを持つエンティティになる想定（`bevy_gltf-0.20.1/src/loader/mod.rs` でノード名を `Name` として挿入している）。名前で探して使う。うまくいかない場合は、同じ位置が `weapons.json` の `sockets` にある。
 - 三人称の LOD0 → LOD1 の切り替えは距離ではなく用途（自分の武器か、他人の武器か）で分ける想定なので、`visibility_range` は入れていない。
 - PNG は目で確かめるためのもので、再現性の対象は GLB と `weapons.json` だけ。
+
+### Moth と Wren の外装
+
+`python3 -B tools/weapons/compact_finish.py` で短機関銃 MT-9 と拳銃 WR-2 の色、法線、ORM を一括生成する。2挺の側面、上面、握りの織り目を 1024 × 1024 の同じアトラスにまとめた。腕や弾倉が動いても文字がずれないよう、可動部のローカル座標で投影する。Low では色だけを読み込む。

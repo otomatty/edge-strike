@@ -5,7 +5,7 @@ pub use basin::Arena;
 use crate::{
     hit::{self, Ray},
     movement::{self, CollisionWorld, MoveInput, MoveTuning, PlayerState},
-    weapon::{Recoil, WeaponEvent, WeaponInput, WeaponSpec, WeaponState},
+    weapon::{Recoil, WeaponEvent, WeaponInput, WeaponKind, WeaponSpec, WeaponState},
 };
 use glam::Vec3;
 use std::cmp::Ordering;
@@ -26,12 +26,15 @@ pub struct Spawn {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Input {
+    /// 転送の欠落に備えて毎回送るが、ラウンド開始時だけ採用する。
+    pub loadout: WeaponKind,
     pub movement: MoveInput,
     pub weapon: WeaponInput,
 }
 
 #[derive(Debug, Clone)]
 pub struct Fighter {
+    pub loadout: WeaponKind,
     pub body: PlayerState,
     pub yaw: f32,
     pub pitch: f32,
@@ -44,8 +47,9 @@ pub struct Fighter {
 }
 
 impl Fighter {
-    fn spawn(spawn: Spawn, floor_y: f32, tuning: &MoveTuning) -> Self {
+    fn spawn(spawn: Spawn, floor_y: f32, tuning: &MoveTuning, loadout: WeaponKind) -> Self {
         Self {
+            loadout,
             body: PlayerState {
                 position: spawn.position,
                 on_ground: spawn.position.y == floor_y,
@@ -55,7 +59,7 @@ impl Fighter {
             yaw: spawn.yaw,
             pitch: 0.0,
             recoil: Recoil::default(),
-            weapon: WeaponState::new(&SPEC),
+            weapon: WeaponState::new(&loadout.spec()),
             health: MAX_HEALTH,
             score: 0,
             respawn_ticks: 0,
@@ -93,7 +97,8 @@ impl Fighter {
         self.body = movement::step(&self.body, &motion, DT, world, tuning);
         let mut ray = None;
         let mut dry_fire = false;
-        for event in self.weapon.tick(&SPEC, input.weapon, DT) {
+        let spec = self.loadout.spec();
+        for event in self.weapon.tick(&spec, input.weapon, DT) {
             if let WeaponEvent::Fired { shot_index } = event {
                 self.shield_ticks = 0;
                 ray = Some(Ray::from_yaw_pitch(
@@ -101,12 +106,12 @@ impl Fighter {
                     self.yaw + self.recoil.yaw,
                     self.pitch + self.recoil.pitch,
                 ));
-                self.recoil.apply(&SPEC, shot_index);
+                self.recoil.apply(&spec, shot_index);
             } else if event == WeaponEvent::DryFire {
                 dry_fire = true;
             }
         }
-        self.recoil.recover(&SPEC, DT);
+        self.recoil.recover(&spec, DT);
         (ray, dry_fire)
     }
 }
@@ -207,7 +212,8 @@ impl Duel {
     pub fn new(spawns: [Spawn; 2], world: &CollisionWorld, tuning: &MoveTuning) -> Self {
         Self {
             spawns,
-            fighters: spawns.map(|spawn| Fighter::spawn(spawn, world.floor_y, tuning)),
+            fighters: spawns
+                .map(|spawn| Fighter::spawn(spawn, world.floor_y, tuning, WeaponKind::Kite)),
             remaining: TIME_LIMIT * TICKS_PER_SECOND,
         }
     }
@@ -265,13 +271,22 @@ impl Duel {
         if self.outcome().is_some() {
             return events;
         }
+        if self.remaining == TIME_LIMIT * TICKS_PER_SECOND {
+            for (fighter, input) in self.fighters.iter_mut().zip(inputs) {
+                if fighter.loadout != input.loadout {
+                    fighter.loadout = input.loadout;
+                    fighter.weapon = WeaponState::new(&fighter.loadout.spec());
+                }
+            }
+        }
         self.remaining -= 1;
         for (index, fighter) in self.fighters.iter_mut().enumerate() {
             if fighter.respawn_ticks > 0 {
                 fighter.respawn_ticks -= 1;
                 if fighter.respawn_ticks == 0 {
                     let score = fighter.score;
-                    *fighter = Fighter::spawn(self.spawns[index], world.floor_y, tuning);
+                    *fighter =
+                        Fighter::spawn(self.spawns[index], world.floor_y, tuning, fighter.loadout);
                     fighter.score = score;
                     fighter.shield_ticks = TICKS_PER_SECOND;
                     events.respawned[index] = true;
@@ -289,8 +304,9 @@ impl Duel {
         }
         for (index, hit) in events.hits.iter().enumerate() {
             if hit.is_some() {
+                let damage = self.fighters[index].loadout.spec().damage;
                 let other = &mut self.fighters[1 - index];
-                other.health = other.health.saturating_sub(SPEC.damage as u32);
+                other.health = other.health.saturating_sub(damage as u32);
                 if !other.alive() {
                     other.respawn_ticks = RESPAWN_TICKS;
                     events.defeated[1 - index] = true;
@@ -321,6 +337,7 @@ mod tests {
 
     fn inputs(shooting: [bool; 2]) -> [Input; 2] {
         std::array::from_fn(|i| Input {
+            loadout: WeaponKind::Kite,
             movement: MoveInput {
                 yaw: SPAWNS[i].yaw,
                 ..MoveInput::default()
@@ -382,6 +399,36 @@ mod tests {
         }
         advance(&mut game, [false, false]);
         assert!(advance(&mut game, [false, true]).dry_fire[1]);
+    }
+
+    #[test]
+    fn round_locks_both_loadouts_and_respawn_refills_the_right_magazine() {
+        let mut game = duel();
+        let mut first = inputs([true, true]);
+        first[0].loadout = WeaponKind::Wren;
+        first[1].loadout = WeaponKind::Moth;
+        let events = game.tick(first, &CollisionWorld::default(), &MoveTuning::DEFAULT);
+        assert!(events.hits.iter().all(Option::is_some));
+        let [one, two] = game.fighters();
+        assert_eq!((one.health, two.health), (74, 50));
+        assert_eq!((one.weapon.magazine, two.weapon.magazine), (11, 35));
+        for _ in 0..12 {
+            advance(&mut game, [true, true]);
+        }
+        let [one, two] = game.fighters();
+        assert_eq!(one.weapon.shots_fired, 1);
+        assert_eq!(two.weapon.shots_fired, 4);
+        assert!(!one.alive());
+        assert_eq!(two.score, 1);
+        for _ in 0..RESPAWN_TICKS {
+            advance(&mut game, [false, false]);
+        }
+        assert_eq!(game.fighters()[0].loadout, WeaponKind::Wren);
+        assert_eq!(
+            game.fighters()[0].weapon,
+            WeaponState::new(&WeaponKind::Wren.spec())
+        );
+        assert_eq!(game.fighters()[1].loadout, WeaponKind::Moth);
     }
 
     #[test]

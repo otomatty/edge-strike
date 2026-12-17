@@ -1,6 +1,7 @@
 //! デスクトップ版の画面遷移とランタイム設定。
 mod districts;
 mod duel_hud;
+mod loadout;
 mod rooms;
 
 use crate::{
@@ -29,7 +30,9 @@ impl Plugin for MenuPlugin {
             )
             .add_systems(
                 Update,
-                (districts::pick, actions, configure).chain().before(begin),
+                (districts::pick, loadout::pick, actions, configure)
+                    .chain()
+                    .before(begin),
             )
             .add_systems(
                 PostUpdate,
@@ -253,6 +256,7 @@ type OverlayState<'w, 's> = (
     Local<'s, Option<(Screen, bool)>>,
     Res<'w, SaveFailed>,
     Res<'w, SelectedArena>,
+    Res<'w, crate::weapon::Loadout>,
     Option<Res<'w, crate::duel::ReadyFrames>>,
 );
 
@@ -263,7 +267,7 @@ fn draw(
     (settings, editor): (Res<Settings>, Res<Editor>),
     (room, relay): (Option<Res<Room>>, Res<PreferredRelay>),
     old: Query<Entity, With<Overlay>>,
-    (mut previous, failed, area, frames): OverlayState,
+    (mut previous, failed, area, loadout, frames): OverlayState,
 ) {
     use Action::*;
     let loading = round.loading(frames.as_deref());
@@ -272,6 +276,7 @@ fn draw(
         && !settings.is_changed()
         && !editor.is_changed()
         && !area.is_changed()
+        && !loadout.is_changed()
     {
         return;
     }
@@ -547,7 +552,7 @@ fn draw(
                 ));
             });
             if round.screen == Screen::Home {
-                districts::picker(root, *area);
+                districts::picker(root, *area, *loadout);
             }
         });
 }

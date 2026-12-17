@@ -1,13 +1,22 @@
-//! Kite の三人称用モデルを右手に取り付け、両手の位置に合わせて肘を解く。
+//! 選択した武器の三人称用モデルを右手に取り付け、両手の位置に合わせて肘を解く。
 //! ここで決める向きと位置は描画用。射線や移動の計算には渡さない。
 use super::{motion::Sample, rig::*};
 use bevy::{camera::visibility::RenderLayers, prelude::*, world_serialization::WorldInstanceReady};
 use edge_shared::movement::{CollisionWorld, STEP_HEIGHT};
 
-// ar_kite_lod1.glb の原点は握り。左手は前方の grip_support を下から包む。
+// すべての銃の原点は握り。左手は前方の grip_support を下から包む。
 // 手首から指までを同じ座標系で作り、体格が変わっても持ち方を一定にする。
 pub(super) const SUPPORT: Vec3 = Vec3::new(-0.066, -0.068, -0.244);
 pub(super) const GRIP: Vec3 = Vec3::new(0.048, -0.081, 0.112);
+pub(super) fn support(kind: edge_shared::weapon::WeaponKind) -> Vec3 {
+    use edge_shared::weapon::WeaponKind;
+    match kind {
+        WeaponKind::Kite => SUPPORT,
+        WeaponKind::Moth => Vec3::new(-0.055, -0.085, -0.147),
+        WeaponKind::Wren => Vec3::new(-0.047, -0.096, 0.046),
+    }
+}
+
 const STOCK: Vec3 = Vec3::new(0., 0., 0.312);
 #[cfg(test)]
 pub(super) const MUZZLE: Vec3 = Vec3::new(0., 0.034, -0.528);
@@ -25,6 +34,7 @@ pub(super) fn equip(
     commands
         .spawn((
             WorldAssetRoot(model),
+            crate::weapon::armory::Equipped::remote(player),
             Transform::from_translation(-GRIP),
             RenderLayers::layer(player + 1),
             Visibility::Hidden,
@@ -105,11 +115,15 @@ impl Carry {
                 roll.lerp(1.1, fold),
             );
         }
+        let handhold = support(sample.loadout);
         let mut grip = stock - rotation * STOCK;
+        if sample.loadout == edge_shared::weapon::WeaponKind::Wren {
+            grip += Vec3::new(-0.062, 0., -0.155) * aim * (1. - fold);
+        }
         // 上下を見る時や足が地面を離れた時にも、腕を伸ばし切る手前で全体を引き戻す。
         let [left, right] = SIDES;
         let reach = REST[left.upper].y - REST[left.wrist].y - 0.005;
-        for (shoulder, hand) in [(shoulders[1], GRIP), (shoulders[0], SUPPORT)] {
+        for (shoulder, hand) in [(shoulders[1], GRIP), (shoulders[0], handhold)] {
             let offset = grip + rotation * hand - shoulder;
             grip += offset.clamp_length_max(reach) - offset;
         }
@@ -118,7 +132,7 @@ impl Carry {
             (
                 0,
                 left,
-                SUPPORT,
+                handhold,
                 Vec3::new(-pole - 0.81 * fold, -1. + 0.39 * fold, 0.24 - 0.32 * fold),
             ),
             (

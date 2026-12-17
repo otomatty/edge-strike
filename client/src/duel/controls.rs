@@ -204,6 +204,7 @@ impl Pilot {
             }
         }
         Input {
+            loadout: cpu.loadout,
             movement,
             weapon: WeaponInput {
                 trigger_pressed: fire,

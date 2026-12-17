@@ -14,6 +14,7 @@ fn encoded(state: &State) -> Vec<u8> {
 fn command() -> Command {
     let mut cmd = Command::default();
     cmd.sample(Input {
+        loadout: WeaponKind::Moth,
         movement: MoveInput {
             jump: true,
             right: -1.0,
@@ -62,7 +63,7 @@ fn rejects_bad_controls_and_unexpected_lengths() {
     data.push(0);
     assert!(Command::decode(&data).is_err());
     data.pop();
-    data[21] |= 16;
+    data[21] |= 48;
     assert!(Command::decode(&data).is_err());
     data[21] = 0;
     for bad in [f32::NAN, f32::INFINITY, 1.01, -1.01] {
@@ -116,6 +117,13 @@ fn roundtrip_keeps_both_fighters_and_reverses_only_the_local_view() {
         let mut invalid = bytes.clone();
         invalid[at] = 255;
         assert!(State::decode(&invalid).is_err(), "{at}");
+    }
+    // 同じフレームの武器番号だけを Wren に変えると弾数が上限を超える。
+    assert_eq!(view.fighters()[1].loadout, WeaponKind::Moth);
+    for id in [WeaponKind::Wren as u8, 3] {
+        let mut invalid = bytes.clone();
+        invalid[19] = (invalid[19] & 63) | id << 6;
+        assert!(State::decode(&invalid).is_err());
     }
     let mut invalid = bytes;
     invalid[20..24].copy_from_slice(&f32::NAN.to_le_bytes());

@@ -826,6 +826,32 @@ fn second_player_can_move_with_logical_arrows_without_physical_codes() {
 }
 
 #[test]
+fn split_screen_separates_automatic_fire_and_semi_automatic_fire() {
+    use edge_client::{
+        duel::Opponent,
+        round::{RoundPlugin, Start},
+        weapon::{Loadout, WeaponKind},
+    };
+    let mut app = configured_headless(false, None);
+    app.add_plugins(RoundPlugin)
+        .insert_resource(Loadout([WeaponKind::Moth, WeaponKind::Wren]));
+    app.update();
+    app.world_mut().write_message(Start::Duel(Opponent::Local));
+    app.update();
+    let dt = timestep(&app);
+    frames(&mut app, dt, 2);
+    click(&mut app, ButtonState::Pressed);
+    key(&mut app, KeyCode::KeyU, ButtonState::Pressed);
+    frames(&mut app, dt, 13);
+    let [one, two] = fighters(&app);
+    assert_eq!(one.loadout, WeaponKind::Moth);
+    assert_eq!(two.loadout, WeaponKind::Wren);
+    assert_eq!(one.weapon.magazine, 32);
+    assert_eq!(two.weapon.magazine, 11);
+    assert_eq!(app.world().resource::<Weapon>().spec.kind, WeaponKind::Moth);
+}
+
+#[test]
 fn local_duel_accepts_both_inputs_pauses_respawns_and_returns_to_practice() {
     use edge_client::{
         duel::Opponent,

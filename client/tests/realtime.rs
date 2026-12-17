@@ -38,6 +38,7 @@ fn app_from_cli(cli: Cli) -> App {
         RoundPlugin,
     ));
     app.insert_resource(cli.arena);
+    app.insert_resource(edge_client::weapon::Loadout([cli.weapon, cli.weapon_p2]));
     app.insert_resource(cli.realtime_room().unwrap());
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1.0 / 60.0,
@@ -345,10 +346,12 @@ fn stalled_rendering_does_not_expire_a_waiting_player() {
 #[test]
 #[ignore = "ローカルの Wrangler と edge-relay が必要"]
 fn each_district_pairs_only_with_the_same_map_and_preserves_the_first_seat() {
+    use edge_client::weapon::{Loadout, WeaponKind};
     use edge_shared::duel::Arena;
     for arena in [Arena::Market, Arena::Grove, Arena::Plant] {
         let name = format!("bevy-{}-{}", arena.room_key(), std::process::id());
         let mut first = in_district(&name, arena.room_key());
+        first.world_mut().resource_mut::<Loadout>().0[0] = WeaponKind::Moth;
         wait_for_first_player(&mut first);
         let mut wrong = app(&name);
         let start = Instant::now();
@@ -361,6 +364,7 @@ fn each_district_pairs_only_with_the_same_map_and_preserves_the_first_seat() {
         assert_eq!(status(&wrong), Status::Unavailable);
         drop(wrong);
         let mut second = in_district(&name, arena.room_key());
+        second.world_mut().resource_mut::<Loadout>().0[0] = WeaponKind::Wren;
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(10)
             && (status(&first) != Status::Playing || status(&second) != Status::Playing)
@@ -374,6 +378,15 @@ fn each_district_pairs_only_with_the_same_map_and_preserves_the_first_seat() {
             let session = round(app).duel().unwrap();
             assert_eq!(session.arena, arena);
             assert_eq!(session.game.fighters()[0].body.position, spawn.position);
+        }
+        for (app, kinds) in [
+            (&first, [WeaponKind::Moth, WeaponKind::Wren]),
+            (&second, [WeaponKind::Wren, WeaponKind::Moth]),
+        ] {
+            for (f, kind) in round(app).duel().unwrap().game.fighters().iter().zip(kinds) {
+                assert_eq!(f.loadout, kind);
+                assert_eq!(f.weapon.magazine, kind.spec().magazine_size);
+            }
         }
         // 予測側とサーバーから相手の姿勢を受け取る側で伏せ・解除の結果が一致する。
         for held in [true, false] {

@@ -194,12 +194,13 @@ type StartWorld<'w> = (
     ResMut<'w, DuelCollision>,
     Res<'w, MoveTuningRes>,
     Res<'w, SelectedArena>,
+    Res<'w, crate::weapon::Loadout>,
 );
 
 pub(crate) fn begin(
     (mut starts, room): (MessageReader<Start>, Option<Res<Room>>),
     mut round: ResMut<Round>,
-    (spawn, collision, mut duel_world, tuning, arena): StartWorld,
+    (spawn, collision, mut duel_world, tuning, arena, loadout): StartWorld,
     mut player: Single<&mut SimState, With<Player>>,
     mut targets: Query<(&mut Target, &TargetHome)>,
     (mut look, mut kick, mut tick): (ResMut<LookAngles>, ResMut<ViewKick>, ResMut<SimTick>),
@@ -234,7 +235,7 @@ pub(crate) fn begin(
         best: round.best,
         ..default()
     };
-    *weapon = default();
+    *weapon = Weapon::new(loadout.0[usize::from(matches!(start, Start::Next))]);
     *intent = default();
     *kick = default();
     tick.0 = 0;

@@ -12,7 +12,7 @@ cargo run --locked --release -p edge-bot -- --transport realtime \
   --room price-8 --estimate-cost --out out/realtime-price.csv
 ```
 
-- 計測用 v0 の試合を使う。デスクトップの1対1は [v5](realtime-duel.md) で、人数、メッセージの長さ、更新頻度、試合時間が違う。
+- 計測用 v0 の試合を使う。デスクトップの1対1は [v6](realtime-duel.md) で、人数、メッセージの長さ、更新頻度、試合時間が違う。
 - `--estimate-cost` は全員が完走し、全員が状態更新を受け取った場合だけ月額を表示する。DO と Realtime は別々に表示する。従来の WebSocket 直結では DO のみ。
 - DO は[従来の計算式](measurement.md#8-の試算)を使う。接続と受信メッセージは別に数え、試合中の稼働時間は部屋単位で扱う。試合サーバーに届かなかったメッセージも送信数には入る。
 - Realtime では SFU から各参加者への状態更新と Pong、中継へ返す入力と Ping が送出分。ボットの受信量から Welcome（接続ごとに7 B）、送信量から Hello（同3 B）を引き、両方向を1回ずつ合計する。どちらの制御メッセージも SFU を通らない。SFU に入力した分の料金はかからない。
