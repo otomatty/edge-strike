@@ -235,6 +235,7 @@ fn two_desktops_join_move_respawn_and_see_opposite_results() {
     let mut two = app(&name);
     let start = Instant::now();
     let mut saw_respawn = false;
+    let mut measured = [false; 2];
     let mut saw_down = false;
     let mut home = Vec::new();
     let mut away = Vec::new();
@@ -253,6 +254,13 @@ fn two_desktops_join_move_respawn_and_see_opposite_results() {
                 changes.push((game.seconds(), scores));
             }
         }
+        for (i, app) in [&one, &two].into_iter().enumerate() {
+            measured[i] |= round(app)
+                .duel()
+                .unwrap()
+                .link_stats()
+                .is_some_and(|s| s.rtt_ms.is_some());
+        }
         let me = &round(&two).duel().unwrap().game.fighters()[0];
         saw_down |= !me.alive();
         saw_respawn |= saw_down && me.alive() && me.shield_ticks > 0;
@@ -266,6 +274,7 @@ fn two_desktops_join_move_respawn_and_see_opposite_results() {
         "復活を確認できませんでした。試合の最終状態 {:?}",
         round(&one).duel().unwrap().game.fighters()
     );
+    assert_eq!(measured, [true, true]);
     // 実時間で進む対戦は、先取点に届く前に時間切れで決着することもある。
     let game = &round(&one).duel().unwrap().game;
     let points = game.fighters()[0].score;

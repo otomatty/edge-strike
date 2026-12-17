@@ -13,7 +13,7 @@ use tokio::{
     time::{Instant, sleep_until, timeout},
 };
 
-use super::Room;
+use super::{LinkStats, Room, health::Probe};
 use edge_shared::duel::Arena;
 
 const KEEP_ALIVE: Duration = Duration::from_secs(1);
@@ -23,7 +23,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) enum Update {
     #[default]
     Connecting,
-    Frame(usize, Arc<State>),
+    Frame(usize, Arc<State>, LinkStats),
     Disconnected,
 }
 
@@ -60,7 +60,7 @@ impl Network {
         let closed = self.updates.has_changed().is_err();
         let update = self.updates.borrow_and_update().clone();
         // 正常終了の場合はスレッドが先に抜けても最後の得点を使う。
-        if closed && !matches!(&update, Update::Frame(_, state) if terminal(state)) {
+        if closed && !matches!(&update, Update::Frame(_, state, _) if terminal(state)) {
             return Update::Disconnected;
         }
         update
@@ -115,37 +115,37 @@ async fn exchange(
     })
     .await??;
     let mut deadline = Instant::now() + TIMEOUT;
-    let mut keep_alive = Instant::now() + KEEP_ALIVE;
-    let mut ping = Vec::new();
-    ClientMessage::Ping {
-        seq: 0,
-        client_time_us: 0,
-    }
-    .encode(&mut ping);
+    let mut keep_alive = Instant::now();
+    let mut probe = Probe::new(keep_alive);
     loop {
         tokio::select! {
             _ = sleep_until(deadline) => bail!("試合の更新が途絶えました"),
             // 描画の準備やフレーム落ちで入力が止まっても、前の操作を再送しない。
             _ = sleep_until(keep_alive) => {
-                link.send(&ping).await?;
+                let ping = probe.ping(Instant::now());
+                link.send_latest(&ping).await?;
                 keep_alive = Instant::now() + KEEP_ALIVE;
             }
             result = input.changed() => {
                 if result.is_err() {return Ok(())}
                 let bytes = input.borrow_and_update().encode();
-                link.send(&bytes).await?;
-                keep_alive = Instant::now() + KEEP_ALIVE;
+                if !link.send_latest(&bytes).await? { probe.skipped(); }
             }
             data = link.recv() => {
                 let bytes = data?;
                 // Link が検査済みの Pong は、試合状態の受信期限を延長しない。
-                if bytes.len() == PONG_LEN { continue; }
+                if bytes.len() == PONG_LEN {
+                    if let ServerMessage::Pong {seq,client_time_us,..} = ServerMessage::decode(&bytes)? {
+                        probe.pong(seq,client_time_us,Instant::now());
+                    }
+                    continue;
+                }
                 let state = State::decode(&bytes)?;
                 if state.arena != arena {
                     bail!("選んだマップと異なる試合を受信しました");
                 }
                 let finished = terminal(&state);
-                output.send_replace(Update::Frame(seat, Arc::new(state)));
+                output.send_replace(Update::Frame(seat, Arc::new(state),probe.frame(Instant::now())));
                 if finished {
                     return Ok(());
                 }

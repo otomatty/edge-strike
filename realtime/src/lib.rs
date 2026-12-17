@@ -138,6 +138,18 @@ impl Link {
         }
     }
 
+    /// 連番と押下回数を次回にも載せる対戦用。送信枠が満杯なら、古い入力を
+    /// 再送せず false を返す。計測用の送信、接続処理と実際の通信エラーは区別する。
+    pub async fn send_latest(&mut self, bytes: &[u8]) -> Result<bool> {
+        ensure!(
+            matches!(self.phase, Phase::Playing) && self.mode != Mode::Benchmark,
+            "対戦の開始後にだけ最新の操作を送れます"
+        );
+        self.mode.input_seq(bytes)?;
+        let pipe = self.pipe.as_ref().context("接続は終了しています")?;
+        pipe.forward_lossy(bytes).await
+    }
+
     pub async fn recv(&mut self) -> Result<Bytes> {
         let pipe = self.pipe.as_mut().context("接続は終了しています")?;
         match self.phase {
