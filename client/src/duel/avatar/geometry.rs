@@ -191,7 +191,7 @@ impl Model {
         })
     }
 
-    /// 縁取り、指、髪の束などの太さを変えられる曲線。
+    /// 縁取り、指、配線などの太さを変えられる曲線。
     pub fn cord(&mut self, path: &[[f32; 4]], color: Ink, skin: Skin) {
         let at = |i: usize| Vec4::from(path[i]).truncate();
         let start = (at(1) - at(0)).normalize();

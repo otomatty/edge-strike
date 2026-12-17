@@ -1,215 +1,232 @@
-//! 目の高さに開口を残したヘルメットと、髪を後ろに出す野戦帽。
+//! 防塵ゴーグル付きの軽量ヘルメットと、布カバーを掛けた工兵用ヘルメット。
+mod goggles;
+
 use super::*;
 use std::f32::consts::FRAC_PI_2;
 
-const PAD: Ink = [27, 33, 36];
+const PAD: Ink = [25, 30, 32];
 const JOINT: Ink = [106, 115, 112];
-const LINER: Ink = [47, 56, 59];
-const STEEL: Ink = [78, 97, 109];
-const SAND: Ink = [160, 147, 105];
+const LINER: Ink = [46, 54, 56];
+const STEEL: Ink = [68, 84, 91];
+const SAND: Ink = [147, 133, 92];
 
 pub(super) fn equip(m: &mut Model, band: &mut Model, player: usize, close: bool) {
-    if player == 0 {
-        helmet(m, band, close)
-    } else {
-        cap(m, band, close)
+    let guard = player == 0;
+    helmet(m, band, guard, close);
+    if guard {
+        goggles::fit(m, close);
     }
-    headset(m, band, player == 0, close);
+    headset(m, band, guard, close);
 }
 
-fn helmet(m: &mut Model, band: &mut Model, close: bool) {
+fn helmet(m: &mut Model, band: &mut Model, guard: bool, close: bool) {
     let head = bind(HEAD);
-    let n = if close { 28 } else { 10 };
-    // 耳の真上でえぐったつば。後頭部は厚い襟に当たらない高さまで下げる。
-    m.surface(Surface::Shell);
+    let color = if guard { STEEL } else { SAND };
+    let n = if close { 36 } else { 10 };
+    // 側頭部を削ってイヤーカップの上に逃がし、後頭部は首まで下げる。
+    m.surface(if guard { Surface::Shell } else { Surface::Camo });
+    let edge = |a: f32| {
+        let rise = (if guard { 31. } else { 26. }) * a.cos();
+        rise + 18. * a.sin().powi(4) - if guard { 0. } else { 6. }
+    };
     m.loft(
         0.,
         n,
         &[
-            [1637., 98., 117., 6.],
-            [1643., 104., 119., 6.],
-            [1654., 106., 122., 5.],
-            [1657., 106., 123., 5.],
-            [1680., 106., 124., 4.],
-            [1718., 98., 114., 4.],
-            [1746., 82., 96., 4.],
-            [1767., 55., 72., 8.],
-            [1778., 27., 43., 9.],
-            [1780., 11., 15., 9.],
+            [1636., 90., 103., 6.],
+            [1633., 99., 120., 4.],
+            [1640., 105., 124., 4.],
+            [1651., 106., 125., 4.],
+            [1684., 104., 118., 6.],
+            [1717., 97., 111., 7.],
+            [1745., 82., 94., 8.],
+            [1765., 55., 70., 9.],
+            [1776., 28., 41., 9.],
+            [1778., 9., 15., 9.],
         ],
         |mut p, a| {
-            let color = if p.y < 1656. { PAD } else { STEEL };
-            let open =
-                (a.cos() * 31. + a.sin().powi(2) * 19.) * ((1720. - p.y) / 67.).clamp(0., 1.);
-            p.y += open;
-            let ridge = (0.4 - a.sin().abs()).max(0.) * 11.;
-            p.y += ridge;
-            (p, tint(color, 0.9 + 0.1 * (a * 4.).cos()), head)
+            let col = if p.y <= 1633. { PAD } else { color };
+            let factor = ((1720. - p.y) / 69.).clamp(0., 1.);
+            let panel = (a * 8.).cos();
+            p.y += edge(a) * factor;
+            if guard {
+                let ridge = ((0.66 - a.sin().abs()) * 4.).clamp(0., 1.)
+                    * (1. - factor)
+                    * ((1764. - p.y) / 24.).clamp(0., 1.);
+                p.y += 4. * ridge;
+                p.z -= 3. * ridge * a.cos();
+            } else {
+                p.y -= 6. * (1. - factor);
+                p.x += 1.4 * panel * a.sin();
+                p.z -= 2. * panel * a.cos();
+            }
+            (p, tint(col, 0.92 + 0.07 * panel), head)
         },
     );
-    // 正面が琥珀色のゴーグル。額に上げ、眉と瞳を見せる。
-    m.surface(Surface::Plain);
-    let lens = |m: &mut Model, rim: bool| {
-        let n = if close { 21 } else { 9 };
-        m.grid(n, 5, false, |i, j| {
-            let u = i as f32 / (n - 1) as f32 * 2. - 1.;
-            let angle = u * if rim { 1.18 } else { 1.065 };
-            let r = if rim { 0. } else { 3. };
-            let bevel = (u.abs() - 0.72).max(0.) * 24.;
-            let h = (if rim { 24. } else { 18. }) - bevel;
-            let y = 1700. + (j as f32 * 0.5 - 1.) * h - 6. * u.abs()
-                + 8. * (1. - u.abs() * 5.).max(0.) * (1. - 0.25 * j as f32);
-            let z = 1. - (133. + r) * angle.cos() + 0.265 * (y - 1697.);
-            let col = if rim {
-                PAD
-            } else {
-                [
-                    [113, 58, 21],
-                    [211, 118, 31],
-                    [140, 81, 29],
-                    [80, 49, 26],
-                    [245, 184, 86],
-                ][j]
-            };
-            (
-                Vec3::new((112. + r) * angle.sin(), y, z),
-                tint(col, 1.0 + 0.16 * (u * 9.).sin()),
-                head,
-            )
-        });
-    };
-    lens(m, true);
-    lens(m, false);
     if !close {
         return;
     }
+    // 防振ゴムの下端を太くし、側面レールにつなげる。
+    m.surface(Surface::Webbing);
+    m.grid(n, 4, true, |i, j| {
+        let a = std::f32::consts::TAU * i as f32 / n as f32;
+        let (rx, rz, y) = [
+            (102., 122., 1634.),
+            (109., 128., 1635.),
+            (110., 129., 1643.),
+            (102., 122., 1646.),
+        ][j];
+        let ink = if guard { LINER } else { [82, 74, 57] };
+        (
+            Vec3::new(rx * a.sin(), y + edge(a), 4. - rz * a.cos()),
+            tint(ink, if j == 0 { 0.44 } else { 1. }),
+            head,
+        )
+    });
+    if guard {
+        hard_mount(m, band);
+    } else {
+        cover(m, band);
+    }
     m.surface(Surface::Shell);
-    m.panel([0., 1741., -98.], [59., 40., 18., 9.], LINER, head);
-    m.panel([0., 1744., -109.], [40., 26., 7., 6.], PAD, head);
-    band.tab([0., 1744., -114.], [21., 6., 4.], CLOTH, head);
-    for sign in [-1., 1.] {
-        // 浅いリブと識別帯を頭頂から後ろへ回す。
-        let s = sign;
-        m.cord(
-            &[
-                [s * 46., 1725., -101., 4.],
-                [s * 46., 1752., -73., 5.],
-                [s * 44., 1772., -31., 5.],
-                [s * 44., 1773., 39., 5.],
-                [s * 47., 1753., 83., 5.],
-                [s * 54., 1714., 103., 3.],
-            ],
-            LINER,
-            head,
-        );
-        band.cord(
-            &[
-                [s * 63., 1721., -91., 5.],
-                [s * 63., 1751., -51., 5.],
-                [s * 64., 1764., 1., 5.],
-                [s * 64., 1750., 64., 5.],
-                [s * 63., 1713., 91., 5.],
-            ],
-            [169, 174, 186],
-            head,
-        );
-        m.panel([s * 107., 1681., 0.], [11., 36., 96., 4.], PAD, head);
-        m.panel([s * 108., 1688., -39.], [17., 41., 28., 5.], STEEL, head);
-        for i in 0..4 {
-            m.tab(
-                [s * 114., 1684., -11. + i as f32 * 15.],
-                [5., 13., 8.],
-                JOINT,
+    for s in [-1., 1.] {
+        // レールは殻の曲率に沿わせ、留め具の間に溝を残す。
+        let pos = [s * 101., 1685., 6.];
+        m.orient(pos, Quat::from_rotation_y(-s * FRAC_PI_2), |m| {
+            m.panel(pos, [122., 32., 12., 8.], PAD, head);
+            m.panel(
+                [pos[0], 1686., -2.],
+                [109., 22., 11., 6.],
+                tint(color, 0.83),
                 head,
             );
-        }
+            for i in 0..5 {
+                m.tab(
+                    [pos[0] + i as f32 * 14. - 28., 1684., -8.],
+                    [9., 9., 4.],
+                    PAD,
+                    head,
+                );
+            }
+            for d in [-1., 1.] {
+                m.tab([pos[0] + d * 43., 1686., -8.], [6., 7., 4.], JOINT, head);
+            }
+        });
     }
-    m.panel([0., 1683., 122.], [95., 59., 22., 9.], PAD, head);
-    m.panel([0., 1685., 134.], [81., 49., 9., 8.], STEEL, head);
+    m.panel([0., 1670., 122.], [92., 55., 18., 9.], PAD, head);
+    m.panel(
+        [0., 1671., 132.],
+        [78., 45., 8., 7.],
+        tint(color, 0.83),
+        head,
+    );
     for i in [-1., 1.] {
-        band.tab([i * 13., 1686., 140.], [15., 20., 3.], CLOTH, head);
+        band.tab([i * 13., 1672., 137.], [15., 14., 3.], CLOTH, head);
     }
 }
 
-fn cap(m: &mut Model, band: &mut Model, close: bool) {
+// 警備兵の前額には着脱式の取付座と二本の保持コード。
+fn hard_mount(m: &mut Model, band: &mut Model) {
     let head = bind(HEAD);
-    m.surface(Surface::Camo);
+    m.surface(Surface::Shell);
+    let base = [0., 1714., -109.];
+    m.orient(base, Quat::from_rotation_x(0.46), |m| {
+        m.panel(base, [67., 69., 15., 14.], PAD, head);
+        m.panel([0., 1714., -118.], [56., 58., 8., 10.], STEEL, head);
+        m.panel([0., 1714., -124.], [36., 39., 10., 5.], PAD, head);
+        m.tab([0., 1712., -130.], [18., 22., 3.], LINER, head);
+        for k in 0..3 {
+            m.tab([0., 1707. + k as f32 * 6., -132.], [14., 3., 2.], PAD, head);
+        }
+        m.tab([0., 1731., -128.], [24., 3., 4.], JOINT, head);
+        for s in [-1., 1.] {
+            m.tab([s * 15., 1712., -131.], [5., 32., 6.], JOINT, head);
+            m.tab([s * 22., 1696., -123.], [4., 4., 3.], PAD, head);
+        }
+    });
+    band.orient(base, Quat::from_rotation_x(0.46), |b| {
+        b.tab([0., 1692., -123.], [19., 4., 3.], CLOTH, head);
+    });
+    for s in [-1., 1.] {
+        m.cord(
+            &[
+                [s * 28., 1707., -118., 3.],
+                [s * 54., 1700., -101., 3.3],
+                [s * 76., 1691., -84., 3.],
+                [s * 103., 1689., -45., 3.],
+            ],
+            PAD,
+            head,
+        );
+        // ヘルメット側面に縫い付けた面ファスナー。最外周だけ殻に沈める。
+        m.surface(Surface::Webbing);
+        m.grid(17, 5, false, |i, j| {
+            let a = s * 1.69 + (i as f32 - 8.) * 0.059;
+            let (rx, rz, y) = [
+                (98., 110., 1702.),
+                (103., 117., 1705.),
+                (100., 114., 1717.),
+                (93., 105., 1730.),
+                (87., 99., 1733.),
+            ][j];
+            let tucked = i == 0 || i == 16;
+            let depth = if tucked { 0.94 } else { 1. };
+            let p = Vec3::new(rx * depth * a.sin(), y, 7. - rz * depth * a.cos());
+            let shade = if tucked || j == 0 || j == 4 { 0.56 } else { 1. };
+            let ink = if matches!(i, 7 | 9) && j == 2 {
+                [119, 126, 118]
+            } else {
+                [48, 57, 58]
+            };
+            (p, tint(ink, shade), head)
+        });
+        m.surface(Surface::Shell);
+    }
+}
+
+// 工兵の迷彩カバーを締める平ゴムと、縫い合わせの盛り上がり。
+fn cover(m: &mut Model, band: &mut Model) {
+    let h = bind(HEAD);
+    m.surface(Surface::Webbing);
     m.loft(
         0.,
-        if close { 24 } else { 10 },
+        36,
         &[
-            [1645., 93., 110., 6.],
-            [1652., 96., 114., 6.],
-            [1663., 96., 114., 6.],
-            [1696., 97., 114., 8.],
-            [1741., 91., 106., 8.],
-            [1755., 79., 97., 8.],
-            [1763., 62., 74., 6.],
-            [1769., 30., 42., 6.],
-            [1770., 9., 18., 6.],
+            [1666., 104., 117., 4.],
+            [1668., 108., 122., 4.],
+            [1686., 106., 119., 5.],
+            [1688., 102., 114., 5.],
         ],
         |mut p, a| {
-            let b = ((1710. - p.y) / 58.).clamp(0., 1.);
-            let c = if p.y < 1658. { tint(SAND, 0.69) } else { SAND };
-            p.y += b * (26. * a.cos() + 9. * a.sin().powi(2));
-            p.x += ((p.y - 1675.) / 90.).clamp(0., 1.) * 5.;
-            (p, tint(c, 1. + 0.04 * (a * 6.).cos()), head)
+            p.y += 14. * a.cos() + 5. * a.sin();
+            p.z -= 4. * a.cos().max(0.);
+            (p, tint([83, 73, 52], 0.89 + 0.1 * (a * 9.).cos()), h)
         },
     );
-    // つば表面の縁、芯、日陰側を同じ断面で描く。
-    m.surface(Surface::Webbing);
-    let brim = |t: f32, front: f32, depth: f32| {
-        let h = 1679. - t * t * 15. - front * 6. + depth;
-        Vec3::new(
-            t * (85. + front * 4.),
-            h,
-            (-42. - 57. * (1. - t * t)).lerp(-102. - 65. * (1. - t * t), front),
-        )
-    };
-    let steps = if close { 18 } else { 8 };
-    m.grid(steps, 5, false, |i, j| {
-        let u = i as f32 / (steps - 1) as f32 * 2. - 1.;
-        let (z, h) = [(0., -4.), (1., -4.), (1., 0.), (0.98, 3.), (0., 3.)][j];
-        (brim(u, z, h), if j < 2 { [63, 55, 40] } else { SAND }, head)
-    });
-    let base = [0., 1712., -106.];
-    m.panel(base, [85., 52., 13., 6.], [78, 74, 53], head);
-    band.tab([0., 1696., -114.], [60., 6., 3.], CLOTH, head);
-    if !close {
-        return;
-    }
     for s in [-1., 1.] {
-        let x = s * 11.;
-        m.orient([x, 1717., -114.], Quat::from_rotation_z(-s * 0.56), |a| {
-            a.tab([x, 1717., -115.], [28., 7., 3.], [221, 218, 178], head);
+        m.cord(
+            &[
+                [s * 48., 1665., -108., 2.],
+                [s * 49., 1709., -92., 2.5],
+                [s * 42., 1741., -73., 2.5],
+                [s * 25., 1766., -38., 2.2],
+                [s * 24., 1772., 11., 2.],
+                [s * 29., 1764., 62., 2.],
+                [s * 45., 1733., 95., 2.],
+                [s * 49., 1670., 115., 2.],
+            ],
+            [85, 77, 55],
+            h,
+        );
+        let anchor = [s * 49., 1683., -104.];
+        m.orient(anchor, Quat::from_rotation_y(-s * 0.54), |m| {
+            m.panel(anchor, [14., 38., 10., 2.], tint(SAND, 0.85), h);
+            m.tab([s * 49., 1683., -112.], [7., 16., 5.], PAD, h);
         });
-        m.cord(
-            &[
-                [s * 49., 1674., -89., 1.7],
-                [s * 51., 1735., -86., 2.],
-                [s * 34., 1761., -72., 2.],
-                [6., 1772., 0., 2.],
-                [s * 40., 1761., 70., 2.],
-                [s * 55., 1732., 92., 1.],
-            ],
-            [101, 87, 62],
-            head,
-        );
-        m.cord(
-            &[
-                [s * 74., 1665., -53., 6.],
-                [s * 75., 1643., -49., 6.],
-                [s * 74., 1601., -37., 4.],
-                [s * 78., 1589., -34., 1.],
-            ],
-            [40, 31, 26],
-            head,
-        );
     }
-    let seam: Vec<_> = (0..15)
-        .map(|k| brim(k as f32 / 7. - 1., 0.87, 3.).extend(1.4).to_array())
-        .collect();
-    m.cord(&seam, [115, 102, 68], head);
+    let center = [-3., 1691., -120.];
+    m.panel(center, [49., 32., 10., 5.], [49, 48, 38], h);
+    band.tab([-4., 1692., -126.], [31., 7., 4.], CLOTH, h);
 }
 
 fn headset(m: &mut Model, band: &mut Model, blue: bool, close: bool) {
@@ -217,21 +234,21 @@ fn headset(m: &mut Model, band: &mut Model, blue: bool, close: bool) {
     m.surface(Surface::Shell);
     let plate = if blue { [65, 80, 88] } else { [108, 104, 77] };
     for s in [-1., 1.] {
-        let at = [s * 94., 1610., 5.];
+        let at = [s * 92., 1605., 8.];
         m.orient(at, Quat::from_rotation_y(-s * FRAC_PI_2), |m| {
-            m.panel(at, [78., 92., 29., 20.], PAD, h);
+            m.panel(at, [75., 88., 28., 19.], PAD, h);
             if close {
-                m.panel([at[0], 1612., -9.], [70., 79., 16., 20.], plate, h);
-                m.panel([at[0], 1612., -20.], [43., 56., 9., 12.], LINER, h);
+                m.panel([at[0], 1607., -5.], [70., 79., 16., 20.], plate, h);
+                m.panel([at[0], 1607., -16.], [43., 56., 9., 12.], LINER, h);
                 for n in [-1., 1.] {
-                    m.tab([at[0] + n * 15., 1611., -24.], [4., 24., 4.], JOINT, h);
+                    m.tab([at[0] + n * 15., 1607., -20.], [4., 24., 4.], JOINT, h);
                 }
             }
         });
         if !close {
             continue;
         }
-        band.tab([s * 124., 1611., 4.], [3., 8., 22.], CLOTH, h);
+        band.tab([s * 123., 1607., 7.], [3., 8., 22.], CLOTH, h);
         m.cord(
             &[
                 [s * 94., 1680., 12., 7.],
@@ -243,15 +260,34 @@ fn headset(m: &mut Model, band: &mut Model, blue: bool, close: bool) {
             h,
         );
         if blue {
+            // 頬の両脇から顎のパッドまで、分岐と留め具を含めてつなぐ。
+            let strap = [
+                [s * 93., 1592., -13., 6.],
+                [s * 86., 1571., -42., 7.],
+                [s * 75., 1548., -61., 7.5],
+                [s * 53., 1524., -84., 7.],
+                [s * 33., 1514., -99., 7.],
+                [s * 19., 1513., -102., 6.],
+            ];
+            m.cord(&strap, PAD, h);
             m.cord(
                 &[
-                    [s * 96., 1590., -20., 6.],
-                    [s * 65., 1542., -42., 6.],
-                    [s * 44., 1520., -68., 6.],
-                    [s * 28., 1510., -72., 4.],
+                    [s * 91., 1576., 32., 6.],
+                    [s * 86., 1548., -1., 7.],
+                    [s * 78., 1537., -41., 6.],
+                    [s * 69., 1543., -64., 5.],
                 ],
-                PAD,
+                LINER,
                 h,
+            );
+            let snap = [s * 73., 1544., -64.];
+            m.orient(
+                snap,
+                Quat::from_rotation_y(-s * 1.1) * Quat::from_rotation_z(-s * 0.7),
+                |m| {
+                    m.panel(snap, [26., 24., 10., 4.], PAD, h);
+                    m.tab([snap[0], 1544., -70.], [14., 7., 3.], JOINT, h);
+                },
             );
         }
     }
@@ -264,13 +300,13 @@ fn headset(m: &mut Model, band: &mut Model, blue: bool, close: bool) {
         &[
             [s * 114., 1594., -16., 4.],
             [s * 109., 1575., -44., 4.],
-            [s * 85., 1557., -87., 3.2],
-            [s * 53., 1551., -104., 3.],
-            [s * 32., 1550., -111., 3.6],
+            [s * 86., 1557., -94., 3.2],
+            [s * 57., 1553., -116., 3.],
+            [s * 41., 1555., -122., 3.6],
         ],
         PAD,
         h,
     );
-    m.panel([s * 33., 1550., -110.], [29., 16., 15., 6.], PAD, h);
-    m.tab([s * 37., 1550., -118.], [9., 6., 2.], JOINT, h);
+    m.panel([s * 42., 1555., -122.], [29., 16., 15., 6.], PAD, h);
+    m.tab([s * 45., 1555., -130.], [9., 6., 2.], JOINT, h);
 }

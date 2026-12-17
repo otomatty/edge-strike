@@ -118,7 +118,10 @@ impl AvatarAssets<'_> {
             base_color_channel: bevy::mesh::UvChannel::Uv1,
             emissive_texture: Some(fill),
             emissive: LinearRgba::rgb(0.17, 0.16, 0.15),
-            perceptual_roughness: 0.81,
+            metallic_roughness_texture: Some(images.add(textile::finish_map())),
+            metallic_roughness_channel: bevy::mesh::UvChannel::Uv1,
+            metallic: 1.,
+            perceptual_roughness: 1.,
             reflectance: 0.25,
             ..default()
         });
