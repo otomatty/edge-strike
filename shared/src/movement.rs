@@ -10,6 +10,10 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use glam::Vec3;
 
+mod traversal;
+
+pub use traversal::{PRONE_EYE, PRONE_HEIGHT};
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MoveInput {
     pub forward: f32,
@@ -17,6 +21,7 @@ pub struct MoveInput {
     pub jump: bool,
     pub sprint: bool,
     pub crouch: bool,
+    pub prone: bool,
     pub yaw: f32,
     pub pitch: f32,
 }
@@ -141,6 +146,8 @@ pub struct PlayerState {
     pub velocity: Vec3,
     pub on_ground: bool,
     pub crouching: bool,
+    pub prone: bool,
+    pub vaulting: bool,
     /// 現在の足元から目までの高さ（m）。
     pub eye_height: f32,
 }
@@ -152,6 +159,8 @@ impl Default for PlayerState {
             velocity: Vec3::ZERO,
             on_ground: false,
             crouching: false,
+            prone: false,
+            vaulting: false,
             eye_height: MoveTuning::DEFAULT.standing_eye_height,
         }
     }
@@ -159,7 +168,7 @@ impl Default for PlayerState {
 
 /// 現在の姿勢での当たり判定をワールド座標で返す。
 pub fn player_aabb(state: &PlayerState, tuning: &MoveTuning) -> Aabb {
-    let body = tuning.bounds(state.crouching);
+    let body = traversal::bounds(state.crouching, state.prone, state.eye_height, tuning);
     Aabb::from_min_max(state.position + body.min, state.position + body.max)
 }
 
@@ -198,44 +207,40 @@ pub fn step(
     let mut position = finite_vec(state.position);
     let mut velocity = finite_vec(state.velocity);
     position.y = position.y.max(finite_or(world.floor_y, 0.0));
-    let standing_body = tuning.bounds(false);
-    let crouching = input.crouch
-        || (state.crouching
-            && world
-                .boxes
-                .iter()
-                .filter(|bounds| bounds.is_valid())
-                .any(|bounds| {
-                    let blocked = bounds.expanded_by(standing_body);
-                    blocked.overlaps_axis(position, 0)
-                        && blocked.overlaps_axis(position, 1)
-                        && blocked.overlaps_axis(position, 2)
-                }));
-    let body = if crouching {
-        tuning.bounds(true)
-    } else {
-        standing_body
-    };
+    let (crouching, prone) = traversal::posture(state, input, position, world, tuning);
+    let eye_height = advance_eye_height(state.eye_height, crouching, prone, dt, tuning);
+    let body = traversal::bounds(crouching, prone, eye_height, tuning);
 
     let grounded = velocity.y <= 0.0 && sweep_axis(position, position.y, 1, false, body, world).1;
-    update_horizontal(&mut velocity, input, dt, tuning, grounded, crouching);
+    update_horizontal(&mut velocity, input, dt, tuning, grounded, crouching, prone);
 
     let defaults = MoveTuning::DEFAULT;
+    let gravity = nonnegative_or(tuning.gravity, defaults.gravity);
+    let mut vaulting = state.vaulting && !grounded && !prone && !crouching;
     if grounded {
         // 押しっぱなしでの再ジャンプを防ぐ場合は、呼び出し側で押下した刻みだけ true にする。
-        velocity.y = if input.jump {
-            nonnegative_or(tuning.jump_speed, defaults.jump_speed)
+        velocity.y = if input.jump && !prone {
+            let jump = nonnegative_or(tuning.jump_speed, defaults.jump_speed);
+            if !crouching
+                && input.sprint
+                && input.forward > 0.5
+                && let Some(height) = traversal::ledge(position, input, body, world)
+            {
+                vaulting = true;
+                jump.max((2. * gravity * (height + 0.16)).sqrt())
+            } else {
+                jump
+            }
         } else {
             0.0
         };
     }
     let max_fall_speed = nonnegative_or(tuning.max_fall_speed, defaults.max_fall_speed);
-    let gravity = nonnegative_or(tuning.gravity, defaults.gravity);
     let start_y_speed = velocity.y.max(-max_fall_speed);
     velocity.y = (start_y_speed - gravity * dt).max(-max_fall_speed);
     let vertical_delta = (start_y_speed * 0.5 + velocity.y * 0.5) * dt;
 
-    let mut can_step = grounded && !input.jump;
+    let mut can_step = grounded && !input.jump && !prone;
     for axis in [0, 2] {
         let target = finite_or(position[axis] + velocity[axis] * dt, position[axis]);
         if target != position[axis] {
@@ -272,7 +277,9 @@ pub fn step(
         velocity: finite_vec(velocity),
         on_ground: blocked && !upwards,
         crouching,
-        eye_height: advance_eye_height(state.eye_height, crouching, dt, tuning),
+        prone,
+        vaulting: vaulting && !blocked,
+        eye_height,
     }
 }
 
@@ -303,11 +310,25 @@ fn step_up(
     (landed && floor > contact.y).then(|| raised.with_y(floor))
 }
 
-fn advance_eye_height(current: f32, crouching: bool, dt: f32, tuning: &MoveTuning) -> f32 {
+fn advance_eye_height(
+    current: f32,
+    crouching: bool,
+    prone: bool,
+    dt: f32,
+    tuning: &MoveTuning,
+) -> f32 {
     let standing = target_eye_height(false, tuning);
     let crouched = target_eye_height(true, tuning);
-    let target = if crouching { crouched } else { standing };
-    if !(standing.min(crouched)..=standing.max(crouched)).contains(&current) {
+    let target = if prone {
+        PRONE_EYE
+    } else if crouching {
+        crouched
+    } else {
+        standing
+    };
+    if !(standing.min(crouched).min(PRONE_EYE)..=standing.max(crouched).max(PRONE_EYE))
+        .contains(&current)
+    {
         return target;
     }
 
@@ -323,6 +344,15 @@ fn advance_eye_height(current: f32, crouching: bool, dt: f32, tuning: &MoveTunin
     }
 }
 
+fn direction(input: &MoveInput, forward: f32, right: f32) -> Vec3 {
+    let (sin, cos) = sin_cos(finite_or(input.yaw, 0.0));
+    Vec3::new(
+        right * cos - forward * sin,
+        0.,
+        -forward * cos - right * sin,
+    )
+}
+
 fn update_horizontal(
     velocity: &mut Vec3,
     input: &MoveInput,
@@ -330,6 +360,7 @@ fn update_horizontal(
     tuning: &MoveTuning,
     grounded: bool,
     crouching: bool,
+    prone: bool,
 ) {
     let forward = finite_or(input.forward, 0.0).clamp(-1.0, 1.0);
     let right = finite_or(input.right, 0.0).clamp(-1.0, 1.0);
@@ -339,16 +370,17 @@ fn update_horizontal(
     }
 
     let defaults = MoveTuning::DEFAULT;
-    let speed = if crouching {
+    let speed = if prone {
+        1.15
+    } else if crouching {
         nonnegative_or(tuning.crouch_speed, defaults.crouch_speed)
     } else if input.sprint && forward > 0.0 {
         nonnegative_or(tuning.sprint_speed, defaults.sprint_speed)
     } else {
         nonnegative_or(tuning.walk_speed, defaults.walk_speed)
     };
-    let (sin, cos) = sin_cos(finite_or(input.yaw, 0.0));
-    let direction_x = right * cos - forward * sin;
-    let direction_z = -forward * cos - right * sin;
+    let direction = direction(input, forward, right);
+    let (direction_x, direction_z) = (direction.x, direction.z);
     let direction_length = (direction_x * direction_x + direction_z * direction_z).sqrt();
     let speed_scale = speed / direction_length.max(1.0);
     let target_x = direction_x * speed_scale;
@@ -957,6 +989,7 @@ mod tests {
                 jump: frame % 43 == 0,
                 sprint: frame % 30 < 20,
                 crouch: frame % 40 < 20,
+                prone: frame % 170 > 138,
                 yaw: frame as f32 * 0.09,
                 pitch: 0.2,
             };

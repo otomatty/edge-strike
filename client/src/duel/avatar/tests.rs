@@ -636,3 +636,51 @@ fn bringing_the_barrel_in_near_a_wall_does_not_shift_the_feet() {
         }
     }
 }
+
+#[test]
+fn crawl_vault_and_fall_are_articulated_and_respawn_starts_clean() {
+    use edge_shared::duel::RESPAWN_TICKS;
+    let world = CollisionWorld::default();
+    for team in 0..2 {
+        let pose = |sample| Gait::default().update(sample, 0., &world);
+        let base = standing(team);
+        let crawl = pose(Sample {
+            prone: 1.,
+            crouch: 1.,
+            ..base
+        });
+        let vault = pose(Sample {
+            vaulting: true,
+            grounded: false,
+            ..base
+        });
+        let down = pose(Sample { fall: 1., ..base });
+        assert!((crawl[EYES].translation.y - edge_shared::movement::PRONE_EYE).abs() < 0.055);
+        assert!(down[HEAD].translation.y < 0.29 && down[EYES].scale.y < 0.1);
+        assert!(SIDES.iter().all(|s| crawl[s.ankle].translation.z > 0.89));
+        assert!(SIDES.iter().any(|s| vault[s.ankle].translation.y > 0.48));
+        for p in [crawl, vault, down] {
+            assert!(
+                p.iter()
+                    .all(|t| t.rotation.is_normalized() && t.translation.is_finite())
+            );
+            for s in SIDES {
+                for pair in [
+                    [s.upper, s.elbow],
+                    [s.elbow, s.wrist],
+                    [s.thigh, s.knee],
+                    [s.knee, s.ankle],
+                ] {
+                    let [i, j] = pair;
+                    let actual = p[i].translation.distance(p[j].translation);
+                    let length = REST[i].distance(REST[j]);
+                    assert!((actual - length).abs() < 0.001, "{i} {j} {actual} {length}");
+                }
+            }
+        }
+    }
+    assert!(tactics::visible(RESPAWN_TICKS));
+    assert!(!tactics::visible(1));
+    assert!(tactics::visible(0));
+    assert_eq!(tactics::fall(0, 0.8), 0.);
+}

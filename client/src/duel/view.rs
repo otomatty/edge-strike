@@ -63,7 +63,10 @@ impl Plugin for DuelViewPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    (split_view, zoom).chain().before(CameraUpdateSystems),
+                    (split_view, lower_view, zoom)
+                        .chain()
+                        .after(crate::player::present_camera)
+                        .before(CameraUpdateSystems),
                     avatar::present,
                 )
                     .in_set(ClientSet::Present),
@@ -165,6 +168,33 @@ fn split_view(
 }
 
 type PlayCameras = Or<(With<PlayerCamera>, With<SecondCamera>)>;
+
+// 復活待ちの視点だけを下げる。上階では高架の床より下へ潜らない。
+fn lower_view(
+    round: Res<Round>,
+    fixed: Res<Time<Fixed>>,
+    mut cameras: Query<(&mut Transform, Has<SecondCamera>), PlayCameras>,
+) {
+    let Some(duel) = round.duel() else {
+        return;
+    };
+    for (mut camera, second) in &mut cameras {
+        if second && duel.opponent != Opponent::Local {
+            continue;
+        }
+        let fighter = &duel.game.fighters()[usize::from(second)];
+        if fighter.alive() {
+            continue;
+        }
+        let age = edge_shared::duel::RESPAWN_TICKS.saturating_sub(fighter.respawn_ticks) as f32
+            + fixed.overstep_fraction();
+        let t = (age / 42.).min(1.);
+        let sink = t * t * (3. - 2. * t);
+        let floor = fighter.body.position.y + 0.29;
+        camera.translation.y = camera.translation.y.lerp(floor, sink);
+        camera.rotation *= Quat::from_rotation_z(0.21 * sink);
+    }
+}
 
 // 分割時の両画面は照準と縦横比を独立に保つ。
 fn zoom(

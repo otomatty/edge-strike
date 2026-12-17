@@ -7,6 +7,7 @@ mod outfit;
 mod portrait;
 mod rig;
 mod stance;
+mod tactics;
 #[cfg(test)]
 mod tests;
 mod textile;
@@ -276,7 +277,7 @@ pub(super) fn present(
         let Some(session) = round.duel().filter(|s| {
             round.screen == Screen::Playing
                 && (i == 1 || s.opponent == Opponent::Local)
-                && s.game.fighters()[i].alive()
+                && tactics::visible(s.game.fighters()[i].respawn_ticks)
                 && !matches!(
                     s.network_status(),
                     Some(Status::Connecting | Status::Preparing | Status::Waiting)
@@ -292,8 +293,13 @@ pub(super) fn present(
         let fighter = &session.game.fighters()[i];
         let body = fighter.body;
         let previous = session.previous[i];
+        let fall = tactics::fall(fighter.respawn_ticks, fraction);
         root.translation = previous.position.lerp(body.position, fraction);
         root.rotation = Quat::from_rotation_y(fighter.yaw);
+        if fall > 0. && !body.on_ground {
+            let ground = contact::surface(&world.0, body.position).0;
+            root.translation.y = (root.translation.y - 4.905 * (fall * 0.86).powi(2)).max(ground);
+        }
         let tuning = MoveTuning::DEFAULT;
         let height = previous.eye_height.lerp(body.eye_height, fraction);
         // ヒット時は胸と頭だけを動かす。補間で足がずれないよう下半身は通常のまま。
@@ -307,6 +313,14 @@ pub(super) fn present(
             crouch: ((tuning.standing_eye_height - height)
                 / (tuning.standing_eye_height - tuning.crouching_eye_height))
                 .clamp(0., 1.),
+            prone: ((tuning.crouching_eye_height - height)
+                / (tuning.crouching_eye_height - edge_shared::movement::PRONE_EYE))
+                .clamp(0., 1.),
+            vaulting: body.vaulting,
+            fall,
+            reload: fighter.weapon.reload_remaining.map_or(0., |t| {
+                (1. - t / edge_shared::weapon::WeaponSpec::KESTREL.reload_seconds).clamp(0., 1.)
+            }),
             grounded: body.on_ground,
             active: session.firing_ticks[i] > 0,
             flinch: (remaining * std::f32::consts::PI).sin(),
@@ -324,8 +338,7 @@ pub(super) fn present(
         );
         for (side, id) in rig::SIDES.into_iter().zip(actor.shadows) {
             if let Ok((mut transform, Some(mut shown))) = nodes.get_mut(id) {
-                let contact = actor
-                    .detailed
+                let contact = (actor.detailed && fall < 0.32 && sample.prone < 0.5)
                     .then(|| contact::place(pose[side.ankle], sample, &world.0))
                     .flatten();
                 if let Some(t) = contact {

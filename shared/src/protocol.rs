@@ -192,6 +192,7 @@ impl ClientMessage {
                         jump: buttons & JUMP_BUTTON != 0,
                         sprint: buttons & SPRINT_BUTTON != 0,
                         crouch: buttons & CROUCH_BUTTON != 0,
+                        prone: false,
                     },
                     fire: buttons & FIRE_BUTTON != 0,
                 }))
@@ -409,6 +410,7 @@ mod tests {
                 jump: true,
                 sprint: false,
                 crouch: true,
+                prone: false,
                 yaw: 1.0,
                 pitch: -0.25,
             },

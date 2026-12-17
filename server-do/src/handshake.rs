@@ -164,8 +164,8 @@ mod tests {
             protocol_version: edge_shared::protocol::duel::VERSION,
         };
         assert_eq!(pending.receive(Some(hello), 1), Action::Join(settings));
-        // v1・v2 は地区 ID を扱えず、v3 は地区 ID が同じでも地形が異なる。
-        for protocol_version in [1, 2, 3] {
+        // v1・v2 は地区 ID を扱えず、v3 は地形が異なる。v4 は伏せと乗り越えがない。
+        for protocol_version in [1, 2, 3, 4] {
             assert!(matches!(
                 pending.receive(Some(ClientMessage::Hello { protocol_version }), 1),
                 Action::Close(4000, _)

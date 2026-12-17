@@ -20,6 +20,7 @@ fn command() -> Command {
             forward: 1.0,
             sprint: true,
             crouch: true,
+            prone: true,
             yaw: 1.2,
             pitch: -0.2,
         },
@@ -61,7 +62,7 @@ fn rejects_bad_controls_and_unexpected_lengths() {
     data.push(0);
     assert!(Command::decode(&data).is_err());
     data.pop();
-    data[21] |= 8;
+    data[21] |= 16;
     assert!(Command::decode(&data).is_err());
     data[21] = 0;
     for bad in [f32::NAN, f32::INFINITY, 1.01, -1.01] {

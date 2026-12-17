@@ -44,4 +44,4 @@ cargo test --locked -p edge-client --lib duel::route
 cargo test --locked -p edge-client --lib map::
 ```
 
-通信対戦では地形をプログラムに含める。地形の異なる旧版が同じ試合に入らないように [通信対戦 v4](realtime-duel.md) で接続する。
+通信対戦では地形をプログラムに含める。地形や移動の異なる旧版が同じ試合に入らないように [通信対戦 v5](realtime-duel.md) で接続する。
