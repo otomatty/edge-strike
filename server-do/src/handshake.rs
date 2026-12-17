@@ -164,6 +164,14 @@ mod tests {
             protocol_version: edge_shared::protocol::duel::VERSION,
         };
         assert_eq!(pending.receive(Some(hello), 1), Action::Join(settings));
+        // v1 の端末は 32 m 四方の旧地形を保持している。
+        let old_map = ClientMessage::Hello {
+            protocol_version: 1,
+        };
+        assert!(matches!(
+            pending.receive(Some(old_map), 1),
+            Action::Close(4000, _)
+        ));
         assert!(matches!(
             pending.receive(Some(HELLO), 1),
             Action::Close(4000, _)

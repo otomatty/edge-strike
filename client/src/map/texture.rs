@@ -81,6 +81,20 @@ pub(super) fn structure(bounds: Aabb, surface: Surface) -> Mesh {
     if surface == Surface::Floor {
         return pavement(bounds);
     }
+    if surface == Surface::Seawall && super::quay::has_windows(bounds) {
+        let mut pieces = super::quay::wall(bounds)
+            .into_iter()
+            .map(|part| slab(part, surface));
+        let mut wall = pieces.next().unwrap();
+        for part in pieces {
+            wall.merge(&part).expect("岸壁の部材は共通の頂点形式");
+        }
+        return wall;
+    }
+    slab(bounds, surface)
+}
+
+fn slab(bounds: Aabb, surface: Surface) -> Mesh {
     let meters = match surface {
         Surface::Seawall => 4.,
         Surface::Stripe => 1.2,
@@ -142,6 +156,10 @@ fn project_prop(mesh: &mut Mesh, meters: f32) {
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     if let Err(error) = mesh.generate_tangents() {
         warn!("港の小物の接線を作れませんでした: {error}");
+    }
+    // 面ごとに UV を決めた後なら、法線・色・接線まで一致する頂点だけを共有できる。
+    if let Err(error) = mesh.merge_duplicate_vertices() {
+        warn!("港の小物の頂点をまとめられませんでした: {error}");
     }
 }
 
@@ -205,17 +223,31 @@ mod tests {
 
     #[test]
     fn pavement_limits_geometry_and_keeps_large_scale_variation() {
-        let floor = Aabb::from_min_max(Vec3::new(-20., -0.2, -36.), Vec3::new(20., 0., 20.));
-        let mesh = pavement(floor);
-        assert!(mesh.count_vertices() <= 21 * 29);
-        assert!(mesh.indices().unwrap().len() <= 20 * 28 * 6);
-        let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
-        else {
-            panic!()
-        };
-        assert_eq!(colors.len(), mesh.count_vertices());
-        assert!(colors.iter().any(|c| c[0] < 0.86));
-        assert!(colors.iter().any(|c| c[0] > 1.));
+        use crate::map::{MapDef, SolidLook, basin};
+        let practice = MapDef::practice()
+            .solids
+            .into_iter()
+            .find(|s| s.look == SolidLook::Floor)
+            .unwrap()
+            .aabb;
+        let dock = basin::PARTS
+            .iter()
+            .find(|s| s.surface == Surface::Floor)
+            .unwrap()
+            .bounds;
+        for (floor, cols, rows) in [(practice, 28, 36), (dock, 24, 28)] {
+            let mesh = pavement(floor);
+            assert_eq!(mesh.count_vertices(), (cols + 1) * (rows + 1));
+            assert_eq!(mesh.indices().unwrap().len(), cols * rows * 6);
+            let Some(VertexAttributeValues::Float32x4(colors)) =
+                mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            else {
+                panic!()
+            };
+            assert_eq!(colors.len(), mesh.count_vertices());
+            assert!(colors.iter().any(|c| c[0] < 0.86));
+            assert!(colors.iter().any(|c| c[0] > 1.));
+        }
     }
 
     #[test]
@@ -254,9 +286,31 @@ mod tests {
     }
 
     #[test]
-    fn adjacent_faces_of_a_prop_do_not_share_uv_across_a_corner() {
+    fn prop_projection_shares_vertices_within_each_face_but_keeps_the_seams() {
         let mut mesh = Mesh::from(Cuboid::default());
         project_prop(&mut mesh, 1.);
+        assert_eq!(mesh.count_vertices(), 24);
+        assert_eq!(mesh.indices().unwrap().len(), 36);
+        mesh.duplicate_vertices();
+        let points = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        let Some(VertexAttributeValues::Float32x2(coords)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!()
+        };
+        for (tri, mapped) in points
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(coords.as_chunks::<3>().0)
+        {
+            let [a, b, c] = tri.map(Vec3::from_array);
+            let basis = axes((b - a).cross(c - a));
+            assert_eq!(*mapped, [a, b, c].map(|p| uv(p, basis, 1.)));
+        }
         let Some(VertexAttributeValues::Float32x4(tangents)) =
             mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
         else {
