@@ -13,7 +13,12 @@ PROPS = (
     "barrier_concrete", "container_steel", "crate_wood",
     "drum_metal", "sandbag_wall", "wall_concrete",
 )
-SOUNDS = ("click", "hit", "menu", "play", "point", "pulse", "reload", "step")
+SOUNDS = (
+    "click", "hit", "menu", "play", "point",
+    "kite_shot", "moth_shot", "wren_shot", "kite_release", "moth_release",
+    "wren_release", "seat", "rack", "empty", "land",
+    "step_concrete", "step_steel", "step_wood", "step_canvas",
+)
 # 開発用の素材を混入させず、欠落を検知できるように収録対象を列挙する。
 ASSETS = (
     "weapons/ar_kite_lod0.glb",
