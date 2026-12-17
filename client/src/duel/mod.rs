@@ -22,7 +22,7 @@ use edge_shared::{
 };
 
 pub(crate) use controls::{SecondInput, collect_second};
-pub use online::{Room, Status};
+pub use online::{LinkStats, Room, Status};
 pub(crate) use view::{DuelViewPlugin, ReadyFrames};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +99,10 @@ impl DuelSession {
 
     pub fn network_status(&self) -> Option<Status> {
         self.network().map(|(_, status)| status)
+    }
+
+    pub fn link_stats(&self) -> Option<LinkStats> {
+        self.online.as_ref()?.stats
     }
 
     pub fn recent_scores(&self) -> &str {

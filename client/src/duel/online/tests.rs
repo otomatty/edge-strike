@@ -68,6 +68,54 @@ fn only_pending_inputs_are_replayed_on_top_of_authoritative_position() {
 }
 
 #[test]
+fn stale_frames_stop_prediction_then_resume_on_the_authoritative_position() {
+    let world = CollisionWorld::default();
+    let tuning = MoveTuning::DEFAULT;
+    let mut p = Prediction::default();
+    let start = PlayerState {
+        on_ground: true,
+        ..Default::default()
+    };
+    let motion = MoveInput {
+        right: 1.,
+        ..Default::default()
+    };
+    let mut expected = start;
+    for seq in 1..=82 {
+        p.push(seq, motion);
+        let seen = p.predict(3, 0, start, &world, &tuning);
+        if seq <= AHEAD as u32 {
+            expected = movement::step(
+                &expected,
+                &motion,
+                1. / TICKS_PER_SECOND as f32,
+                &world,
+                &tuning,
+            );
+        }
+        assert_eq!(seen, expected);
+    }
+    let corrected = PlayerState {
+        position: bevy::math::Vec3::new(0.25, 0., 0.),
+        ..start
+    };
+    p.push(83, motion);
+    let actual = p.predict(9, 82, corrected, &world, &tuning);
+    assert_eq!(
+        actual,
+        movement::step(
+            &corrected,
+            &motion,
+            1. / TICKS_PER_SECOND as f32,
+            &world,
+            &tuning
+        )
+    );
+    p.reset();
+    assert!(p.pending.is_empty() && p.cached.is_none());
+}
+
+#[test]
 fn second_player_sees_own_view_and_receives_each_cue_once() {
     let world = basin::collision();
     let tuning = MoveTuning::DEFAULT;

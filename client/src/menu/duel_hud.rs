@@ -26,6 +26,7 @@ pub(super) struct SightDot(usize);
 pub(super) enum Display {
     Score,
     History,
+    Link,
     Feedback,
     Vitals(usize),
     Aim(usize),
@@ -77,6 +78,20 @@ pub(super) fn spawn(commands: &mut Commands, duel: &DuelSession) {
                 score.spawn((Display::Score, label("", 2.8, Color::WHITE)));
                 score.spawn((Display::Feedback, label("", 1.95, MINT)));
             });
+            if duel.opponent == Opponent::Online {
+                root.spawn((
+                    Display::Link,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: vw(2),
+                        top: vh(16),
+                        padding: UiRect::axes(vmin(1.4), vmin(0.85)),
+                        ..default()
+                    },
+                    BackgroundColor(INK),
+                    label("", 2.0, DIM),
+                ));
+            }
             root.spawn((
                 Display::History,
                 Node {
@@ -186,6 +201,25 @@ pub(super) fn update(
                     seconds % 60
                 )
             }
+            Display::Link => match duel.link_stats() {
+                Some(link) if link.stalled() => {
+                    ink = Color::srgb(1., 0.51, 0.21);
+                    "UPDATE DELAY".into()
+                }
+                Some(link) if link.rtt_ms.is_some() => {
+                    let ms = link.rtt_ms.unwrap_or_default();
+                    ink = if ms >= 150 {
+                        Color::srgb(1., 0.74, 0.27)
+                    } else {
+                        MINT
+                    };
+                    format!("RTT  {ms} ms")
+                }
+                _ => {
+                    ink = DIM;
+                    "RTT  --".into()
+                }
+            },
             Display::History => {
                 let lines = duel.recent_scores();
                 if text.0 != lines {

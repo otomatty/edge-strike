@@ -1,5 +1,7 @@
 //! 通信対戦の表示。自分の移動だけを予測し、体力と得点は常にサーバーの値を使う。
+mod health;
 mod network;
+pub use health::LinkStats;
 
 use super::DuelCue;
 use bevy::prelude::Resource;
@@ -82,12 +84,52 @@ impl Status {
     }
 }
 
+// サーバーが古い操作を止める200msと同じ範囲だけ先を予測する。
+const AHEAD: usize = TICKS_PER_SECOND as usize / 5;
+
 #[derive(Default)]
 struct Prediction {
     pending: VecDeque<(u32, MoveInput)>,
+    cached: Option<(u32, PlayerState, usize)>,
 }
 
 impl Prediction {
+    /// 同一の配信を何度読んでも最初から計算し直さない。新しい配信で
+    /// サーバーが確定した位置と処理済みの入力に必ず戻す。
+    fn predict(
+        &mut self,
+        tick: u32,
+        ack: u32,
+        body: PlayerState,
+        world: &CollisionWorld,
+        tuning: &MoveTuning,
+    ) -> PlayerState {
+        if let Some((last, predicted, ahead)) = &mut self.cached
+            && *last == tick
+        {
+            if *ahead < AHEAD
+                && let Some((_, motion)) = self.pending.back()
+            {
+                *predicted = movement::step(
+                    predicted,
+                    motion,
+                    1. / TICKS_PER_SECOND as f32,
+                    world,
+                    tuning,
+                );
+                *ahead += 1;
+            }
+            return *predicted;
+        }
+        let predicted = self.reconcile(ack, body, world, tuning);
+        self.cached = Some((tick, predicted, self.pending.len().min(AHEAD)));
+        predicted
+    }
+
+    fn reset(&mut self) {
+        self.pending.clear();
+        self.cached = None;
+    }
     fn reconcile(
         &mut self,
         ack: u32,
@@ -98,7 +140,11 @@ impl Prediction {
         while self.pending.front().is_some_and(|(seq, _)| *seq <= ack) {
             self.pending.pop_front();
         }
-        for (_, motion) in &self.pending {
+        for (_, motion) in self
+            .pending
+            .iter()
+            .skip(self.pending.len().saturating_sub(AHEAD))
+        {
             body = movement::step(&body, motion, 1.0 / TICKS_PER_SECOND as f32, world, tuning);
         }
         body
@@ -117,6 +163,7 @@ pub(super) struct Online {
     network: Network,
     pub status: Status,
     pub room: Room,
+    pub stats: Option<LinkStats>,
     replica: Replica,
 }
 
@@ -139,6 +186,7 @@ impl Online {
             network: Network::connect(room, arena),
             room: room.clone(),
             status: Status::Connecting,
+            stats: None,
             replica: Replica::default(),
         }
     }
@@ -160,7 +208,10 @@ impl Online {
                 };
                 return None;
             }
-            Update::Frame(seat, state) => (seat, state),
+            Update::Frame(seat, state, stats) => {
+                self.stats = Some(stats.current(tokio::time::Instant::now()));
+                (seat, state)
+            }
         };
         if !ready && frame.phase == Phase::Waiting {
             self.status = Status::Preparing;
@@ -205,7 +256,7 @@ impl Replica {
         let playing = state.phase == Phase::Playing && state.game.outcome().is_none();
         let mut predicted = me.body;
         if reset[0] || !me.alive() || !playing {
-            self.prediction.pending.clear();
+            self.prediction.reset();
             input = Input {
                 loadout: input.loadout,
                 ..Input::default()
@@ -216,9 +267,9 @@ impl Replica {
         self.command.sample(input);
         if playing && me.alive() && !reset[0] {
             self.prediction.push(self.command.seq, input.movement);
-            predicted = self
-                .prediction
-                .reconcile(state.ack[seat], me.body, world, tuning);
+            predicted =
+                self.prediction
+                    .predict(state.tick, state.ack[seat], me.body, world, tuning);
         }
         Presentation {
             game: state.view(seat == 1, predicted),
