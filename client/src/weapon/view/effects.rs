@@ -23,15 +23,19 @@ pub(super) struct Flight {
     velocity: Vec3,
     initial: Quat,
     age: f32,
+    scale: Vec3,
 }
 
 impl Flight {
-    fn new(camera: &Transform, eject: Vec3, index: u64) -> Self {
+    fn new(camera: &Transform, model: &Transform, eject: Vec3, index: u64) -> Self {
         let variation = (index % 7) as f32 / 6.;
         Self {
-            origin: camera.transform_point(eject),
+            // 表示した銃の位置と寸法をそのまま引き継ぎ、発射以降は世界座標で運動させる。
+            origin: camera.transform_point(model.transform_point(eject)),
+            scale: model.scale,
             velocity: camera.rotation
-                * Vec3::new(1.66 + 0.36 * variation, 1.18 + 0.29 * variation, 0.10),
+                * Vec3::new(1.66 + 0.36 * variation, 1.18 + 0.29 * variation, 0.10)
+                * model.scale.x.sqrt(),
             initial: camera.rotation * Quat::from_rotation_x(-1.42),
             age: 0.,
         }
@@ -40,6 +44,7 @@ impl Flight {
     fn pose(&self) -> Transform {
         let t = self.age;
         Transform::from_translation(self.origin + self.velocity * t - Vec3::Y * (4.905 * t * t))
+            .with_scale(self.scale)
             .with_rotation(
                 self.initial * Quat::from_euler(EulerRot::XYZ, 43. * t, 21. * t, 37. * t),
             )
@@ -206,11 +211,7 @@ pub(super) fn present(
                     && *slot == motion.index as usize % COUNT
                     && ports.eject.z < 0.
                 {
-                    *flight = Some(Flight::new(
-                        &camera,
-                        model.transform_point(ports.eject) / model.scale,
-                        motion.index,
-                    ));
+                    *flight = Some(Flight::new(&camera, &model, ports.eject, motion.index));
                 } else if let Some(f) = flight {
                     f.age += time.delta_secs();
                     if f.age >= LIFE {
@@ -234,10 +235,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn casing_starts_at_the_rendered_socket_for_hip_and_sights() {
+        use super::super::close_to_eye;
+        let eye = Transform::from_xyz(4., 1.6, -3.).with_rotation(Quat::from_rotation_y(1.4));
+        let ports = Ports {
+            rear: Vec3::new(0., 0.109, 0.066),
+            front: Vec3::new(0., 0.109, -0.433),
+            eject: Vec3::new(0.035, 0.046, -0.075),
+            ..default()
+        };
+        for rest in [ViewModel::placement(), ports.sight()] {
+            let model = close_to_eye(rest);
+            let socket = eye.mul_transform(model).transform_point(ports.eject);
+            let shell = Flight::new(&eye, &model, ports.eject, 1).pose();
+            assert!(shell.translation.distance(socket) < 1e-6);
+            assert_eq!(shell.scale, model.scale);
+        }
+    }
+
+    #[test]
     fn ejection_leaves_the_view_and_gravity_is_world_relative() {
         let eye = Transform::from_xyz(5., 2., 4.).with_rotation(Quat::from_rotation_y(1.2));
         let port = Vec3::new(0.03, -0.06, -0.31);
-        let mut f = Flight::new(&eye, port, 1);
+        let mut f = Flight::new(&eye, &Transform::IDENTITY, port, 1);
         let start = f.pose().translation;
         assert_eq!(start, eye.transform_point(port));
         f.age = LIFE;
