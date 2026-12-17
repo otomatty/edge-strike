@@ -1,5 +1,7 @@
 //! メニュー、試合、結果に合わせて音源を切り替える。
+mod arsenal;
 mod effects;
+mod ground;
 mod voices;
 
 use effects::effects;
@@ -16,12 +18,13 @@ use bevy::{audio::Volume, prelude::*, transform::TransformSystems};
 pub struct SoundPlugin;
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostStartup, add_listener).add_systems(
-            PostUpdate,
-            (volume, soundtrack, effects, voices::limit)
-                .chain()
-                .before(TransformSystems::Propagate),
-        );
+        app.add_systems(PostStartup, (add_listener, arsenal::preload))
+            .add_systems(
+                PostUpdate,
+                (volume, soundtrack, effects, voices::limit)
+                    .chain()
+                    .before(TransformSystems::Propagate),
+            );
     }
 }
 
