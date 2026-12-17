@@ -252,6 +252,10 @@ impl Default for ControlSettings {
     }
 }
 
+/// 部屋名を指定せずに起動したときは参加画面の初期値にだけ使う。
+#[derive(Resource, Default)]
+pub struct PreferredRelay(pub edge_realtime::Endpoint);
+
 #[derive(Parser, Debug)]
 #[command(name = "edge-strike")]
 pub struct Cli {
@@ -259,7 +263,7 @@ pub struct Cli {
     #[arg(long, value_name = "NAME")]
     realtime_room: Option<crate::duel::Room>,
     /// 信頼する中継のルート（既定は ws://127.0.0.1:8790、外部は wss のみ）
-    #[arg(long, value_name = "URL", requires = "realtime_room")]
+    #[arg(long, value_name = "URL")]
     relay_url: Option<edge_realtime::Endpoint>,
     #[arg(long, default_value = "edge-strike.ron", value_name = "PATH")]
     config: PathBuf,
@@ -351,10 +355,14 @@ struct FileSettings {
 }
 
 impl Cli {
+    pub fn preferred_relay(&self) -> PreferredRelay {
+        PreferredRelay(self.relay_url.clone().unwrap_or_default())
+    }
+
     pub fn realtime_room(&self) -> Option<crate::duel::Room> {
         self.realtime_room
             .clone()
-            .map(|room| room.with_relay(self.relay_url.clone().unwrap_or_default()))
+            .map(|room| room.with_relay(self.preferred_relay().0))
     }
 
     pub fn preferences(&self) -> Preferences {

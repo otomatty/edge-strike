@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1"
-bevy = "0.20"
+bevy = { version = "0.20", features = ["system_clipboard"] }
 clap.workspace = true
 edge-realtime = { path = "../realtime" }
 edge-shared.workspace = true

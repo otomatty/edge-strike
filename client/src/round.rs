@@ -17,6 +17,7 @@ const LIMIT: u32 = 60 * SIM_HZ as u32;
 pub enum Screen {
     #[default]
     Home,
+    Network,
     Options,
     Playing,
     Pause,

@@ -1,12 +1,13 @@
 //! デスクトップ版の画面遷移とランタイム設定。
 mod duel_hud;
+mod rooms;
 
 use crate::{
     duel::{Opponent, Room, Status},
     input::CursorGrab,
     player::PlayerCamera,
     round::{GOAL, Round, Screen, Start, begin},
-    settings::{Control, Preferences, Settings, ShadowQuality},
+    settings::{Control, Preferences, PreferredRelay, Settings, ShadowQuality},
     weapon::Weapon,
 };
 use bevy::{picking::hover::Hovered, prelude::*, text::FontSize, ui::GlobalZIndex};
@@ -19,6 +20,12 @@ impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SaveFailed>()
             .init_resource::<Editor>()
+            .init_resource::<PreferredRelay>()
+            .add_message::<rooms::Submit>()
+            .add_systems(
+                PostUpdate,
+                rooms::update.after(bevy::text::EditableTextSystems),
+            )
             .add_systems(Update, (actions, configure).chain().before(begin))
             .add_systems(
                 PostUpdate,
@@ -40,6 +47,8 @@ enum Action {
     Solo,
     Versus,
     Duel(Opponent),
+    Rooms,
+    Join,
     Next,
     Options,
     Back,
@@ -57,6 +66,12 @@ enum Action {
     Assign(Control),
     ResetKeys,
 }
+impl Action {
+    fn primary(self) -> bool {
+        matches!(self, Self::Solo | Self::Resume | Self::Next | Self::Join)
+    }
+}
+
 const INK: Color = Color::srgb(0.02, 0.075, 0.12);
 const MINT: Color = Color::srgb(0.24, 0.96, 0.83);
 const DIM: Color = Color::srgb(0.73, 0.81, 0.86);
@@ -77,7 +92,7 @@ fn actions(
     mut editor: ResMut<Editor>,
     mut round: ResMut<Round>,
     mut grab: ResMut<CursorGrab>,
-    mut starts: MessageWriter<Start>,
+    (mut starts, mut submit): (MessageWriter<Start>, MessageWriter<rooms::Submit>),
     mut exit: MessageWriter<AppExit>,
     mut settings: ResMut<Settings>,
 ) {
@@ -105,13 +120,19 @@ fn actions(
     if nav.enter() && action.is_none() {
         action = Some(match round.screen {
             Screen::Home => Solo,
+            Screen::Network => Join,
             Screen::Pause => Resume,
             Screen::Handoff => Next,
             Screen::Options => Back,
             Screen::Results => replay(&round),
             Screen::Playing => return,
         });
-    } else if nav.cancel() && matches!(round.screen, Screen::Options | Screen::Results) {
+    } else if nav.cancel()
+        && matches!(
+            round.screen,
+            Screen::Network | Screen::Options | Screen::Results
+        )
+    {
         action = Some(Back);
     }
     let Some(a) = action else { return };
@@ -122,6 +143,13 @@ fn actions(
     match a {
         Solo => {
             starts.write(Start::Solo);
+        }
+        Rooms => {
+            round.return_home();
+            round.screen = Screen::Network;
+        }
+        Join => {
+            submit.write(rooms::Submit);
         }
         Duel(opponent) => {
             starts.write(Start::Duel(opponent));
@@ -222,9 +250,9 @@ fn label(text: impl Into<String>, size: f32, color: Color) -> impl Bundle {
 fn draw(
     mut commands: Commands,
     assets: Res<AssetServer>,
-    round: Res<Round>,
-    (settings, editor, room): (Res<Settings>, Res<Editor>, Option<Res<Room>>),
-    weapon: Res<Weapon>,
+    (round, weapon): (Res<Round>, Res<Weapon>),
+    (settings, editor): (Res<Settings>, Res<Editor>),
+    (room, relay): (Option<Res<Room>>, Res<PreferredRelay>),
     old: Query<Entity, With<Overlay>>,
     (mut previous, failed): (Local<Option<Screen>>, Res<SaveFailed>),
 ) {
@@ -264,17 +292,19 @@ fn draw(
                 (Solo, "PLAY SOLO".into()),
                 (Duel(Opponent::Cpu), "DUEL   /   VS CPU".into()),
                 (Duel(Opponent::Local), "DUEL   /   SPLIT SCREEN".into()),
+                (Rooms, "DUEL   /   NETWORK".into()),
                 (Versus, "TWO PLAYERS   /   TAKE TURNS".into()),
                 (Options, "SETTINGS".into()),
                 (Quit, "QUIT".into()),
             ]);
-            if room.is_some() {
-                rows.insert(3, (Duel(Opponent::Online), "DUEL   /   REJOIN ROOM".into()));
-            }
             (
                 "EDGE STRIKE",
                 format!("60 SEC   /   {GOAL} TARGETS   /   BEST {:02}", round.best),
             )
+        }
+        Screen::Network => {
+            rows.extend([(Join, "JOIN ROOM".into()), (Back, "MAIN MENU".into())]);
+            ("NETWORK", "1 VS 1    /    TIDAL PORT    /    60 SEC".into())
         }
         Screen::Options if *editor != Editor::Closed => {
             editor.menu(&mut rows, &settings.controls.bindings, failed.0)
@@ -373,6 +403,13 @@ fn draw(
                 (replay(&round), "PLAY AGAIN".into()),
                 (Back, "MAIN MENU".into()),
             ]);
+            if round
+                .duel()
+                .is_some_and(|duel| duel.opponent == Opponent::Online)
+            {
+                rows[0].1 = "REJOIN ROOM".into();
+                rows.insert(1, (Rooms, "EDIT ROOM".into()));
+            }
             let detail = match (round.duel(), round.first()) {
                 (Some(duel), _) => match duel.network_status() {
                     Some(Status::Unavailable) => {
@@ -433,8 +470,11 @@ fn draw(
                         ..default()
                     },
                 ));
+                if round.screen == Screen::Network {
+                    rooms::fields(panel, room.as_deref(), &relay.0);
+                }
                 for (index, (action, title)) in rows.into_iter().enumerate() {
-                    let primary = matches!(action, Solo | Resume | Next);
+                    let primary = action.primary();
                     let button = Node {
                         width: percent(100),
                         height: vmin(if compact { 5.4 } else { 6.8 }),
@@ -449,8 +489,13 @@ fn draw(
                         .with_child(label(title, 2.45, ink));
                 }
                 let help = &controls::hint(&settings.controls.bindings, *editor);
+                let hint = if round.screen == Screen::Network {
+                    "TAB  SWITCH FIELD    ENTER  JOIN    ESC  BACK"
+                } else {
+                    duel_hud::control_hint(&round, help)
+                };
                 panel.spawn((
-                    label(duel_hud::control_hint(&round, help), 1.9, DIM),
+                    label(hint, 1.9, DIM),
                     Node {
                         margin: UiRect::top(vmin(2.5)),
                         ..default()
