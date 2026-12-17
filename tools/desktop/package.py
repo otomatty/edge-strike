@@ -17,6 +17,7 @@ SOUNDS = ("click", "hit", "menu", "play", "point", "pulse", "reload", "step")
 # 開発用の素材を混入させず、欠落を検知できるように収録対象を列挙する。
 ASSETS = (
     "weapons/ar_kite_lod0.glb",
+    "weapons/ar_kite_lod1.glb",
     *(f"textures/kite/{kind}{suffix}.ktx2"
       for kind in ("color", "normal", "orm") for suffix in ("", "_high")),
     "audio/voice/ann_match_start.ogg",
