@@ -320,6 +320,10 @@ fn draw(
                     Duel(Opponent::Cpu),
                     format!("DUEL   /   VS CPU    {}", settings.cpu_level.label()),
                 ),
+                (
+                    Duel(Opponent::CpuTeam),
+                    format!("2 VS 2   /   CPU TEAM    {}", settings.cpu_level.label()),
+                ),
                 (Duel(Opponent::Local), "DUEL   /   SPLIT SCREEN".into()),
                 (Rooms, "NETWORK   /   1v1 OR 2v2".into()),
                 (Versus, "TWO PLAYERS   /   TAKE TURNS".into()),
@@ -417,13 +421,7 @@ fn draw(
                             round.seconds()
                         )
                     },
-                    |duel| {
-                        format!(
-                            "{}   /   {} SEC LEFT",
-                            duel_hud::scores(duel),
-                            round.seconds()
-                        )
-                    },
+                    duel_hud::score_with_clock,
                 ),
             )
         }

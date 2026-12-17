@@ -1020,3 +1020,98 @@ fn changing_districts_replaces_the_world_in_local_and_cpu_matches() {
         assert_eq!(app.world().resource::<SelectedArena>().0, arena);
     }
 }
+
+#[test]
+fn cpu_team_matches_play_offline_in_every_district_and_restart_cleanly() {
+    use edge_client::{
+        duel::Opponent,
+        map::SelectedArena,
+        round::{Round, Screen, Start},
+        weapon::{Loadout, WeaponKind},
+    };
+    use edge_shared::duel::Arena;
+
+    let mut app = start_duel(Opponent::CpuTeam);
+    let dt = timestep(&app);
+    for (arena, gun) in Arena::ALL
+        .into_iter()
+        .zip(WeaponKind::ALL.into_iter().cycle())
+    {
+        app.insert_resource(SelectedArena(arena));
+        app.insert_resource(Loadout([WeaponKind::Wren, gun]));
+        app.world_mut()
+            .write_message(Start::Duel(Opponent::CpuTeam));
+        frames(&mut app, Duration::ZERO, 1);
+        let session = app.world().resource::<Round>().duel().unwrap();
+        assert!(session.network().is_none() && session.game.is_squad());
+        assert_eq!(session.game.fighters().len(), 4);
+        assert!(session.recent_scores().is_empty());
+        for (fighter, spawn) in session
+            .game
+            .fighters()
+            .iter()
+            .zip(arena.site().squad_spawns())
+        {
+            assert_eq!(fighter.body.position, spawn.position);
+            assert_eq!(fighter.score, 0);
+        }
+        let mut fired = [false; 3];
+        let mut moved = [false; 3];
+        for _ in 0..375 {
+            frames(&mut app, dt * 10, 1);
+            let round = app.world().resource::<Round>();
+            let session = round.duel().unwrap();
+            let team = session.game.fighters();
+            assert_eq!(team[0].loadout, WeaponKind::Wren);
+            for i in 1..4 {
+                assert_eq!(team[i].loadout, gun);
+                assert_eq!(team[i].score, team[i % 2].score);
+                fired[i - 1] |= team[i].weapon.shots_fired > 0;
+                moved[i - 1] |= team[i]
+                    .body
+                    .position
+                    .distance(arena.site().squad_spawns()[i].position)
+                    > 2.;
+            }
+            if round.screen == Screen::Results {
+                break;
+            }
+        }
+        let round = app.world().resource::<Round>();
+        let session = round.duel().unwrap();
+        let scores = session.game.sides().each_ref().map(|p| p.score);
+        assert_eq!(round.screen, Screen::Results);
+        assert!(session.game.outcome().is_some());
+        assert_eq!(moved, [true; 3], "{arena:?}");
+        assert_eq!(fired, [true; 3], "{arena:?}");
+        assert!(scores[0] + scores[1] > 0, "{arena:?}");
+        assert!(!session.recent_scores().is_empty());
+    }
+}
+
+#[test]
+fn cpu_team_pause_stops_all_four_players_and_the_clock() {
+    use edge_client::{
+        duel::Opponent,
+        round::{Round, Screen},
+    };
+    let mut app = start_duel(Opponent::CpuTeam);
+    let dt = timestep(&app);
+    frames(&mut app, dt * 5, 10);
+    key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    let snapshot = |app: &App| {
+        let round = app.world().resource::<Round>();
+        let team = round.duel().unwrap().game.fighters();
+        assert_eq!(round.screen, Screen::Pause);
+        (
+            round.seconds(),
+            team.iter()
+                .map(|f| (f.body, f.health, f.score, f.weapon.shots_fired))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let before = snapshot(&app);
+    frames(&mut app, dt * 10, 15);
+    assert_eq!(before, snapshot(&app));
+}

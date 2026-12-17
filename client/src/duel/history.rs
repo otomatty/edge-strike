@@ -7,6 +7,7 @@ impl Opponent {
     pub(crate) fn labels(self) -> [&'static str; 2] {
         match self {
             Self::Cpu => ["YOU", "CPU"],
+            Self::CpuTeam => ["BLUE", "ORANGE"],
             Self::Local => ["P1", "P2"],
             Self::Online => ["YOU", "RIVAL"],
         }

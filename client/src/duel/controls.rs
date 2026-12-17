@@ -6,7 +6,7 @@ use crate::{
 };
 use bevy::{input::keyboard::Key, prelude::*};
 use edge_shared::{
-    duel::{Arena, Fighter, Input, TICKS_PER_SECOND, clear_path},
+    duel::{Arena, Fighter, Input, TICKS_PER_SECOND, clear_path, relative_seat},
     movement::{CollisionWorld, MoveInput, MoveTuning},
     weapon::WeaponInput,
 };
@@ -86,25 +86,99 @@ pub(crate) fn collect_second(
     input.weapon.reload_pressed |= pressed(KeyO, Pad::West);
 }
 
-#[derive(Default)]
+#[derive(Clone)]
 pub(super) struct Pilot {
     ticks: u32,
     visible_ticks: u32,
+    delay: u32,
     last_seen: Option<Vec3>,
-    route: Option<Route>,
+    route: Route,
+    focus: Option<usize>,
 }
 
 impl Pilot {
-    pub(super) fn new(
+    pub(super) fn group(
         opponent: Opponent,
         arena: Arena,
         world: &CollisionWorld,
         tuning: &MoveTuning,
-    ) -> Self {
-        Self {
-            route: (opponent == Opponent::Cpu).then(|| Route::new(arena, world, tuning)),
-            ..default()
+    ) -> Vec<Self> {
+        let count = match opponent {
+            Opponent::Cpu => 1,
+            Opponent::CpuTeam => 3,
+            _ => return Vec::new(),
+        };
+        vec![
+            Self {
+                ticks: 0,
+                visible_ticks: 0,
+                delay: 0,
+                last_seen: None,
+                focus: None,
+                route: Route::new(arena, world, tuning),
+            };
+            count
+        ]
+    }
+
+    fn aim_at(target: &Fighter) -> Vec3 {
+        target.body.position + Vec3::Y * (target.body.eye_height * 0.72)
+    }
+
+    // 視界にいる相手を優先する。すでに追いかけている相手がいるときは、
+    // 別の敵が少し近づくたびに視線や反応時間をリセットしない。
+    fn choose(&self, seat: usize, players: &[Fighter], world: &CollisionWorld) -> usize {
+        let eye = players[seat].eye();
+        let priority = |i: usize| {
+            let target = &players[i];
+            if !target.alive() {
+                return (3, f32::INFINITY);
+            }
+            let aim = Self::aim_at(target);
+            if !clear_path(eye, aim, world) {
+                return (2, if self.focus == Some(i) { 0. } else { 1. });
+            }
+            let retained = if self.focus == Some(i) { 0.64 } else { 1. };
+            (
+                u8::from(target.shield_ticks != 0),
+                eye.distance_squared(aim) * retained,
+            )
+        };
+        let first = relative_seat(seat, 1);
+        let second = relative_seat(seat, 3);
+        if priority(second) < priority(first) {
+            second
+        } else {
+            first
         }
+    }
+
+    pub(super) fn team_input(
+        &mut self,
+        seat: usize,
+        players: &[Fighter],
+        world: &CollisionWorld,
+        level: CpuLevel,
+    ) -> Input {
+        let cpu = &players[seat];
+        let target = self.choose(seat, players, world);
+        if self.focus != Some(target) {
+            self.focus = Some(target);
+            self.last_seen = None;
+            self.visible_ticks = 0;
+            self.route.clear();
+        }
+        let mut input = self.input(cpu, &players[target], world, level);
+        // 同じ狭い通路に入った時に味方と一体になってしまうのを避ける。
+        let teammate = &players[relative_seat(seat, 2)];
+        let offset = cpu.body.position - teammate.body.position;
+        if cpu.alive() && teammate.alive() && offset.length_squared() < 1.1 * 1.1 {
+            let (s, c) = input.movement.yaw.sin_cos();
+            let away = offset.xz().normalize_or_zero();
+            let lateral = away.x * c - away.y * s;
+            input.movement.right = (input.movement.right + lateral).clamp(-1., 1.);
+        }
+        input
     }
 
     pub(super) fn input(
@@ -118,9 +192,8 @@ impl Pilot {
             self.ticks = 0;
             self.visible_ticks = 0;
             self.last_seen = None;
-            if let Some(route) = self.route.as_mut() {
-                route.clear();
-            }
+            self.route.clear();
+            self.focus = None;
             return Input {
                 movement: MoveInput {
                     yaw: cpu.yaw,
@@ -131,9 +204,16 @@ impl Pilot {
             };
         }
         self.ticks += 1;
-        let center = other.body.position + Vec3::Y * (other.body.eye_height * 0.72);
+        let center = Self::aim_at(other);
         let visible = clear_path(cpu.eye(), center, world);
         if visible {
+            // 敵を見つけた刻みと相手の席から反応差を0〜18刻みで決める。
+            // 同じ入力を再現でき、対面したCPU同士が毎回同時に撃つのを防ぐ。
+            if self.visible_ticks == 0 {
+                self.delay = self
+                    .focus
+                    .map_or(0, |target| (self.ticks * 11 + target as u32 * 7) % 19);
+            }
             self.last_seen = Some(center);
             self.visible_ticks += 1;
         } else {
@@ -153,6 +233,7 @@ impl Pilot {
             CpuLevel::Normal => (80, 58),
             CpuLevel::Hard => (42, 34),
         };
+        let reaction = reaction + self.delay;
         let fire = self.visible_ticks >= reaction
             && (self.visible_ticks - reaction).is_multiple_of(interval)
             && turn.abs() < 0.12
@@ -188,20 +269,19 @@ impl Pilot {
             ..default()
         };
         // 建物を回り込むときは視線と移動方向を分ける。
-        if let Some(route) = self.route.as_mut() {
-            if !visible || distance > 14. {
-                let destination = target + (other.body.position - center);
-                if let Some(dir) = route.direction(cpu.body.position, destination) {
-                    let (s, c) = yaw.sin_cos();
-                    movement.forward = -s * dir.x - c * dir.y;
-                    movement.right = c * dir.x - s * dir.y;
-                    movement.jump = false;
-                } else {
-                    self.last_seen = None;
-                }
+        let route = &mut self.route;
+        if !visible || distance > 14. {
+            let destination = target + (other.body.position - center);
+            if let Some(dir) = route.direction(cpu.body.position, destination) {
+                let (s, c) = yaw.sin_cos();
+                movement.forward = -s * dir.x - c * dir.y;
+                movement.right = c * dir.x - s * dir.y;
+                movement.jump = false;
             } else {
-                route.clear();
+                self.last_seen = None;
             }
+        } else {
+            route.clear();
         }
         Input {
             loadout: cpu.loadout,
@@ -210,6 +290,79 @@ impl Pilot {
                 trigger_pressed: fire,
                 ..default()
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use edge_shared::{duel::Duel, movement::Aabb};
+
+    fn training() -> (Pilot, Vec<Fighter>, CollisionWorld) {
+        let arena = Arena::Basin;
+        let world = arena.site().collision();
+        let tuning = MoveTuning::DEFAULT;
+        let mut pilots = Pilot::group(Opponent::CpuTeam, arena, &world, &tuning);
+        assert_eq!(pilots.len(), 3);
+        let mut players = Duel::squad(arena, &world, &tuning).fighters().to_vec();
+        players[1].body.position = Vec3::ZERO;
+        players[1].yaw = 0.;
+        players[0].body.position = Vec3::new(0., 0., -6.);
+        players[2].body.position = Vec3::new(4., 0., -8.);
+        players[3].body.position = Vec3::new(1.2, 0., 0.);
+        (pilots.remove(0), players, CollisionWorld::default())
+    }
+
+    #[test]
+    fn cpu_team_prefers_clear_targets_and_resets_when_the_target_changes() {
+        let (mut pilot, mut players, mut world) = training();
+        for _ in 0..20 {
+            pilot.team_input(1, &players, &world, CpuLevel::Normal);
+        }
+        // 一番近い3番の味方は狙わない。遠くの敵にも射線が通る。
+        assert_eq!(pilot.focus, Some(0));
+        assert_eq!(pilot.visible_ticks, 20);
+        players[0].shield_ticks = 60;
+        assert_eq!(pilot.choose(1, &players, &world), 2);
+        players[0].shield_ticks = 0;
+        world.boxes.push(Aabb::from_min_max(
+            Vec3::new(-0.4, 0., -3.5),
+            Vec3::new(0.4, 3., -2.5),
+        ));
+        let input = pilot.team_input(1, &players, &world, CpuLevel::Normal);
+        assert_eq!(pilot.focus, Some(2));
+        assert_eq!(pilot.visible_ticks, 1);
+        assert!(!input.weapon.trigger_pressed);
+        players[2].health = 0;
+        assert_eq!(pilot.choose(1, &players, &world), 0);
+        players[0].health = 0;
+        let idle = pilot.team_input(1, &players, &world, CpuLevel::Normal);
+        assert_eq!(pilot.focus, None);
+        assert!(!idle.weapon.trigger_pressed);
+    }
+
+    #[test]
+    fn cpu_team_reaction_is_bounded_and_reproducible() {
+        let (pilot, players, world) = training();
+        let fire_time = |level| {
+            let mut bot = pilot.clone();
+            (1..=160)
+                .find(|_| {
+                    bot.team_input(1, &players, &world, level)
+                        .weapon
+                        .trigger_pressed
+                })
+                .unwrap()
+        };
+        for (level, minimum) in [
+            (CpuLevel::Easy, 120),
+            (CpuLevel::Normal, 80),
+            (CpuLevel::Hard, 42),
+        ] {
+            let first = fire_time(level);
+            assert!((minimum..=minimum + 18).contains(&first));
+            assert_eq!(first, fire_time(level));
         }
     }
 }
