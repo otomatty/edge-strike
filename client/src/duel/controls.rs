@@ -91,6 +91,7 @@ pub(super) struct Pilot {
     ticks: u32,
     visible_ticks: u32,
     delay: u32,
+    burst_left: u32,
     last_seen: Option<Vec3>,
     route: Route,
     focus: Option<usize>,
@@ -113,6 +114,7 @@ impl Pilot {
                 ticks: 0,
                 visible_ticks: 0,
                 delay: 0,
+                burst_left: 0,
                 last_seen: None,
                 focus: None,
                 route: Route::new(arena, world, tuning),
@@ -168,6 +170,13 @@ impl Pilot {
             self.visible_ticks = 0;
             self.route.clear();
         }
+        if self.visible_ticks == 0 {
+            // 同じ敵の相対席は味方の一方からは1、もう一方からは3。陣営を交換しても変わらない。
+            // 追加の待ち時間を偶数（0〜18）と奇数（1〜17）に分け、復活で ticks がずれても重ねない。
+            let parity = (relative_seat(seat, target) / 2) as u32;
+            let slot = ((self.ticks + 1) * 11 + parity * 7) % (10 - parity);
+            self.delay = 2 * slot + parity;
+        }
         let mut input = self.input(cpu, &players[target], world, level);
         // 同じ狭い通路に入った時に味方と一体になってしまうのを避ける。
         let teammate = &players[relative_seat(seat, 2)];
@@ -189,6 +198,7 @@ impl Pilot {
         level: CpuLevel,
     ) -> Input {
         if !cpu.alive() || !other.alive() {
+            self.burst_left = 0;
             self.ticks = 0;
             self.visible_ticks = 0;
             self.last_seen = None;
@@ -207,13 +217,6 @@ impl Pilot {
         let center = Self::aim_at(other);
         let visible = clear_path(cpu.eye(), center, world);
         if visible {
-            // 敵を見つけた刻みと相手の席から反応差を0〜18刻みで決める。
-            // 同じ入力を再現でき、対面したCPU同士が毎回同時に撃つのを防ぐ。
-            if self.visible_ticks == 0 {
-                self.delay = self
-                    .focus
-                    .map_or(0, |target| (self.ticks * 11 + target as u32 * 7) % 19);
-            }
             self.last_seen = Some(center);
             self.visible_ticks += 1;
         } else {
@@ -234,10 +237,16 @@ impl Pilot {
             CpuLevel::Hard => (42, 34),
         };
         let reaction = reaction + self.delay;
-        let fire = self.visible_ticks >= reaction
-            && (self.visible_ticks - reaction).is_multiple_of(interval)
-            && turn.abs() < 0.12
-            && other.shield_ticks == 0;
+        let ready = self.visible_ticks >= reaction && turn.abs() < 0.12 && other.shield_ticks == 0;
+        let fire = ready && (self.visible_ticks - reaction).is_multiple_of(interval);
+        // 連射銃は0.15秒だけ引き金を引く。弾数と反動、装填中の扱いは通常の武器処理に任せる。
+        if !ready {
+            self.burst_left = 0;
+        } else if fire && cpu.loadout.spec().automatic {
+            self.burst_left = TICKS_PER_SECOND * 15 / 100;
+        }
+        let hold = self.burst_left > 0;
+        self.burst_left = self.burst_left.saturating_sub(1);
         let forward = if !visible || distance > 14.0 {
             0.85
         } else if distance < 5.0 {
@@ -288,6 +297,7 @@ impl Pilot {
             movement,
             weapon: WeaponInput {
                 trigger_pressed: fire,
+                trigger_held: hold,
                 ..default()
             },
         }
@@ -340,6 +350,132 @@ mod tests {
         let idle = pilot.team_input(1, &players, &world, CpuLevel::Normal);
         assert_eq!(pilot.focus, None);
         assert!(!idle.weapon.trigger_pressed);
+    }
+
+    #[test]
+    fn cpu_fires_short_bursts_at_the_weapons_own_rate() {
+        use edge_shared::weapon::{WeaponKind, WeaponState};
+
+        let (base, players, world) = training();
+        for (level, reaction, interval) in [
+            (CpuLevel::Easy, 120, 86),
+            (CpuLevel::Normal, 80, 58),
+            (CpuLevel::Hard, 42, 34),
+        ] {
+            for (kind, offsets) in [
+                (WeaponKind::Kite, &[0, 5][..]),
+                (WeaponKind::Moth, &[0, 4, 8]),
+                (WeaponKind::Wren, &[0]),
+            ] {
+                let mut pilot = base.clone();
+                let mut cpu = players[1].clone();
+                cpu.loadout = kind;
+                let spec = kind.spec();
+                cpu.weapon = WeaponState::new(&spec);
+                let mut fired = Vec::new();
+                for tick in 1..reaction + 2 * interval {
+                    let input = pilot.input(&cpu, &players[0], &world, level);
+                    let before = cpu.weapon.shots_fired;
+                    cpu.weapon
+                        .tick(&spec, input.weapon, 1. / TICKS_PER_SECOND as f32);
+                    if cpu.weapon.shots_fired != before {
+                        fired.push(tick);
+                    }
+                }
+                let expected: Vec<_> = [reaction, reaction + interval]
+                    .into_iter()
+                    .flat_map(|start| offsets.iter().map(move |dt| start + dt))
+                    .collect();
+                assert_eq!(fired, expected, "{kind:?} {level:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn cover_breaks_the_burst_and_restarts_the_reaction_time() {
+        let (mut pilot, players, mut world) = training();
+        let cpu = &players[1];
+        let target = &players[0];
+        let shoot = |pilot: &mut Pilot, world: &CollisionWorld| {
+            pilot.input(cpu, target, world, CpuLevel::Hard).weapon
+        };
+        for _ in 0..41 {
+            shoot(&mut pilot, &world);
+        }
+        assert!(shoot(&mut pilot, &world).trigger_held);
+        assert_eq!(pilot.last_seen, Some(Pilot::aim_at(target)));
+        world.boxes.push(Aabb::from_min_max(
+            Vec3::new(-0.4, 0., -3.5),
+            Vec3::new(0.4, 3., -2.5),
+        ));
+        assert!(!shoot(&mut pilot, &world).trigger_held);
+        world.boxes.clear();
+        for _ in 0..41 {
+            let weapon = shoot(&mut pilot, &world);
+            assert!(!weapon.trigger_pressed && !weapon.trigger_held);
+        }
+        assert!(shoot(&mut pilot, &world).trigger_pressed);
+    }
+
+    #[test]
+    fn cpu_never_resumes_a_cancelled_burst() {
+        let (mut pilot, players, world) = training();
+        let mut target = players[0].clone();
+        let mut cpu = players[1].clone();
+        let mut next = |cpu: &Fighter, target: &Fighter| {
+            pilot.input(cpu, target, &world, CpuLevel::Hard).weapon
+        };
+        for _ in 0..41 {
+            assert!(!next(&cpu, &target).trigger_held);
+        }
+        assert!(next(&cpu, &target).trigger_held);
+        target.shield_ticks = 1;
+        assert!(!next(&cpu, &target).trigger_held);
+        target.shield_ticks = 0;
+        for _ in 0..32 {
+            let input = next(&cpu, &target);
+            assert!(!input.trigger_pressed && !input.trigger_held);
+        }
+        assert!(next(&cpu, &target).trigger_held);
+        cpu.health = 0;
+        assert!(!next(&cpu, &target).trigger_held);
+        cpu.health = 100;
+        assert!(!next(&cpu, &target).trigger_held);
+    }
+
+    #[test]
+    fn swapping_teams_preserves_reaction_and_respawning_cannot_sync_teammates() {
+        let (pilot, players, world) = training();
+        let first_shot = |seat, target, ticks| {
+            let mut lineup = vec![players[2].clone(); 4];
+            lineup[seat] = players[1].clone();
+            lineup[target] = players[0].clone();
+            lineup[relative_seat(seat, 2)] = players[3].clone();
+            let mut bot = pilot.clone();
+            // 片方だけが復活したときは、生存してからの刻みが異なる。
+            bot.ticks = ticks;
+            (1..=60)
+                .find(|_| {
+                    bot.team_input(seat, &lineup, &world, CpuLevel::Hard)
+                        .weapon
+                        .trigger_pressed
+                })
+                .unwrap()
+        };
+        for (seat, target) in [(0, 1), (0, 3), (2, 1), (2, 3)] {
+            assert_eq!(
+                first_shot(seat, target, 0),
+                first_shot(seat ^ 1, target ^ 1, 0)
+            );
+        }
+        assert_ne!(first_shot(0, 1, 100), first_shot(2, 1, 108));
+        for target in [1, 3] {
+            let mut starts = (0..=18).map(|tick| first_shot(0, target, tick));
+            let teammate_starts = (0..=18)
+                .map(|tick| first_shot(2, target, tick))
+                .collect::<Vec<_>>();
+            assert!(starts.all(|tick| !teammate_starts.contains(&tick)));
+        }
     }
 
     #[test]
