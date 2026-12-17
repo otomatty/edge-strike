@@ -71,13 +71,10 @@ pub(super) struct Carry {
 }
 
 impl Carry {
-    pub fn hold(self, sample: Sample, pose: &mut Pose) {
+    pub fn hold(self, sample: Sample, pose: &Pose) -> [Limb; 2] {
         let fit = FIT[sample.side];
         let chest = pose[CHEST];
-        let shoulders = SIDES.map(|side| {
-            let offset = REST[side.upper] - REST[CHEST];
-            chest.transform_point(offset.with_x(offset.x * fit.shoulder))
-        });
+        let shoulders = SIDES.map(|side| side.shoulder(chest, fit));
         let center = (shoulders[0] + shoulders[1]) * 0.5;
         let Self {
             fold,
@@ -121,37 +118,28 @@ impl Carry {
             grip += Vec3::new(-0.062, 0., -0.155) * aim * (1. - fold);
         }
         // 上下を見る時や足が地面を離れた時にも、腕を伸ばし切る手前で全体を引き戻す。
-        let [left, right] = SIDES;
+        let left = SIDES[0];
         let reach = REST[left.upper].y - REST[left.wrist].y - 0.005;
         for (shoulder, hand) in [(shoulders[1], GRIP), (shoulders[0], handhold)] {
             let offset = grip + rotation * hand - shoulder;
             grip += offset.clamp_length_max(reach) - offset;
         }
         let pole = 0.64 + 0.19 * sprint + 0.18 * airborne + 0.57 * sample.crouch;
-        for (i, side, hand, direction) in [
+        [
             (
-                0,
-                left,
                 handhold,
                 Vec3::new(-pole - 0.81 * fold, -1. + 0.39 * fold, 0.24 - 0.32 * fold),
             ),
             (
-                1,
-                right,
                 GRIP,
                 Vec3::new(pole + 0.24 + 0.24 * aim + 0.46 * fold, -0.92, 0.67),
             ),
-        ] {
-            let wrist = Transform::from_translation(grip + rotation * hand).with_rotation(rotation);
-            solve_limb(
-                pose,
-                [side.upper, side.elbow, side.wrist],
-                shoulders[i],
-                wrist,
-                direction,
-                Quat::IDENTITY,
-            );
-        }
+        ]
+        .map(|(hand, pole)| Limb {
+            target: Transform::from_translation(grip + rotation * hand).with_rotation(rotation),
+            pole,
+            twist: Quat::IDENTITY,
+        })
     }
 }
 

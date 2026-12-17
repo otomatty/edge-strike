@@ -205,21 +205,17 @@ impl Gait {
                     0.05 + 0.95 * ease(blink / 0.096) * (1. - 0.64 * flinch),
                     1.,
                 ));
-        for (side, foot) in SIDES.into_iter().zip(feet) {
-            let s = side.sign;
-            let hip = pelvis + hips * (REST[side.thigh] - REST[HIPS]);
+        let mut legs = std::array::from_fn(|i| {
+            let s = SIDES[i].sign;
             let outward =
                 Quat::from_rotation_y(twist - s * (0.14 + crouch * (0.21 + 0.11 * moving)));
-            solve_limb(
-                &mut joints,
-                [side.thigh, side.knee, side.ankle],
-                hip,
-                foot,
-                outward * Vec3::NEG_Z,
-                outward,
-            );
-        }
-        Carry {
+            Limb {
+                target: feet[i],
+                pole: outward * Vec3::NEG_Z,
+                twist: outward,
+            }
+        });
+        let mut arms = Carry {
             fold,
             aim: self.tension,
             sway,
@@ -227,8 +223,26 @@ impl Gait {
             airborne: self.airborne,
             breath,
         }
-        .hold(sample, &mut joints);
-        super::tactics::pose(&mut joints, sample, self.phase, self.vault);
+        .hold(sample, &joints);
+        super::tactics::pose(
+            &mut joints,
+            sample,
+            self.phase,
+            self.vault,
+            &mut legs,
+            &mut arms,
+        );
+        for ((side, leg), arm) in SIDES.into_iter().zip(legs).zip(arms) {
+            let hip = joints[HIPS].transform_point(REST[side.thigh] - REST[HIPS]);
+            let shoulder = side.shoulder(joints[CHEST], fit);
+            solve_limb(&mut joints, [side.thigh, side.knee, side.ankle], hip, leg);
+            solve_limb(
+                &mut joints,
+                [side.upper, side.elbow, side.wrist],
+                shoulder,
+                arm,
+            );
+        }
         joints
     }
 }

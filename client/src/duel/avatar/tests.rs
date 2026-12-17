@@ -769,3 +769,82 @@ fn crawl_vault_and_fall_are_articulated_and_respawn_starts_clean() {
     assert!(tactics::visible(0));
     assert_eq!(tactics::fall(0, 0.8), 0.);
 }
+
+#[test]
+fn torso_and_neck_stay_connected_as_the_knees_and_elbows_fold() {
+    use rig::CHEST;
+    let world = CollisionWorld::default();
+    let spine = REST[CHEST].distance(REST[HIPS]);
+    // 端点だけでは腰と胸の時間差による伸縮や、動き始めの肘の跳びを検出できない。
+    let check = |sample: &dyn Fn(f32) -> Sample| {
+        let mut gait = Gait::default();
+        let mut previous = gait.update(sample(0.), 0., &world);
+        for frame in 1..=120 {
+            let pose = gait.update(sample(frame as f32 / 120.), 1. / 120., &world);
+            let length = pose[HIPS].translation.distance(pose[CHEST].translation);
+            let neck = pose[CHEST].transform_point(REST[HEAD] - REST[CHEST]);
+            assert!((length - spine).abs() < 0.001, "腰から胸 {frame} {length}");
+            assert!(neck.distance(pose[HEAD].translation) < 0.001, "首 {frame}");
+            for (i, (before, after)) in previous.iter().zip(&pose).enumerate() {
+                let step = before.translation.distance(after.translation);
+                assert!(step < 0.08, "関節 {i} 段階 {frame} 移動 {step}");
+                assert!(after.translation.y > 0., "床下の関節 {i} 段階 {frame}");
+                assert!(after.rotation.is_normalized());
+            }
+            previous = pose;
+        }
+    };
+    for side in 0..2 {
+        let base = standing(side);
+        check(&|fall| Sample { fall, ..base });
+        for loadout in edge_shared::weapon::WeaponKind::ALL {
+            let moving = Sample {
+                loadout,
+                crouch: 1.,
+                velocity: Vec3::X * 1.15,
+                ..base
+            };
+            check(&|prone| Sample {
+                prone,
+                position: moving.velocity * prone,
+                ..moving
+            });
+            check(&|fall| Sample { fall, ..moving });
+            check(&|fall| Sample {
+                fall,
+                prone: 1.,
+                reload: 0.5,
+                ..moving
+            });
+            check(&|reload| Sample {
+                loadout,
+                reload,
+                ..base
+            });
+        }
+    }
+}
+
+#[test]
+fn unreachable_targets_do_not_stretch_or_collapse_the_forearm() {
+    let mut pose = rig::rest_pose();
+    let arm = SIDES[1];
+    let chain = [arm.upper, arm.elbow, arm.wrist];
+    let start = REST[arm.upper];
+    for goal in [start, start + Vec3::X * 2.] {
+        rig::solve_limb(
+            &mut pose,
+            chain,
+            start,
+            rig::Limb {
+                target: Transform::from_translation(goal),
+                pole: Vec3::Z,
+                twist: Quat::IDENTITY,
+            },
+        );
+        for [a, b] in [[arm.upper, arm.elbow], [arm.elbow, arm.wrist]] {
+            let actual = pose[a].translation.distance(pose[b].translation);
+            assert!((actual - REST[a].distance(REST[b])).abs() < 0.001);
+        }
+    }
+}
