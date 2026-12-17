@@ -417,6 +417,11 @@ fn draw(
                     }
                     Some(Status::Interrupted) => "NO MATCH DATA   /   REJOIN TO RETRY".into(),
                     Some(Status::Abandoned) => "PLAYER LEFT OR TIMED OUT".into(),
+                    _ if !duel.recent_scores().is_empty() => format!(
+                        "{}\n\nRECENT POINTS    /    TIME LEFT\n{}",
+                        duel_hud::scores(duel),
+                        duel.recent_scores(),
+                    ),
                     _ => duel_hud::scores(duel),
                 },
                 (_, Some(first)) => format!("P1   {first:02}      /      P2   {:02}", round.score),

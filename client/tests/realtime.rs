@@ -16,6 +16,7 @@ use edge_client::{
     round::{Round, RoundPlugin, Screen},
     settings::Cli,
 };
+use edge_shared::duel::SCORE_LIMIT;
 use std::time::{Duration, Instant};
 
 fn app(name: &str) -> App {
@@ -225,13 +226,22 @@ fn two_desktops_join_move_respawn_and_see_opposite_results() {
     let start = Instant::now();
     let mut saw_respawn = false;
     let mut saw_down = false;
+    let mut home = Vec::new();
+    let mut away = Vec::new();
     while start.elapsed() < Duration::from_secs(75) {
-        for (client, first) in [(&mut one, true), (&mut two, false)] {
+        for (client, first, changes) in [(&mut one, true, &mut home), (&mut two, false, &mut away)]
+        {
             assert!(!status(client).failed(), "中断 {:?}", status(client));
             if status(client) == Status::Playing {
                 control(client, first);
             }
             client.update();
+            // 端末ごとに状態を受け取った時刻が異なる。表示とは別に、その端末が見た確定得点を控える。
+            let game = &round(client).duel().unwrap().game;
+            let scores = game.fighters().each_ref().map(|f| f.score);
+            if scores != changes.last().map_or([0, 0], |(_, last)| *last) {
+                changes.push((game.seconds(), scores));
+            }
         }
         let me = &round(&two).duel().unwrap().game.fighters()[0];
         saw_down |= !me.alive();
@@ -246,20 +256,31 @@ fn two_desktops_join_move_respawn_and_see_opposite_results() {
         "復活を確認できませんでした。試合の最終状態 {:?}",
         round(&one).duel().unwrap().game.fighters()
     );
-    for (app, outcome, scores) in [(&one, "VICTORY", [5, 0]), (&two, "DEFEAT", [0, 5])] {
+    // 実時間で進む対戦は、先取点に届く前に時間切れで決着することもある。
+    let game = &round(&one).duel().unwrap().game;
+    let points = game.fighters()[0].score;
+    assert!((1..=SCORE_LIMIT).contains(&points));
+    if game.seconds() > 0 {
+        assert_eq!(points, SCORE_LIMIT);
+    }
+    for (app, outcome, scores, scorer, changes) in [
+        (&one, "VICTORY", [points, 0], "YOU > RIVAL", home),
+        (&two, "DEFEAT", [0, points], "RIVAL > YOU", away),
+    ] {
         assert_eq!(status(app), Status::Finished);
         assert_eq!(round(app).screen, Screen::Results);
         assert_eq!(round(app).outcome(), outcome);
-        assert_eq!(
-            round(app)
-                .duel()
-                .unwrap()
-                .game
-                .fighters()
-                .each_ref()
-                .map(|f| f.score),
-            scores
-        );
+        let session = round(app).duel().unwrap();
+        assert_eq!(session.game.seconds(), game.seconds());
+        assert_eq!(session.game.fighters().each_ref().map(|f| f.score), scores);
+        let expected = changes
+            .iter()
+            .rev()
+            .take(3)
+            .map(|(t, [a, b])| format!("{}:{:02}   {scorer}   {a}-{b}", t / 60, t % 60))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(session.recent_scores(), expected);
         assert!(!app.world().resource::<CursorGrab>().0);
     }
 }
