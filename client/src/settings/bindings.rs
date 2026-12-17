@@ -13,10 +13,11 @@ pub enum Control {
     Sprint,
     Crouch,
     Reload,
+    Prone,
 }
 
 impl Control {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Forward,
         Self::Back,
         Self::Left,
@@ -25,6 +26,7 @@ impl Control {
         Self::Sprint,
         Self::Crouch,
         Self::Reload,
+        Self::Prone,
     ];
 
     pub(crate) fn title(self) -> &'static str {
@@ -37,6 +39,7 @@ impl Control {
             Self::Sprint => "SPRINT",
             Self::Crouch => "CROUCH",
             Self::Reload => "RELOAD",
+            Self::Prone => "PRONE",
         }
     }
 }
@@ -49,7 +52,17 @@ pub struct Bindings([KeyCode; Control::ALL.len()]);
 
 impl Default for Bindings {
     fn default() -> Self {
-        Self([KeyW, KeyS, KeyA, KeyD, Space, ShiftLeft, ControlLeft, KeyR])
+        Self([
+            KeyW,
+            KeyS,
+            KeyA,
+            KeyD,
+            Space,
+            ShiftLeft,
+            ControlLeft,
+            KeyR,
+            KeyZ,
+        ])
     }
 }
 
@@ -124,12 +137,21 @@ impl TryFrom<Names> for Bindings {
 
     fn try_from(names: Names) -> Result<Self, Self::Error> {
         let mut bindings = Self::default();
+        let legacy = !names.contains_key(&Control::Prone);
         for (control, name) in names {
             let &(key, _) = KEYS
                 .iter()
                 .find(|(_, label)| name == *label)
                 .ok_or("割り当てに使えないキーです")?;
             bindings.0[control as usize] = key;
+        }
+        // 旧版で Z を使っていた場合、既存の割り当てを保って空きキーを選ぶ。
+        if legacy && bindings.0[..Control::Prone as usize].contains(&KeyZ) {
+            bindings.0[Control::Prone as usize] =
+                [KeyX, KeyV, KeyB, KeyG, KeyH, KeyQ, KeyE, KeyF, KeyT]
+                    .into_iter()
+                    .find(|k| !bindings.0.contains(k))
+                    .ok_or("伏せに使えるキーがありません")?;
         }
         for (i, code) in bindings.0.iter().enumerate() {
             if bindings.0[..i].contains(code) {
@@ -152,6 +174,18 @@ impl From<Bindings> for Names {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adding_prone_preserves_existing_z_bindings() {
+        let keys: Bindings = ron::from_str(r#"{Forward:"Z", Reload:"X"}"#).unwrap();
+        assert_eq!(keys.key(Control::Forward), KeyZ);
+        assert_eq!(keys.key(Control::Reload), KeyX);
+        assert_eq!(keys.key(Control::Prone), KeyV);
+        assert_eq!(
+            ron::from_str::<Bindings>(&ron::to_string(&keys).unwrap()).unwrap(),
+            keys
+        );
+    }
 
     #[test]
     fn conflicting_keys_swap_and_reserved_keys_do_not_change_anything() {

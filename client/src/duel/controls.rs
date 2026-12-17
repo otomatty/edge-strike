@@ -79,6 +79,7 @@ pub(crate) fn collect_second(
     input.movement.right = movement.x;
     input.movement.sprint = sprint;
     input.movement.crouch = held(KeyM, Pad::East);
+    input.movement.prone = held(Comma, Pad::RightThumb);
     input.movement.jump |= pressed(KeyN, Pad::South);
     input.weapon.trigger_held = held(KeyU, Pad::RightTrigger2);
     input.weapon.trigger_pressed |= pressed(KeyU, Pad::RightTrigger2);

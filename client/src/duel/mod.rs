@@ -191,6 +191,7 @@ pub(crate) fn advance_duel(
             right: first.right,
             sprint: first.sprint,
             crouch: first.crouch,
+            prone: first.prone,
             jump: std::mem::take(&mut first.jump_pressed),
             yaw: look.yaw,
             pitch: look.pitch,

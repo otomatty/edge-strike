@@ -45,7 +45,10 @@ pub(crate) fn aim(
     grab: Res<CursorGrab>,
     first: Res<PlayerIntent>,
     second: Res<SecondInput>,
-    weapon: Res<Weapon>,
+    (weapon, body): (
+        Res<Weapon>,
+        Single<&crate::player::SimState, With<crate::player::Player>>,
+    ),
     mut sights: ResMut<Sights>,
 ) {
     let duel = round.duel();
@@ -65,9 +68,9 @@ pub(crate) fn aim(
                 sights.0[i] = 0.;
                 continue;
             }
-            pilot.weapon.reload_remaining.is_none()
+            pilot.weapon.reload_remaining.is_none() && !pilot.body.vaulting
         } else {
-            i == 0 && weapon.state.reload_remaining.is_none()
+            i == 0 && weapon.state.reload_remaining.is_none() && !body.current.vaulting
         };
         sights.advance(i, held && available, time.delta_secs());
     }

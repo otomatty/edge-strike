@@ -137,7 +137,30 @@ fn contact(ray: &Ray, other: &Fighter, world: &CollisionWorld, tuning: &MoveTuni
     if !other.alive() || other.shield_ticks != 0 {
         return None;
     }
-    body_contact(ray, &other.body, world, tuning)
+    let torso = body_contact(ray, &other.body, world, tuning);
+    if !other.body.prone || other.body.eye_height > 0.65 {
+        return torso;
+    }
+    // 伏せた脚が立位の移動用の箱から後ろへ伸びる。壁の反対側に
+    // 突き出した部分を狙えてしまわないよう、腰からの見通しも確かめる。
+    let back = -Ray::from_yaw_pitch(Vec3::ZERO, other.yaw, 0.).dir;
+    let right = Vec3::Y.cross(back);
+    let hip = other.body.position + Vec3::Y * 0.17;
+    let mut nearest = torso;
+    for side in [-1., 1.] {
+        let leg = hit::Capsule {
+            a: hip + back * 0.25 + right * side * 0.10,
+            b: hip + back * 1.10 + right * side * 0.23 - Vec3::Y * 0.05,
+            radius: 0.116,
+        };
+        if let Some(d) = hit::ray_capsule(ray, &leg, nearest.unwrap_or(SPEC.max_range))
+            && !blocked(ray, d, world)
+            && clear_path(hip, ray.origin + ray.dir * d, world)
+        {
+            nearest = Some(d);
+        }
+    }
+    nearest
 }
 
 /// サーバーの配置確認でも対戦画面と同じ遮蔽物、立位、しゃがみを使う。
@@ -319,6 +342,32 @@ mod tests {
             &CollisionWorld::default(),
             &MoveTuning::DEFAULT,
         )
+    }
+
+    #[test]
+    fn prone_legs_follow_yaw_and_a_wall_cannot_expose_them() {
+        let tuning = MoveTuning::DEFAULT;
+        let mut world = CollisionWorld::default();
+        let mut target = duel().fighters()[0].clone();
+        target.body.position = Vec3::ZERO;
+        target.body.prone = true;
+        target.body.eye_height = movement::PRONE_EYE;
+        target.yaw = 0.;
+        let ray = Ray::new(Vec3::new(2., 0.15, 0.88), Vec3::NEG_X).unwrap();
+        assert!(contact(&ray, &target, &world, &tuning).is_some());
+        let high = Ray {
+            origin: ray.origin.with_y(1.4),
+            ..ray
+        };
+        assert_eq!(contact(&high, &target, &world, &tuning), None);
+        target.yaw = PI;
+        assert_eq!(contact(&ray, &target, &world, &tuning), None);
+        target.yaw = 0.;
+        world.boxes.push(Aabb::from_min_max(
+            Vec3::new(-2., 0., 0.42),
+            Vec3::new(2., 1., 0.62),
+        ));
+        assert_eq!(contact(&ray, &target, &world, &tuning), None);
     }
 
     #[test]

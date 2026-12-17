@@ -224,6 +224,10 @@ pub(super) fn update(
                     "RELOADING"
                 } else if pilot.weapon.magazine == 0 && pilot.weapon.reserve == 0 {
                     "EMPTY"
+                } else if pilot.body.prone {
+                    "PRONE"
+                } else if pilot.body.vaulting {
+                    "VAULT"
                 } else {
                     ""
                 };

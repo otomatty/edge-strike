@@ -1,4 +1,4 @@
-//! 上層のある 4 地区を共有する通信対戦専用の v4。計測用 v0 の Hello / Welcome と Ping / Pong を共用。
+//! 伏せと乗り越えを共有する通信対戦専用の v5。計測用 v0 の Hello / Welcome と Ping / Pong を共用。
 use super::{DecodeError, Reader, check_len};
 use crate::{
     duel::{
@@ -11,7 +11,7 @@ use crate::{
 use glam::Vec3;
 
 // 地形は通信せず双方で生成する。旧マップの端末とは接続しない。
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 const COMMAND: u8 = 0x04;
 const STATE: u8 = 0x84;
 pub const COMMAND_LEN: usize = 25;
@@ -68,7 +68,12 @@ impl Command {
         for number in [m.forward, m.right, m.yaw, m.pitch] {
             out.extend(number.to_le_bytes());
         }
-        out.push(u8::from(m.sprint) | u8::from(m.crouch) << 1 | u8::from(self.held) << 2);
+        out.push(
+            u8::from(m.sprint)
+                | u8::from(m.crouch) << 1
+                | u8::from(self.held) << 2
+                | u8::from(m.prone) << 3,
+        );
         out.extend(self.presses);
         out
     }
@@ -81,7 +86,7 @@ impl Command {
         let yaw = input.f32()?;
         let pitch = input.f32()?;
         let flags = input.u8()?;
-        if seq == 0 || flags & !7 != 0 || forward.abs() > 1.0 || right.abs() > 1.0 {
+        if seq == 0 || flags & !15 != 0 || forward.abs() > 1.0 || right.abs() > 1.0 {
             return Err(DecodeError::InvalidDuel);
         }
         Ok(Self {
@@ -93,6 +98,7 @@ impl Command {
                 pitch,
                 sprint: flags & 1 != 0,
                 crouch: flags & 2 != 0,
+                prone: flags & 8 != 0,
                 jump: false,
             },
             held: flags & 4 != 0,
@@ -223,7 +229,9 @@ fn write_fighter(out: &mut Vec<u8>, fighter: &Fighter) {
         u8::from(body.on_ground)
             | u8::from(body.crouching) << 1
             | u8::from(w.trigger_was_held) << 2
-            | u8::from(w.reload_remaining.is_some()) << 3,
+            | u8::from(w.reload_remaining.is_some()) << 3
+            | u8::from(body.prone) << 4
+            | u8::from(body.vaulting) << 5,
     );
     for x in body
         .position
@@ -263,6 +271,8 @@ fn read_fighter(input: &mut Reader<'_>) -> Result<Fighter, DecodeError> {
         eye_height: input.f32()?,
         on_ground: flags & 1 != 0,
         crouching: flags & 2 != 0,
+        prone: flags & 16 != 0,
+        vaulting: flags & 32 != 0,
     };
     let yaw = input.f32()?;
     let pitch = input.f32()?;
@@ -290,7 +300,9 @@ fn read_fighter(input: &mut Reader<'_>) -> Result<Fighter, DecodeError> {
         shield_ticks: input.u32()?,
     };
     let spec = WeaponSpec::KESTREL;
-    if flags & !15 != 0
+    if flags & !63 != 0
+        || (body.prone && body.crouching)
+        || (body.vaulting && (body.on_ground || body.prone || body.crouching))
         || fighter.weapon.magazine > spec.magazine_size
         || fighter.weapon.reserve > spec.reserve_ammo
         || fighter.health > MAX_HEALTH

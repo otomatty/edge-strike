@@ -375,5 +375,31 @@ fn each_district_pairs_only_with_the_same_map_and_preserves_the_first_seat() {
             assert_eq!(session.arena, arena);
             assert_eq!(session.game.fighters()[0].body.position, spawn.position);
         }
+        // 予測側とサーバーから相手の姿勢を受け取る側で伏せ・解除の結果が一致する。
+        for held in [true, false] {
+            press(&mut first, KeyCode::KeyZ, held);
+            let expected = if held {
+                edge_shared::movement::PRONE_EYE
+            } else {
+                edge_shared::movement::MoveTuning::DEFAULT.standing_eye_height
+            };
+            let start = Instant::now();
+            loop {
+                first.update();
+                second.update();
+                let body = |app: &App, i: usize| round(app).duel().unwrap().game.fighters()[i].body;
+                if [body(&first, 0), body(&second, 1)]
+                    .iter()
+                    .all(|b| b.prone == held && b.eye_height == expected)
+                {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(4),
+                    "{arena:?} prone={held}"
+                );
+                std::thread::sleep(Duration::from_millis(16));
+            }
+        }
     }
 }

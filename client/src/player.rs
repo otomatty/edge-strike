@@ -110,6 +110,7 @@ pub(crate) fn advance_player(
         jump: mem::take(&mut intent.jump_pressed),
         sprint: intent.sprint,
         crouch: intent.crouch,
+        prone: intent.prone,
         yaw: look.yaw,
         pitch: look.pitch,
     };
@@ -160,7 +161,7 @@ pub(crate) fn spawn_camera(mut commands: Commands, settings: Res<Settings>) {
     ));
 }
 
-fn present_camera(
+pub(crate) fn present_camera(
     mut camera: Single<&mut Transform, (With<PlayerCamera>, Without<Player>)>,
     player: Single<(&Transform, &SimState), With<Player>>,
     fixed: Res<Time<Fixed>>,

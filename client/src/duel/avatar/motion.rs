@@ -20,6 +20,10 @@ pub(super) struct Sample {
     pub grounded: bool,
     pub flinch: f32,
     pub active: bool,
+    pub prone: f32,
+    pub vaulting: bool,
+    pub fall: f32,
+    pub reload: f32,
 }
 
 #[derive(Default)]
@@ -30,6 +34,7 @@ pub(super) struct Gait {
     travel: Vec3,
     airborne: f32,
     tension: f32,
+    vault: f32,
 }
 
 impl Gait {
@@ -44,6 +49,7 @@ impl Gait {
             }
             let weight = 1.0 - (-18. * dt).exp();
             self.travel = self.travel.lerp(velocity, weight);
+            self.vault += (f32::from(sample.vaulting) - self.vault) * weight;
             // 動作の始めには素早く腕を引き上げ、終わったら緩やかに戻す。
             let rate = if sample.active { 22. } else { 3.8 };
             self.tension += (f32::from(sample.active) - self.tension) * (1. - (-rate * dt).exp());
@@ -51,6 +57,7 @@ impl Gait {
         } else {
             self.phase = 0.;
             self.travel = velocity;
+            self.vault = f32::from(sample.vaulting);
             self.tension = f32::from(sample.active);
             self.airborne = f32::from(!sample.grounded);
         }
@@ -66,6 +73,7 @@ impl Gait {
         let heading = facing.inverse() * self.travel.normalize_or_zero();
         let moving = (speed / 1.65).min(1.);
         let run = (speed / 7.).min(1.);
+        let sprint = ease((speed - 4.8) / 2.2) * (1. - self.airborne);
         let fit = FIT[sample.side];
         let crouch = sample.crouch;
         let backward = heading.z.max(0.);
@@ -76,9 +84,11 @@ impl Gait {
         let idle = 1. - moving;
         let flinch = sample.flinch;
         let flex = self.tension * (1. - 0.55 * run) * (1. - 0.45 * crouch);
-        let lean =
-            0.11 + 0.36 * crouch + run * 0.19 - sample.pitch * 0.11 + breath * 0.009 + 0.08 * flex
-                - 0.11 * flinch;
+        let lean = 0.11 + 0.14 * sprint + 0.25 * self.vault + 0.36 * crouch + run * 0.19
+            - sample.pitch * 0.11
+            + breath * 0.009
+            + 0.08 * flex
+            - 0.11 * flinch;
         // 斜め後ろへ下がる時は、進行方向に背を向けて歩く。
         let twist =
             -heading.x * (0.99 - 1.86 * ease(backward / 0.83)) * moving - 0.3 * idle * fit.stance;
@@ -158,6 +168,8 @@ impl Gait {
                 ),
                 self.airborne,
             );
+            let tucked = Vec3::new(0.17 * side.sign, 0.53 + 0.08 * side.sign, -0.29 * side.sign);
+            offset = offset.lerp(tucked, self.vault);
             let hip = hips * (REST[side.thigh] - REST[HIPS]);
             let length = REST[side.thigh].y - ankle - 0.001;
             let across = (offset - pelvis - hip).xz().length_squared();
@@ -215,6 +227,7 @@ impl Gait {
             breath,
         }
         .hold(sample, &mut joints);
+        super::tactics::pose(&mut joints, sample, self.phase, self.vault);
         joints
     }
 }

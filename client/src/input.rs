@@ -29,6 +29,7 @@ pub struct PlayerIntent {
     pub sprint: bool,
     pub aim: bool,
     pub crouch: bool,
+    pub prone: bool,
     pub jump_pressed: bool,
     pub fire_held: bool,
     pub fire_pressed: bool,
@@ -91,6 +92,7 @@ fn collect_input(
     intent.right = key_axis(&keys, binding.key(Right), binding.key(Left));
     intent.aim = mouse.pressed(MouseButton::Right);
     intent.sprint = !intent.aim && keys.pressed(binding.key(Sprint));
+    intent.prone = keys.pressed(binding.key(Prone));
     intent.crouch = keys.pressed(binding.key(Crouch))
         || (binding.use_crouch_alias() && keys.pressed(KeyCode::KeyC));
     intent.jump_pressed |= keys.just_pressed(binding.key(Jump));
