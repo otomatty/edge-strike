@@ -23,16 +23,20 @@ jobs:
           persist-credentials: false
       - name: 配布対象と破損時の動作をテストする
         run: python -m unittest discover -s tools/desktop -v
-      - name: Linux の開発用ライブラリを導入する
+      - name: Linux の開発用ライブラリと仮想画面を導入する
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
+          sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config \
+            xvfb xauth xdotool imagemagick libxkbcommon-x11-0 libxi6 libxcursor1 libxrandr2 \
+            libvulkan1 mesa-vulkan-drivers
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked -p edge-client
       - name: ゲームと素材をまとめて展開後の起動を確認する
-        run: python tools/desktop/package.py target/release/${{ matrix.binary }} edge-strike-${{ runner.os }}.zip --smoke-test
+        run: >-
+          python tools/desktop/package.py target/release/${{ matrix.binary }}
+          edge-strike-${{ runner.os }}.zip --window-test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: edge-strike-${{ runner.os }}.zip
