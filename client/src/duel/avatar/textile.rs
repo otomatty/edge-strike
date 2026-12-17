@@ -1,4 +1,4 @@
-//! 迷彩、織り地、塗装を1枚にまとめる。頭や手は白い領域を使い、顔に模様を乗せない。
+//! 迷彩、織り地、塗装を1枚にまとめる。肌とレンズは模様を持たず、光沢だけ変える。
 use bevy::{
     asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
@@ -13,23 +13,29 @@ pub(super) enum Surface {
     #[default]
     Plain,
     Camo,
+    Knit,
     Webbing,
     Shell,
+    Lens,
 }
 
 impl Surface {
     /// U は横に繰り返し、V は部材ごとに寸法を合わせ、模様の境界に余白をとる。
     pub fn project(self, positions: &[[f32; 3]], out: &mut Vec<[f32; 2]>) {
         let (first, height, repeat) = match self {
-            Self::Plain => {
-                out.resize(out.len() + positions.len(), [0.5, 0.9375]);
+            Self::Plain | Self::Lens => {
+                let y = if self == Self::Lens { 504. } else { 480. };
+                out.resize(out.len() + positions.len(), [0.5, y / SIZE as f32]);
                 return;
             }
             Self::Camo => (0., 256., 570.),
             Self::Webbing => (256., 128., 325.),
+            Self::Knit => (256., 128., 390.),
             Self::Shell => (384., 64., 460.),
         };
-        let vertical = |p: &[f32; 3]| p[1] - p[2] * 0.31;
+        // 頭と襟は円筒に沿わせ、耳の下で折り返す。正面の鼻や頬で柄が潰れない。
+        let knit = self == Self::Knit;
+        let vertical = |p: &[f32; 3]| if knit { p[1] } else { p[1] - p[2] * 0.31 };
         let (lo, hi) = positions
             .iter()
             .map(vertical)
@@ -37,7 +43,11 @@ impl Surface {
         let scale = ((height - 16.) / (hi - lo).max(1.)).min(SIZE as f32 / repeat);
         out.extend(positions.iter().map(|p| {
             [
-                (p[0] + 0.82 * p[2]) / repeat,
+                if knit {
+                    95. * p[0].atan2(p[2].abs()) / repeat
+                } else {
+                    (p[0] + 0.82 * p[2]) / repeat
+                },
                 (first + 0.5 * height + (vertical(p) - (hi + lo) * 0.5) * scale) / SIZE as f32,
             ]
         }));
@@ -77,22 +87,63 @@ fn texel(x: usize, y: usize) -> [u8; 4] {
             };
             (tone, weave + grain / 9)
         }
-        256..384 => (
-            [153, 155, 155],
-            weave * 2 + grain / 5 + ((x + y / 3) % 5) as u32 * 3,
-        ),
-        384..448 => {
-            let wear = if noise((x + y * 4) / 8, y, 23) > 250 {
-                36
+        256..384 => {
+            // 綾織りの畝に沿う太い糸と、縫い目よりも小さい毛羽立ち。
+            let strand = (x + y * 2) % 8;
+            let twill = [0, 14, 38, 43, 31, 18, 9, 3][strand];
+            let nap = noise(x / 4, y / 3, 31) / 5;
+            let check = if x % 16 < 2 || y.is_multiple_of(10) {
+                33
             } else {
                 0
             };
-            ([197, 197, 196], grain / 12 + wear)
+            ([98, 100, 99], twill + nap + check + weave + grain / 3)
+        }
+        384..448 => {
+            // 塗装のまだらと、斜めに擦った細い傷。
+            let streak = noise(((x + 4 * y) % SIZE) / 8, y, 23);
+            let wear = if streak > 248 {
+                52
+            } else if streak < 6 {
+                0
+            } else {
+                24
+            };
+            let grain = grain / 5 + noise(x / 4, y / 2, 47) / 10;
+            let stain = noise(x / 16, y / 7, 29) / 8;
+            ([125, 126, 124], grain + wear + stain)
         }
         _ => return [255; 4],
     };
     let [r, g, b] = base.map(|v: u32| (v + mix).min(255) as u8);
     [r, g, b, 255]
+}
+
+/// 布と光沢面の境界は模様と同じ V 座標を使う。1列だけ持ち、同じスキンのまま描く。
+pub(super) fn finish_map() -> Image {
+    let pixels = (0..32)
+        .flat_map(|row| {
+            let (roughness, metal) = match row {
+                24..28 => (164, 0), // 塗装した外装
+                31 => (62, 68),     // コーティングした防塵レンズ
+                _ => (207, 0),
+            };
+            [255, roughness, metal, 255]
+        })
+        .collect();
+    let mut image = Image::new(
+        Extent3d {
+            width: 1,
+            height: 32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::nearest();
+    image
 }
 
 /// 線形色で縮小してからGPUへ渡す。遠くで細かい格子がちらつくのを抑える。
