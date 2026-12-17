@@ -224,7 +224,7 @@ pub fn step(
             if !crouching
                 && input.sprint
                 && input.forward > 0.5
-                && let Some(height) = traversal::ledge(position, input.yaw, body, world)
+                && let Some(height) = traversal::ledge(position, input, body, world)
             {
                 vaulting = true;
                 jump.max((2. * gravity * (height + 0.16)).sqrt())
@@ -344,6 +344,15 @@ fn advance_eye_height(
     }
 }
 
+fn direction(input: &MoveInput, forward: f32, right: f32) -> Vec3 {
+    let (sin, cos) = sin_cos(finite_or(input.yaw, 0.0));
+    Vec3::new(
+        right * cos - forward * sin,
+        0.,
+        -forward * cos - right * sin,
+    )
+}
+
 fn update_horizontal(
     velocity: &mut Vec3,
     input: &MoveInput,
@@ -370,9 +379,8 @@ fn update_horizontal(
     } else {
         nonnegative_or(tuning.walk_speed, defaults.walk_speed)
     };
-    let (sin, cos) = sin_cos(finite_or(input.yaw, 0.0));
-    let direction_x = right * cos - forward * sin;
-    let direction_z = -forward * cos - right * sin;
+    let direction = direction(input, forward, right);
+    let (direction_x, direction_z) = (direction.x, direction.z);
     let direction_length = (direction_x * direction_x + direction_z * direction_z).sqrt();
     let speed_scale = speed / direction_length.max(1.0);
     let target_x = direction_x * speed_scale;

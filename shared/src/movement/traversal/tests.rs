@@ -184,3 +184,62 @@ fn every_district_has_a_vaultable_object_outside_the_stairs() {
         assert!(passes > 0, "{arena:?}で乗り越えられる箱がない");
     }
 }
+
+#[test]
+fn diagonal_approach_lands_on_either_face_but_cannot_cut_a_corner() {
+    let mut ledge = wall(1.26);
+    ledge.min.x = -12.;
+    ledge.max.x = 12.;
+    let world = CollisionWorld {
+        boxes: vec![ledge],
+        ..Default::default()
+    };
+    for (yaw, right) in [
+        (std::f32::consts::FRAC_PI_3, 0.),
+        (-std::f32::consts::FRAC_PI_3, 0.),
+        (0., 1.),
+    ] {
+        let mut s = ground();
+        let mut jump = MoveInput {
+            jump: true,
+            sprint: true,
+            forward: 1.,
+            yaw,
+            right,
+            ..Default::default()
+        };
+        s = advance(s, jump, &world);
+        assert!(s.vaulting);
+        jump.jump = false;
+        for _ in 0..65 {
+            s = advance(s, jump, &world);
+            if s.on_ground {
+                break;
+            }
+        }
+        assert!(s.on_ground && s.position.y == 1.26, "{s:?}");
+    }
+    let jump = MoveInput {
+        jump: true,
+        sprint: true,
+        forward: 1.,
+        yaw: std::f32::consts::FRAC_PI_3,
+        ..Default::default()
+    };
+    let mut corner = ledge;
+    corner.min.x = -0.35;
+    // 左肩だけが引っ掛かり、足元は壁の上に乗らない。
+    for boxes in [
+        vec![corner],
+        vec![
+            ledge,
+            Aabb::from_min_max(Vec3::new(-1.5, 2.36, -1.), Vec3::new(-0.53, 3.6, -0.19)),
+        ],
+    ] {
+        let w = CollisionWorld {
+            boxes,
+            ..Default::default()
+        };
+        assert!(!advance(ground(), jump, &w).vaulting);
+    }
+}
