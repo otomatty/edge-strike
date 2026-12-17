@@ -826,6 +826,24 @@ fn local_duel_accepts_both_inputs_pauses_respawns_and_returns_to_practice() {
 }
 
 #[test]
+fn cpu_level_changes_the_response_time_in_the_same_arena() {
+    use edge_client::{duel::Opponent, settings::CpuLevel};
+    let times = [CpuLevel::Hard, CpuLevel::Normal, CpuLevel::Easy].map(|level| {
+        let mut app = start_duel(Opponent::Cpu);
+        app.world_mut().resource_mut::<Settings>().cpu_level = level;
+        let dt = timestep(&app);
+        for block in 1..=120 {
+            frames(&mut app, dt * 5, 1);
+            if fighters(&app)[1].weapon.shots_fired != 0 {
+                return block * 5;
+            }
+        }
+        panic!("CPU が反応しませんでした {level:?}");
+    });
+    assert!(times[0] < times[1] && times[1] < times[2], "{times:?}");
+}
+
+#[test]
 fn cpu_plays_to_a_result_and_retry_resets_both_sides() {
     use edge_client::{
         duel::Opponent,
@@ -841,10 +859,21 @@ fn cpu_plays_to_a_result_and_retry_resets_both_sides() {
     let game = app.world().resource::<Round>();
     assert_eq!(game.screen, Screen::Results);
     assert_eq!(game.outcome(), "DEFEAT");
+    let history = game.duel().unwrap().recent_scores();
+    assert!(history.contains("CPU > YOU"));
+    assert!((1..=3).contains(&history.lines().count()));
     assert!(!app.world().resource::<CursorGrab>().0);
     app.world_mut().write_message(Start::Duel(Opponent::Cpu));
     frames(&mut app, Duration::ZERO, 1);
     assert_eq!(app.world().resource::<Round>().seconds(), 60);
+    assert!(
+        app.world()
+            .resource::<Round>()
+            .duel()
+            .unwrap()
+            .recent_scores()
+            .is_empty()
+    );
     for fighter in fighters(&app) {
         assert_eq!(fighter.score, 0);
         assert_eq!(fighter.health, 100);
@@ -866,4 +895,46 @@ fn second_player_short_press_survives_without_a_fixed_tick() {
     assert!(fighters(&app)[1].body.position.x < 0.);
     // 開始時は中央の制御棟が射線を遮る。
     assert_eq!(fighters(&app)[0].health, 100);
+}
+
+#[test]
+fn changing_districts_replaces_the_world_in_local_and_cpu_matches() {
+    use edge_client::{
+        duel::Opponent,
+        map::{DuelCollision, SelectedArena},
+        round::{Round, Start},
+    };
+    use edge_shared::duel::Arena;
+    let mut app = start_duel(Opponent::Local);
+    let dt = timestep(&app);
+    for arena in [Arena::Plant, Arena::Grove, Arena::Market, Arena::Basin] {
+        let site = arena.site();
+        app.insert_resource(SelectedArena(arena));
+        for opponent in [Opponent::Local, Opponent::Cpu] {
+            app.world_mut().write_message(Start::Duel(opponent));
+            frames(&mut app, Duration::ZERO, 1);
+            let session = app.world().resource::<Round>().duel().unwrap();
+            assert_eq!(session.arena, arena);
+            assert_eq!(session.opponent, opponent);
+            let world = &app.world().resource::<DuelCollision>().0;
+            assert_eq!(world.boxes, site.collision().boxes);
+            for (fighter, spawn) in fighters(&app).iter().zip(site.spawns) {
+                assert_eq!(fighter.body.position, spawn.position);
+            }
+            if opponent == Opponent::Cpu && arena != Arena::Basin {
+                frames(&mut app, dt * 10, 180);
+                // 待機したプレイヤーの近くまで制限時間の半分で到達する。
+                let cpu = &fighters(&app)[1];
+                assert!(
+                    cpu.body.position.distance(site.spawns[0].position) < 16. || cpu.score > 0,
+                    "{arena:?} {:?}",
+                    cpu.body.position
+                );
+            }
+        }
+        app.world_mut().write_message(Start::Solo);
+        frames(&mut app, Duration::ZERO, 1);
+        assert!(app.world().resource::<Round>().duel().is_none());
+        assert_eq!(app.world().resource::<SelectedArena>().0, arena);
+    }
 }

@@ -34,6 +34,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: 配布物の構成と検査失敗時の動作を確かめる
+        run: python3 -m unittest discover -s tools/desktop -v
       - name: Rust の書式を確かめる
         run: cargo fmt --all --check
       - name: 試合の負荷を比較する WASM の実行例と集計を検査する
@@ -58,3 +60,23 @@ jobs:
           python3 -m unittest discover -v
           rustfmt --edition 2024 --check bridge.rs
           rustc --edition 2024 -D warnings -C target-feature=+crt-static bridge.rs -o /tmp/edge-loss-bridge
+      - name: WebRTC の損失試験とローカルの試合サーバーを準備する
+        run: |
+          python3 -m venv "$RUNNER_TEMP/edge-lab"
+          "$RUNNER_TEMP/edge-lab/bin/pip" install websockets==16.0
+          "$RUNNER_TEMP/edge-lab/bin/python" -m unittest discover -s tools/measurement -p test_realtime_loss.py -v
+          npm install --prefix "$RUNNER_TEMP/edge-runtime" --no-audit --no-fund --no-save workerd@1.20261211.1
+          cargo install --locked worker-build@0.9.0
+          (cd server-do && worker-build --release)
+      - name: 試合サーバーの起動失敗と中断時の終了処理を検査する
+        run: PATH="$RUNNER_TEMP/edge-runtime/node_modules/.bin:$PATH" python3 tools/ci/test_local_match.py -v
+      - name: 試合サーバー・中継・2人のクライアントで WebRTC 対戦を検査する
+        timeout-minutes: 8
+        # 上のワークスペース試験でビルドした中継と同じプロファイルを使う。
+        run: >-
+          python3 tools/ci/local_match.py
+          --workerd "$RUNNER_TEMP/edge-runtime/node_modules/.bin/workerd" --
+          cargo --config 'profile.dev.package."*".opt-level=0'
+          --config 'profile.dev.debug=0'
+          test --locked --workspace --test duel --test realtime --bin edge-relay --
+          --include-ignored --test-threads=1

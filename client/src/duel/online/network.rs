@@ -14,6 +14,7 @@ use tokio::{
 };
 
 use super::Room;
+use edge_shared::duel::Arena;
 
 const KEEP_ALIVE: Duration = Duration::from_secs(1);
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -32,13 +33,10 @@ pub(super) struct Network {
 }
 
 impl Network {
-    pub fn connect(room: &Room) -> Self {
+    pub fn connect(room: &Room, arena: Arena) -> Self {
         let (commands, input) = watch::channel(Command::default());
         let (output, updates) = watch::channel(Update::Connecting);
-        let url = format!(
-            "ws://127.0.0.1:8790/room/{}/ws?map=duel&tick_hz=60&timer=timeout",
-            room.name()
-        );
+        let url = room.url(arena);
         let worker = std::thread::Builder::new()
             .name("edge-duel".to_string())
             .spawn(move || {
@@ -46,7 +44,7 @@ impl Network {
                     .enable_all()
                     .build()
                     .map_err(anyhow::Error::from)
-                    .and_then(|runtime| runtime.block_on(run(&url, input, &output)));
+                    .and_then(|runtime| runtime.block_on(run(&url, arena, input, &output)));
                 if let Err(error) = result {
                     bevy::log::warn!("通信対戦の接続を終了しました ({error})");
                     output.send_replace(Update::Disconnected);
@@ -79,6 +77,7 @@ fn terminal(state: &State) -> bool {
 
 async fn run(
     url: &str,
+    arena: Arena,
     input: watch::Receiver<Command>,
     output: &watch::Sender<Update>,
 ) -> Result<()> {
@@ -89,7 +88,7 @@ async fn run(
     };
     let result = tokio::select! {
         _ = output.closed() => Ok(()),
-        result = exchange(&mut link, input, output) => result,
+        result = exchange(&mut link, arena, input, output) => result,
     };
     link.close().await;
     result
@@ -97,6 +96,7 @@ async fn run(
 
 async fn exchange(
     link: &mut Link,
+    arena: Arena,
     mut input: watch::Receiver<Command>,
     output: &watch::Sender<Update>,
 ) -> Result<()> {
@@ -141,6 +141,9 @@ async fn exchange(
                 // Link が検査済みの Pong は、試合状態の受信期限を延長しない。
                 if bytes.len() == PONG_LEN { continue; }
                 let state = State::decode(&bytes)?;
+                if state.arena != arena {
+                    bail!("選んだマップと異なる試合を受信しました");
+                }
                 let finished = terminal(&state);
                 output.send_replace(Update::Frame(seat, Arc::new(state)));
                 if finished {

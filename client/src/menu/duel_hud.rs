@@ -21,6 +21,7 @@ pub(super) fn control_hint<'a>(round: &Round, standard: &'a str) -> &'a str {
 #[derive(Component)]
 pub(super) enum Display {
     Score,
+    History,
     Feedback,
     Vitals(usize),
     Aim(usize),
@@ -28,11 +29,7 @@ pub(super) enum Display {
 
 pub(super) fn scores(duel: &DuelSession) -> String {
     let [one, two] = duel.game.fighters();
-    let (left, right) = match duel.opponent {
-        Opponent::Cpu => ("YOU", "CPU"),
-        Opponent::Local => ("P1", "P2"),
-        Opponent::Online => ("YOU", "RIVAL"),
-    };
+    let [left, right] = duel.opponent.labels();
     format!("{left}   {}    -    {}   {right}", one.score, two.score)
 }
 
@@ -76,6 +73,18 @@ pub(super) fn spawn(commands: &mut Commands, duel: &DuelSession) {
                 score.spawn((Display::Score, label("", 2.8, Color::WHITE)));
                 score.spawn((Display::Feedback, label("", 1.95, MINT)));
             });
+            root.spawn((
+                Display::History,
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: vw(2),
+                    top: vh(16),
+                    padding: UiRect::axes(vmin(1.5), vmin(0.9)),
+                    ..default()
+                },
+                BackgroundColor::default(),
+                label("", 1.95, DIM),
+            ));
             for i in 0..if local { 2 } else { 1 } {
                 let w = if local { 50. } else { 100. };
                 root.spawn(Node {
@@ -137,6 +146,16 @@ pub(super) fn update(
                     seconds % 60
                 )
             }
+            Display::History => {
+                let lines = duel.recent_scores();
+                if text.0 != lines {
+                    lines.clone_into(&mut text.0);
+                    if let Some(mut fill) = background {
+                        fill.0 = if lines.is_empty() { Color::NONE } else { INK };
+                    }
+                }
+                continue;
+            }
             Display::Feedback => {
                 ink = MINT;
                 if duel.opponent == Opponent::Online && !grab.0 && waiting.is_none() {
@@ -154,12 +173,18 @@ pub(super) fn update(
                 } else if local && round.seconds() > 54 {
                     "P2    ARROWS   /   IJKL   /   U   FIRE".into()
                 } else {
-                    format!("FIRST TO {SCORE_LIMIT}     /     PORT DUEL")
+                    format!(
+                        "FIRST TO {SCORE_LIMIT}     /     {}",
+                        crate::map::SelectedArena(duel.arena).title()
+                    )
                 }
             }
             Display::Vitals(_) if waiting.is_some() => {
                 if grab.0 {
-                    "PORT DUEL    /    1 v 1    /    60 SEC".into()
+                    format!(
+                        "{}    /    1 v 1    /    60 SEC",
+                        crate::map::SelectedArena(duel.arena).title()
+                    )
                 } else {
                     "CLICK TO PLAY    /    1 v 1    /    60 SEC".into()
                 }

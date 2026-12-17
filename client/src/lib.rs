@@ -6,6 +6,7 @@ pub mod duel;
 pub mod hit;
 pub mod hud;
 pub mod input;
+mod livery;
 pub mod map;
 mod menu;
 pub mod player;
@@ -64,6 +65,7 @@ impl PluginGroup for ClientPlugins {
             .add_group(HeadlessClientPlugins)
             .add(input::CursorWindowPlugin)
             .add(map::MapRenderPlugin)
+            .add(livery::LiveryPlugin)
             .add(player::PlayerCameraPlugin)
             .add(target::TargetRenderPlugin)
             .add(hud::HudPlugin)

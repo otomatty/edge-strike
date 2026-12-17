@@ -58,7 +58,7 @@ class Circuit(asyncio.DatagramProtocol):
         self.counts = [{"received": 0, "dropped": 0} for _ in range(2)]
         self.errors = 0
         self.delay = delay_ms / 1000
-        self.pending = set()
+        self.pending = {}
         self.in_flight = 0
         self.bytes = [0, 0]
 
@@ -87,19 +87,22 @@ class Circuit(asyncio.DatagramProtocol):
                     self.errors += 1
                     return
 
-                def deliver():
-                    self.pending.discard(handle)
-                    self.transport.sendto(data, target)
-
-                handle = asyncio.get_running_loop().call_later(self.delay, deliver)
-                self.pending.add(handle)
+                # コールバックでタイマー自身を参照すると、送信後も循環参照が残る。
+                key = object()
+                self.pending[key] = asyncio.get_running_loop().call_later(
+                    self.delay, self._deliver, key, data, target
+                )
                 return
+        self.transport.sendto(data, target)
+
+    def _deliver(self, key, data, target):
+        del self.pending[key]
         self.transport.sendto(data, target)
 
     def close(self):
         # 測定打ち切り時に回線上に残る分は、確率的に破棄した分と区別する。
         self.in_flight = len(self.pending)
-        for handle in self.pending:
+        for handle in self.pending.values():
             handle.cancel()
         self.pending.clear()
         self.transport.close()
@@ -119,11 +122,19 @@ async def downstream(relay, client):
         await client.send(frame)
 
 
+def benchmark_path(args, room):
+    return (
+        f"/room/{room}/ws?tick_hz={args.tick_hz}&timer={args.timer}"
+        "&rays=0&rewind=0"
+    )
+
+
 async def run_bot(args, port, room):
     with (args.out / "bot.log").open("xb") as log:
         bot = await asyncio.create_subprocess_exec(
             args.bot, "--transport", "realtime", "--url", f"ws://{HOST}:{port}",
             "--players", str(args.players), "--duration-secs", str(args.duration),
+            "--tick-hz", str(args.tick_hz), "--timer", args.timer,
             "--room", room, "--out", str(args.out / "bot.csv"),
             stdout=log, stderr=asyncio.subprocess.STDOUT,
         )
@@ -139,7 +150,7 @@ async def measure(args):
     out = args.out
     out.mkdir(parents=True, exist_ok=False)
     room = f"loss-{args.loss}-{args.seed}"
-    path = None if args.duel else f"/room/{room}/ws?tick_hz=30&timer=interval&rays=0&rewind=0"
+    path = None if args.duel else benchmark_path(args, room)
     circuits = []
     failures = []
     finished = asyncio.Event()
@@ -218,6 +229,7 @@ async def measure(args):
     result = dict(
         valid=valid, seed=args.seed, loss=args.loss, players=args.players, duration=args.duration,
         delay_ms=args.delay_ms, mode="duel" if args.duel else "benchmark",
+        tick_hz=args.tick_hz, timer=args.timer,
         udp=[
             dict(up=c.counts[0], down=c.counts[1], errors=c.errors, in_flight=c.in_flight,
                  up_bytes=c.bytes[0], down_bytes=c.bytes[1])
@@ -236,7 +248,7 @@ async def measure(args):
         print(f"{name} UDP 損失 {lost} / {total} ({lost / total:.3%})")
 
 
-if __name__ == "__main__":
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--bot", default="target/release/edge-bot")
@@ -248,7 +260,15 @@ if __name__ == "__main__":
     parser.add_argument("--players", type=int, choices=range(1, 17))
     parser.add_argument("--duration", type=int, help="計測秒数（既定60秒、対戦時は待機を含む上限180秒）")
     parser.add_argument("--out", type=Path, required=True)
-    options = parser.parse_args()
+    parser.add_argument("--tick-hz", type=int, choices=(30, 60), help="配信周期（通常30、対戦時は60固定）")
+    parser.add_argument("--timer", choices=("interval", "timeout"), help="通常は interval、対戦時は timeout 固定")
+    options = parser.parse_args(argv)
+    if options.tick_hz is None:
+        options.tick_hz = 60 if options.duel else 30
+    if options.timer is None:
+        options.timer = "timeout" if options.duel else "interval"
+    if options.duel and (options.tick_hz != 60 or options.timer != "timeout"):
+        parser.error("通信対戦は60 Hz の timeout を使ってください")
     if options.players is None:
         options.players = 2 if options.duel else 8
     if options.duration is None:
@@ -261,4 +281,8 @@ if __name__ == "__main__":
         parser.error("片道の遅延は0〜500 ms で指定してください")
     if options.seed < 0 or options.duration < 2 or not 1024 <= options.relay_port <= 65535:
         parser.error("seed、duration、relay-port を確認してください")
-    asyncio.run(measure(options))
+    return options
+
+
+if __name__ == "__main__":
+    asyncio.run(measure(parse_args()))

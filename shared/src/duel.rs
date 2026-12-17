@@ -1,5 +1,6 @@
 //! ローカルと試合サーバーで共用する 1 対 1。入力だけを受け取り、両者を動かしてから同時に判定する。
 pub mod basin;
+pub use basin::Arena;
 
 use crate::{
     hit::{self, Ray},
@@ -197,9 +198,14 @@ impl Duel {
     }
 
     /// 配信された対戦を表示用に復元する。手元のプレイヤーが左の枠になるように並べる。
-    pub(crate) fn from_basin(fighters: [Fighter; 2], remaining: u32, second: bool) -> Self {
+    pub(crate) fn from_state(
+        arena: Arena,
+        fighters: [Fighter; 2],
+        remaining: u32,
+        second: bool,
+    ) -> Self {
         let mut duel = Self {
-            spawns: basin::SPAWNS,
+            spawns: arena.site().spawns,
             fighters,
             remaining,
         };

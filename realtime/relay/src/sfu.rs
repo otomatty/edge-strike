@@ -103,8 +103,8 @@ impl Sessions {
         };
         loop {
             tokio::select! {
-                bytes = tx.recv() => rx.forward_lossy(&bytes?).await?,
-                bytes = rx.recv() => tx.forward_lossy(&bytes?).await?,
+                bytes = tx.recv() => { rx.forward_lossy(&bytes?).await?; }
+                bytes = rx.recv() => { tx.forward_lossy(&bytes?).await?; }
             }
         }
     }

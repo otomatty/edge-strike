@@ -76,6 +76,9 @@ impl Preferences {
         if before.controls.invert_y != after.controls.invert_y {
             choices.invert = Some(after.controls.invert_y);
         }
+        if before.cpu_level != after.cpu_level {
+            choices.cpu_level = Some(after.cpu_level);
+        }
         if before.audio.volume != after.audio.volume {
             choices.volume = Some(after.audio.volume);
         }
@@ -108,6 +111,8 @@ struct Choices {
     pub fov: Option<f32>,
     pub sensitivity: Option<f32>,
     pub volume: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_level: Option<CpuLevel>,
     pub fps: Option<u32>,
     pub invert: Option<bool>,
     pub vsync: Option<bool>,
@@ -128,6 +133,7 @@ impl Choices {
         c.bindings = self.bindings.unwrap_or(c.bindings);
         c.mouse_sensitivity = self.sensitivity.unwrap_or(c.mouse_sensitivity);
         c.invert_y = self.invert.unwrap_or(c.invert_y);
+        settings.cpu_level = self.cpu_level.unwrap_or(settings.cpu_level);
         settings.audio.volume = self.volume.unwrap_or(settings.audio.volume).min(100);
     }
 }
@@ -139,12 +145,40 @@ pub struct Settings {
     #[serde(default)]
     pub audio: AudioSettings,
     #[serde(default)]
+    pub cpu_level: CpuLevel,
+    #[serde(default)]
     pub debug: DebugSettings,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DebugSettings {
     pub show_collision: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+pub enum CpuLevel {
+    Easy,
+    #[default]
+    Normal,
+    Hard,
+}
+
+impl CpuLevel {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Easy => "EASY",
+            Self::Normal => "NORMAL",
+            Self::Hard => "HARD",
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Easy => Self::Normal,
+            Self::Normal => Self::Hard,
+            Self::Hard => Self::Easy,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
@@ -252,12 +286,22 @@ impl Default for ControlSettings {
     }
 }
 
+/// 部屋名を指定せずに起動したときは参加画面の初期値にだけ使う。
+#[derive(Resource, Default)]
+pub struct PreferredRelay(pub edge_realtime::Endpoint);
+
 #[derive(Parser, Debug)]
 #[command(name = "edge-strike")]
 pub struct Cli {
-    /// ループバックの中継を使い、この部屋で通信対戦を開始する
+    /// 対戦地区を選ぶ。練習・交代戦は練習場を使用
+    #[arg(long, default_value = "basin", value_name = "basin|market|grove|plant")]
+    pub arena: crate::map::SelectedArena,
+    /// この部屋で通信対戦を開始する
     #[arg(long, value_name = "NAME")]
-    pub realtime_room: Option<crate::duel::Room>,
+    realtime_room: Option<crate::duel::Room>,
+    /// 信頼する中継のルート（既定は ws://127.0.0.1:8790、外部は wss のみ）
+    #[arg(long, value_name = "URL")]
+    relay_url: Option<edge_realtime::Endpoint>,
     #[arg(long, default_value = "edge-strike.ron", value_name = "PATH")]
     config: PathBuf,
     #[arg(long, value_name = "DIR")]
@@ -268,6 +312,9 @@ pub struct Cli {
     sensitivity: Option<f32>,
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     invert_y: Option<bool>,
+    /// ローカル対戦の CPU の強さ
+    #[arg(long, value_enum)]
+    cpu_level: Option<CpuLevel>,
     #[arg(long)]
     debug_collision: bool,
 }
@@ -343,11 +390,22 @@ impl ControlOverrides {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct FileSettings {
+    cpu_level: CpuLevel,
     graphics: GraphicsOverrides,
     controls: ControlOverrides,
 }
 
 impl Cli {
+    pub fn preferred_relay(&self) -> PreferredRelay {
+        PreferredRelay(self.relay_url.clone().unwrap_or_default())
+    }
+
+    pub fn realtime_room(&self) -> Option<crate::duel::Room> {
+        self.realtime_room
+            .clone()
+            .map(|room| room.with_relay(self.preferred_relay().0))
+    }
+
     pub fn preferences(&self) -> Preferences {
         Preferences(self.config.with_extension("local.ron"))
     }
@@ -415,10 +473,14 @@ fn parse_file(contents: &str) -> Result<FileSettings, SpannedError> {
 }
 
 fn merge_settings(file: FileSettings, choices: Choices, cli: &Cli) -> Settings {
-    let mut settings = Settings::default();
+    let mut settings = Settings {
+        cpu_level: file.cpu_level,
+        ..default()
+    };
     file.graphics.apply(&mut settings.graphics);
     file.controls.apply(&mut settings.controls);
     choices.apply(&mut settings);
+    settings.cpu_level = cli.cpu_level.unwrap_or(settings.cpu_level);
     cli.graphics.apply(&mut settings.graphics);
     ControlOverrides {
         mouse_sensitivity: cli.sensitivity,
@@ -487,7 +549,12 @@ pub struct GraphicsApplyPlugin;
 impl Plugin for GraphicsApplyPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, apply_camera_graphics.after(spawn_camera))
-            .add_systems(Update, resize_scene_image)
+            .add_systems(
+                PostUpdate,
+                resize_scene_images
+                    .after(crate::ClientSet::Present)
+                    .before(bevy::camera::CameraUpdateSystems),
+            )
             .add_systems(
                 Update,
                 (apply_window, apply_shadows).run_if(resource_changed::<Settings>),
@@ -557,33 +624,47 @@ fn apply_camera_graphics(
     mut commands: Commands,
     settings: Res<Settings>,
     window: Single<&Window, With<PrimaryWindow>>,
-    camera: Single<(&mut Camera, &mut Projection, &mut RenderTarget), With<PlayerCamera>>,
+    camera: Single<(Entity, &mut Camera, &mut Projection), With<PlayerCamera>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let (mut camera, mut projection, mut target) = camera.into_inner();
+    let (entity, mut camera, mut projection) = camera.into_inner();
     let graphics = &settings.graphics;
     if let Projection::Perspective(perspective) = &mut *projection {
         perspective.far = graphics.view_distance;
     }
     camera.order = -2;
-    // 等倍でも左右の描画を1枚の画像に合成してから UI に渡す。
-    // 同じウィンドウへ3台目のカメラで全画面の HUD を描くと左の視点が消える。
     let size = scene_image_size(&window, graphics.resolution_scale);
+    let target = scene_target(&mut commands, &mut images, size);
+    commands.entity(entity).insert(target);
+    // このカメラは描画済みの画面と UI の合成だけに使う。
+    commands.spawn((Camera2d, IsDefaultUiCamera, Msaa::Off));
+}
+
+#[derive(Component)]
+struct ScenePanel(Entity);
+
+/// 視点ごとに独立した画像を持ち、輪郭処理や空の描画もその範囲だけで完結させる。
+pub(crate) fn scene_target(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    size: UVec2,
+) -> impl Bundle + use<> {
     let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
     image.copy_on_resize = false;
     let image = images.add(image);
-    *target = RenderTarget::Image(image.clone().into());
-    commands.spawn((Camera2d, IsDefaultUiCamera));
-    commands.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            width: percent(100),
-            height: percent(100),
-            ..default()
-        },
-        ImageNode::new(image),
-        GlobalZIndex(-1),
-    ));
+    let panel = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                display: Display::None,
+                height: percent(100),
+                ..default()
+            },
+            ImageNode::new(image.clone()),
+            GlobalZIndex(-1),
+        ))
+        .id();
+    (RenderTarget::Image(image.into()), ScenePanel(panel))
 }
 
 fn scene_image_size(window: &Window, scale: f32) -> UVec2 {
@@ -593,32 +674,65 @@ fn scene_image_size(window: &Window, scale: f32) -> UVec2 {
         .max(UVec2::ONE)
 }
 
-fn resize_scene_image(
+fn resize_scene_images(
     settings: Res<Settings>,
     window: Single<&Window, With<PrimaryWindow>>,
-    camera: Single<(&RenderTarget, &mut Projection), With<PlayerCamera>>,
+    mut views: Query<(&ScenePanel, &Camera, &mut Projection, Has<PlayerCamera>)>,
+    mut panels: Query<(&mut Node, &ImageNode)>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let (target, mut projection) = camera.into_inner();
-    let RenderTarget::Image(target) = target else {
-        return;
+    let full = scene_image_size(&window, settings.graphics.resolution_scale);
+    let split = views
+        .iter()
+        .any(|(_, camera, _, main)| !main && camera.is_active);
+    let playing = views
+        .iter()
+        .any(|(_, camera, _, main)| main && camera.is_active);
+    let sizes = if split {
+        // 奇数幅の残りの1ピクセルを右側へ。最小化の途中でも幅 0 は作らない。
+        [
+            full.with_x((full.x / 2).max(1)),
+            full.with_x(full.x.div_ceil(2)),
+        ]
+    } else {
+        // 1人用に戻ったら、2人目の使わない大きな画像を解放する。
+        [full, UVec2::ONE]
     };
-    if window.physical_width() == 0 || window.physical_height() == 0 {
-        return;
-    }
-    let size = scene_image_size(&window, settings.graphics.resolution_scale);
-    if images
-        .get(&target.handle)
-        .is_some_and(|image| image.size() != size)
-        && let Some(mut image) = images.get_mut(&target.handle)
-    {
-        image.resize(Extent3d {
-            width: size.x,
-            height: size.y,
-            depth_or_array_layers: 1,
-        });
-        // 画像の変更イベントを待たず、同じフレームでカメラの描画範囲を更新する。
-        projection.set_changed();
+    for (panel, camera, mut projection, main) in &mut views {
+        let Ok((mut node, target)) = panels.get_mut(panel.0) else {
+            continue;
+        };
+        let display = if camera.is_active {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        if !playing || window.physical_width() == 0 || window.physical_height() == 0 {
+            continue;
+        }
+        let left = if main { percent(0) } else { percent(50) };
+        let width = if split { percent(50) } else { percent(100) };
+        if node.width != width || node.left != left {
+            node.width = width;
+            node.left = left;
+        }
+        let size = sizes[usize::from(!main)];
+        if images
+            .get(&target.image)
+            .is_some_and(|image| image.size() != size)
+            && let Some(mut image) = images.get_mut(&target.image)
+        {
+            image.resize(Extent3d {
+                width: size.x,
+                height: size.y,
+                depth_or_array_layers: 1,
+            });
+            // 画像の変更イベントを待たず、同じフレームで射影も更新する。
+            projection.set_changed();
+        }
     }
 }
 
@@ -653,6 +767,31 @@ fn limit_frame_rate(settings: Res<Settings>, mut previous: Local<Option<Instant>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_level_survives_restart_and_respects_temporary_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("range.ron");
+        let path = config.to_str().unwrap();
+        let cli = Cli::parse_from(["game", "--config", path]);
+        let prefs = cli.preferences();
+        assert_eq!(cli.load_settings().cpu_level, CpuLevel::Normal);
+        fs::write(&config, "(cpu_level: Hard)").unwrap();
+        let before = cli.load_settings();
+        assert_eq!(before.cpu_level, CpuLevel::Hard);
+        let mut after = before.clone();
+        after.cpu_level = before.cpu_level.next();
+        prefs.save_changes(&before, &after).unwrap();
+        assert_eq!(cli.load_settings().cpu_level, CpuLevel::Easy);
+        let temporary = Cli::parse_from(["game", "--config", path, "--cpu-level", "normal"]);
+        let before = temporary.load_settings();
+        assert_eq!(before.cpu_level, CpuLevel::Normal);
+        let mut after = before.clone();
+        after.audio.volume = 10;
+        prefs.save_changes(&before, &after).unwrap();
+        assert_eq!(cli.load_settings().cpu_level, CpuLevel::Easy);
+        assert_eq!(cli.load_settings().audio.volume, 10);
+    }
 
     #[test]
     fn volume_change_keeps_saved_choices_and_does_not_persist_cli_overrides() {
@@ -856,6 +995,66 @@ mod tests {
                     .unwrap(),
                 RenderTarget::Window(_)
             ));
+        }
+    }
+
+    #[test]
+    fn split_views_are_independent_and_fit_odd_sized_windows() {
+        let mut app = App::new();
+        let mut settings = Settings::default();
+        settings.graphics.resolution_scale = 1.;
+        app.insert_resource(settings)
+            .init_resource::<Assets<Image>>()
+            .add_systems(Startup, (spawn_camera, apply_camera_graphics).chain())
+            .add_systems(
+                PostStartup,
+                |mut commands: Commands, mut images: ResMut<Assets<Image>>| {
+                    let target = scene_target(&mut commands, &mut images, UVec2::ONE);
+                    commands.spawn((Camera3d::default(), target));
+                },
+            )
+            .add_systems(Update, resize_scene_images);
+        let window = Window {
+            resolution: WindowResolution::new(961, 540),
+            ..default()
+        };
+        app.world_mut().spawn((window, PrimaryWindow));
+        app.update();
+        let world = app.world_mut();
+        let second = world
+            .query_filtered::<Entity, (With<ScenePanel>, Without<PlayerCamera>)>()
+            .single(world)
+            .unwrap();
+        for split in [true, false, true] {
+            app.world_mut().get_mut::<Camera>(second).unwrap().is_active = split;
+            app.update();
+            let world = app.world_mut();
+            let mut views = world.query::<(&ScenePanel, &RenderTarget, Has<PlayerCamera>)>();
+            let images = world.resource::<Assets<Image>>();
+            let mut seen = Vec::new();
+            for (panel, target, main) in views.iter(world) {
+                let RenderTarget::Image(target) = target else {
+                    panic!()
+                };
+                assert_eq!(
+                    world.get::<ImageNode>(panel.0).unwrap().image,
+                    target.handle
+                );
+                let expected = match (main, split) {
+                    (true, false) => UVec2::new(961, 540),
+                    (true, true) => UVec2::new(480, 540),
+                    (false, true) => UVec2::new(481, 540),
+                    (false, false) => UVec2::ONE,
+                };
+                assert_eq!(images.get(&target.handle).unwrap().size(), expected);
+                let panel = world.get::<Node>(panel.0).unwrap();
+                assert_eq!(panel.display != Display::None, main || split);
+                assert_eq!(panel.left, if main { percent(0) } else { percent(50) });
+                assert_eq!(panel.width, if split { percent(50) } else { percent(100) });
+                seen.push(target.handle.id());
+            }
+            assert_eq!(seen.len(), 2);
+            assert_ne!(seen[0], seen[1]);
         }
     }
 

@@ -1,11 +1,15 @@
 """ループバックだけを使う試験の入力検証と損失集計。"""
 
 import asyncio
+from contextlib import redirect_stderr
+import io
 import json
+import sys
 import unittest
+import weakref
 from unittest.mock import Mock
 
-from realtime_loss import DUEL_PATH, HOST, Circuit, redirect
+from realtime_loss import DUEL_PATH, HOST, Circuit, benchmark_path, parse_args, redirect
 
 
 def offer(candidate, local=True):
@@ -23,6 +27,28 @@ class LossTest(unittest.TestCase):
             path.replace("duel", "benchmark"), path.replace("timeout", "interval"),
         ]:
             self.assertIsNone(DUEL_PATH.fullmatch(bad))
+
+    def test_timer_and_frequency_only_change_the_benchmark(self):
+        base = ["--loss", "3", "--out", "out/unused"]
+        self.assertEqual(
+            benchmark_path(parse_args(base), "a"),
+            "/room/a/ws?tick_hz=30&timer=interval&rays=0&rewind=0",
+        )
+        for hz in (30, 60):
+            for timer in ("interval", "timeout"):
+                args = parse_args([*base, "--tick-hz", str(hz), "--timer", timer])
+                self.assertEqual(
+                    benchmark_path(args, "a"),
+                    f"/room/a/ws?tick_hz={hz}&timer={timer}&rays=0&rewind=0",
+                )
+        duel = parse_args([*base, "--duel"])
+        self.assertEqual((duel.tick_hz, duel.timer), (60, "timeout"))
+        for invalid in [
+            ["--tick-hz", "120"], ["--timer", "other"],
+            ["--duel", "--tick-hz", "30"], ["--duel", "--timer", "interval"],
+        ]:
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                parse_args([*base, *invalid])
 
     def test_delay_queue_cannot_grow_without_limit(self):
         async def run():
@@ -99,6 +125,34 @@ class LossTest(unittest.TestCase):
             self.assertFalse(circuit.pending)
             self.assertEqual(transport.sendto.call_count, 2)
             self.assertEqual(circuit.counts[1]["dropped"], 0)
+
+        asyncio.run(run())
+
+    @unittest.skipUnless(sys.implementation.name == "cpython", "参照カウントによる解放を確認する")
+    def test_delivered_datagram_does_not_keep_circuit_alive_until_gc(self):
+        import gc
+
+        # 循環参照の自動回収に頼らず、送信済みのタイマーから回線への参照が外れることを調べる。
+        if gc.isenabled():
+            self.addCleanup(gc.enable)
+            gc.disable()
+
+        async def run():
+            delivered = asyncio.Event()
+            transport = Mock()
+            transport.sendto.side_effect = lambda *_: delivered.set()
+            circuit = Circuit(0, 701, 1)
+            circuit.active = True
+            circuit.endpoints = [(HOST, 5000), (HOST, 5001)]
+            circuit.connection_made(transport)
+            circuit.datagram_received(b"up", circuit.endpoints[0])
+            await asyncio.wait_for(delivered.wait(), timeout=5)
+            transport.sendto.assert_called_once_with(b"up", circuit.endpoints[1])
+            self.assertFalse(circuit.pending)
+            circuit.close()
+            ref = weakref.ref(circuit)
+            del circuit
+            self.assertIsNone(ref())
 
         asyncio.run(run())
 

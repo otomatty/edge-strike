@@ -76,14 +76,25 @@ fn snapshot(tick: u32) -> Message {
     }))
 }
 
-pub(super) async fn exercise(wait_for_players: Duration, api: Option<&Api>) -> Result<()> {
+pub(super) async fn exercise(
+    wait_for_players: Duration,
+    api: Option<&Api>,
+    repeat_state: bool,
+) -> Result<()> {
     let upstream = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("ws://{}", upstream.local_addr()?);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("ws://{}/room/test/ws?tick_hz=60", listener.local_addr()?);
     let relay = async {
         let mut sessions = Sessions::default();
-        let result = run(listener.accept().await?.0, api, &base, &mut sessions).await;
+        let result = run(
+            listener.accept().await?.0,
+            api,
+            &base,
+            &mut sessions,
+            repeat_state,
+        )
+        .await;
         sessions.close().await;
         result
     };
@@ -109,7 +120,8 @@ pub(super) async fn exercise(wait_for_players: Duration, api: Option<&Api>) -> R
         assert!(client.send(&hello).await.is_err());
         assert!(Mode::Benchmark.valid_welcome(&client.recv().await?));
         tokio::time::sleep(wait_for_players).await;
-        for tick in [4, 5] {
+        let first = if repeat_state { 1 } else { 4 };
+        for tick in first..=5 {
             assert!(
                 matches!(ServerMessage::decode(&client.recv().await?)?, ServerMessage::Snapshot(s) if s.tick == tick)
             );
@@ -122,6 +134,11 @@ pub(super) async fn exercise(wait_for_players: Duration, api: Option<&Api>) -> R
             ServerMessage::decode(&client.recv().await?)?,
             ServerMessage::Pong { seq: 1, .. }
         ));
+        if !repeat_state {
+            // この経路では試合側から重複と旧状態を明示的に送る。
+            // 中継が混雑時に破棄できる追加分には、実時間での到着を要求しない。
+            assert!(client.discarded_state_bytes() >= snapshot(4).len() as u64);
+        }
         client.close().await;
         // Link を保持しても WebRTC の転送が再開しない。二重に終了しても安全。
         assert!(client.send(&ping).await.is_err());
@@ -142,8 +159,15 @@ pub(super) async fn exercise(wait_for_players: Duration, api: Option<&Api>) -> R
             max_players: 2,
         }))
         .await?;
-        for tick in [4, 4, 3, 5] {
-            ws.send(snapshot(tick)).await?;
+        if repeat_state {
+            for tick in 1..=5 {
+                ws.send(snapshot(tick)).await?;
+                tokio::time::sleep(Duration::from_millis(33)).await;
+            }
+        } else {
+            for tick in [4, 4, 3, 5] {
+                ws.send(snapshot(tick)).await?;
+            }
         }
         assert_eq!(signaling::next(&mut ws).await?, Message::binary(input(2)));
         assert_eq!(
@@ -165,11 +189,24 @@ pub(super) async fn exercise(wait_for_players: Duration, api: Option<&Api>) -> R
 
 #[tokio::test]
 async fn two_webrtc_legs_share_one_match_socket_and_filter_stale_frames() -> Result<()> {
-    timeout(Duration::from_secs(12), exercise(Duration::ZERO, None)).await?
+    timeout(
+        Duration::from_secs(12),
+        exercise(Duration::ZERO, None, false),
+    )
+    .await?
 }
 
 #[tokio::test]
 async fn early_player_can_wait_for_others_before_first_input() -> Result<()> {
     let wait = IO_TIMEOUT + Duration::from_millis(250);
-    timeout(Duration::from_secs(12) + wait, exercise(wait, None)).await?
+    timeout(Duration::from_secs(12) + wait, exercise(wait, None, false)).await?
+}
+
+#[tokio::test]
+async fn enabling_repeats_keeps_one_update_per_tick() -> Result<()> {
+    timeout(
+        Duration::from_secs(12),
+        exercise(Duration::ZERO, None, true),
+    )
+    .await?
 }

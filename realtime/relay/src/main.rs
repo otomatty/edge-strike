@@ -1,5 +1,6 @@
 //! ローカルで使う案 B の中継。試合の進行は既存の MatchRoom に任せる。
 mod cloudflare;
+mod repeat;
 mod sfu;
 
 use std::{
@@ -17,14 +18,13 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::watch,
     task::JoinSet,
-    time::timeout,
+    time::{Instant, timeout},
 };
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, accept_hdr_async_with_config, connect_async_with_config,
     tungstenite::{
         Message,
         handshake::server::{Request, Response},
-        http::Uri,
     },
 };
 
@@ -46,24 +46,16 @@ struct Args {
     /// 実際の SFU を使うときだけ指定する。App Secret は標準入力の1行目
     #[arg(long)]
     cloudflare_app: Option<String>,
+    /// 状態だけを約4ms後にも送る。下りの状態データ量が最大2倍になる
+    #[arg(long)]
+    repeat_state: bool,
 }
 
 fn upstream(value: &str) -> Result<String, String> {
-    let uri = value
-        .parse::<Uri>()
-        .map_err(|_| "試合サーバーの URL が不正です")?;
-    let local = matches!(uri.host(), Some("127.0.0.1" | "localhost" | "[::1]"));
-    if !matches!(
-        (uri.scheme_str(), local),
-        (Some("wss"), _) | (Some("ws"), true)
-    ) || uri.authority().is_none_or(|a| a.as_str().contains('@'))
-        || uri.query().is_some()
-        || uri.path() != "/"
-        || value.contains('#')
-    {
-        return Err("試合サーバーのルートを wss またはローカルの ws で指定してください".into());
-    }
-    Ok(value.trim_end_matches('/').to_owned())
+    value
+        .parse::<edge_realtime::Endpoint>()
+        .map(|url| url.as_str().to_owned())
+        .map_err(str::to_owned)
 }
 
 fn route(req: &Request) -> Option<&str> {
@@ -124,7 +116,14 @@ async fn join(control: &mut Control, url: &str) -> Result<(Match, Mode)> {
     Ok((room, mode))
 }
 
-async fn play(control: &mut Control, pipe: &mut Pipe, room: &mut Match, mode: Mode) -> Result<()> {
+async fn play(
+    control: &mut Control,
+    pipe: &mut Pipe,
+    room: &mut Match,
+    mode: Mode,
+    repeat_state: bool,
+) -> Result<()> {
+    let mut repeat = repeat::Repeat::default();
     let mut inputs = Sequence::default();
     // 計測ボットは全員の参加を待ってから最初の入力を送る。
     // 他の参加者の交渉・入室中に先着者を切断しない。送信開始後は通常の期限に戻す。
@@ -148,8 +147,17 @@ async fn play(control: &mut Control, pipe: &mut Pipe, room: &mut Match, mode: Mo
             }
             received = signaling::next(room) => {
                 let Message::Binary(bytes) = received? else { bail!("試合サーバーから不正なデータ") };
-                mode.state_tick(&bytes)?;
-                pipe.forward_lossy(&bytes).await?;
+                let tick = mode.state_tick(&bytes)?;
+                let sent = pipe.forward_lossy(&bytes).await?;
+                // Pong は1回だけ転送し、保留中の試合状態を上書きしない。
+                if repeat_state && tick.is_some() {
+                    repeat.replace(Instant::now(), bytes, sent);
+                }
+            }
+            _ = repeat.wait(), if repeat_state => {
+                if let Some(bytes) = repeat.take(Instant::now()) {
+                    pipe.forward_lossy(&bytes).await?;
+                }
             }
             _ = &mut idle => bail!("参加者からの入力が途絶えました"),
         }
@@ -161,6 +169,7 @@ async fn run(
     api: Option<&Api>,
     base: &str,
     sessions: &mut Sessions,
+    repeat_state: bool,
 ) -> Result<()> {
     let (mut control, path) = timeout(IO_TIMEOUT, accept(stream)).await??;
     let mut pipe = timeout(SETUP_TIMEOUT, sessions.negotiate(api, &mut control))
@@ -169,7 +178,7 @@ async fn run(
     let (mut room, mode) =
         timeout(IO_TIMEOUT, join(&mut control, &format!("{base}{path}"))).await??;
     let result = tokio::select! {
-        result = play(&mut control, &mut pipe, &mut room, mode) => result,
+        result = play(&mut control, &mut pipe, &mut room, mode, repeat_state) => result,
         result = sessions.forward_local() => result,
     };
     let _ = timeout(Duration::from_secs(1), async {
@@ -199,6 +208,9 @@ async fn main() -> Result<()> {
     } else {
         "ローカル SFU"
     };
+    if args.repeat_state {
+        eprintln!("状態の追加送信が有効です。下りの状態データ量は最大2倍になります");
+    }
     println!("{mode} で待機中 ws://{}", listener.local_addr()?);
     let (stop, _) = watch::channel(false);
     let mut jobs = JoinSet::new();
@@ -218,7 +230,7 @@ async fn main() -> Result<()> {
                     let mut sessions = Sessions::default();
                     tokio::select! {
                         _ = shutdown.changed() => {}
-                        result = run(stream, api.as_ref(), &base, &mut sessions) => {
+                        result = run(stream, api.as_ref(), &base, &mut sessions, args.repeat_state) => {
                             if let Err(error) = result { eprintln!("接続を終了しました ({error})"); }
                         }
                     }

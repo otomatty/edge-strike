@@ -1,6 +1,9 @@
 //! ローカル・通信の1対1を入力、画面、音に接続する。
+mod avatar;
 mod controls;
+mod history;
 mod online;
+mod route;
 mod view;
 
 use crate::{
@@ -8,17 +11,18 @@ use crate::{
     map::DuelCollision,
     player::{MoveTuningRes, Player, SimState, SimTick, ViewKick},
     round::{Round, Screen},
+    settings::Settings,
     weapon::{Weapon, WeaponInput},
 };
 use bevy::prelude::*;
 use edge_shared::{
-    duel::{Duel, Events, Input, Outcome, TICKS_PER_SECOND, basin},
+    duel::{Arena, Duel, Events, Input, Outcome, TICKS_PER_SECOND},
     movement::{MoveInput, PlayerState},
 };
 
 pub(crate) use controls::{SecondInput, collect_second};
 pub use online::{Room, Status};
-pub(crate) use view::DuelViewPlugin;
+pub(crate) use view::{DuelViewPlugin, ReadyFrames};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opponent {
@@ -46,7 +50,10 @@ impl From<Events> for DuelCue {
     }
 }
 
+const HIT_TICKS: u32 = 12;
+
 pub struct DuelSession {
+    pub arena: Arena,
     pub game: Duel,
     pub opponent: Opponent,
     previous: [PlayerState; 2],
@@ -54,6 +61,7 @@ pub struct DuelSession {
     online: Option<online::Online>,
     pub feedback: &'static str,
     feedback_ticks: u32,
+    history: history::History,
     pub hit_ticks: [u32; 2],
     pub firing_ticks: [u32; 2],
 }
@@ -61,19 +69,22 @@ pub struct DuelSession {
 impl DuelSession {
     pub(crate) fn new(
         opponent: Opponent,
+        arena: Arena,
         room: Option<&Room>,
         collision: &DuelCollision,
         tuning: &MoveTuningRes,
     ) -> Self {
-        let game = Duel::new(basin::SPAWNS, &collision.0, &tuning.0);
+        let game = Duel::new(arena.site().spawns, &collision.0, &tuning.0);
         Self {
             previous: std::array::from_fn(|index| game.fighters()[index].body),
             game,
+            arena,
             opponent,
-            ai: default(),
-            online: room.map(online::Online::connect),
+            ai: controls::Pilot::new(opponent, arena, &collision.0, &tuning.0),
+            online: room.map(|room| online::Online::connect(room, arena)),
             feedback: "",
             feedback_ticks: 0,
+            history: default(),
             hit_ticks: [0; 2],
             firing_ticks: [0; 2],
         }
@@ -85,6 +96,10 @@ impl DuelSession {
 
     pub fn network_status(&self) -> Option<Status> {
         self.network().map(|(_, status)| status)
+    }
+
+    pub fn recent_scores(&self) -> &str {
+        self.history.text()
     }
 
     pub fn outcome(&self) -> &'static str {
@@ -116,7 +131,7 @@ impl DuelSession {
         }
         for (i, reset_view) in reset.into_iter().enumerate() {
             self.hit_ticks[i] = if cue.hit[1 - i] {
-                12
+                HIT_TICKS
             } else {
                 self.hit_ticks[i].saturating_sub(1)
             };
@@ -129,6 +144,11 @@ impl DuelSession {
                 self.previous[i] = self.game.fighters()[i].body;
             }
         }
+        self.history.record(
+            self.opponent,
+            self.game.seconds(),
+            self.game.fighters().each_ref().map(|fighter| fighter.score),
+        );
         if cue.defeated.contains(&true) {
             self.feedback_ticks = 2 * TICKS_PER_SECOND;
             self.feedback = match (self.opponent, cue.defeated) {
@@ -152,10 +172,11 @@ pub(crate) fn advance_duel(
     (mut first, mut second): (ResMut<PlayerIntent>, ResMut<SecondInput>),
     (mut look, mut kick, mut weapon): (ResMut<LookAngles>, ResMut<ViewKick>, ResMut<Weapon>),
     (mut tick, mut grab): (ResMut<SimTick>, ResMut<CursorGrab>),
-    (world, tuning, frames): (
+    (world, tuning, frames, settings): (
         Res<DuelCollision>,
         Res<MoveTuningRes>,
         Option<Res<view::ReadyFrames>>,
+        Res<Settings>,
     ),
     mut cues: MessageWriter<DuelCue>,
 ) {
@@ -193,7 +214,7 @@ pub(crate) fn advance_duel(
         (view.cue, view.reset)
     } else {
         let rival = match session.opponent {
-            Opponent::Cpu => session.ai.input(two, one, &world.0),
+            Opponent::Cpu => session.ai.input(two, one, &world.0, settings.cpu_level),
             Opponent::Local => second.consume(two),
             Opponent::Online => return,
         };

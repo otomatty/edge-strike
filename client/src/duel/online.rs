@@ -3,8 +3,9 @@ mod network;
 
 use super::DuelCue;
 use bevy::prelude::Resource;
+use edge_realtime::Endpoint;
 use edge_shared::{
-    duel::{Duel, Input, TICKS_PER_SECOND},
+    duel::{Arena, Duel, Input, TICKS_PER_SECOND},
     movement::{self, CollisionWorld, MoveInput, MoveTuning, PlayerState},
     protocol::duel::{Command, Cues, Phase, State},
 };
@@ -12,11 +13,32 @@ use network::{Network, Update};
 use std::{collections::VecDeque, str::FromStr};
 
 #[derive(Resource, Clone, Debug, PartialEq, Eq)]
-pub struct Room(String);
+pub struct Room {
+    name: String,
+    relay: Endpoint,
+}
 
 impl Room {
     pub fn name(&self) -> &str {
-        &self.0
+        &self.name
+    }
+
+    pub fn with_relay(mut self, relay: Endpoint) -> Self {
+        self.relay = relay;
+        self
+    }
+
+    pub fn relay(&self) -> &Endpoint {
+        &self.relay
+    }
+
+    fn url(&self, arena: Arena) -> String {
+        format!(
+            "{}/room/{}/ws?map={}&tick_hz=60&timer=timeout",
+            self.relay.as_str(),
+            self.name,
+            arena.room_key()
+        )
     }
 }
 
@@ -28,7 +50,10 @@ impl FromStr for Room {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
         {
-            Ok(Self(name.to_string()))
+            Ok(Self {
+                name: name.to_owned(),
+                relay: Endpoint::default(),
+            })
         } else {
             Err("部屋名は英数字、ハイフン、下線で1〜64文字を指定してください")
         }
@@ -109,9 +134,9 @@ pub(super) struct Presentation {
 }
 
 impl Online {
-    pub fn connect(room: &Room) -> Self {
+    pub fn connect(room: &Room, arena: Arena) -> Self {
         Self {
-            network: Network::connect(room),
+            network: Network::connect(room, arena),
             room: room.clone(),
             status: Status::Connecting,
             replica: Replica::default(),

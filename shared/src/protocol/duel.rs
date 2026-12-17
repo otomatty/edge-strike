@@ -1,20 +1,21 @@
-//! 船溜まりの通信対戦専用の v1。計測用 v0 の Hello / Welcome と Ping / Pong を共用。
+//! 上層のある 4 地区を共有する通信対戦専用の v4。計測用 v0 の Hello / Welcome と Ping / Pong を共用。
 use super::{DecodeError, Reader, check_len};
 use crate::{
     duel::{
-        Duel, Events, Fighter, Input, MAX_HEALTH, RESPAWN_TICKS, SCORE_LIMIT, TICKS_PER_SECOND,
-        TIME_LIMIT,
+        Arena, Duel, Events, Fighter, Input, MAX_HEALTH, RESPAWN_TICKS, SCORE_LIMIT,
+        TICKS_PER_SECOND, TIME_LIMIT,
     },
     movement::{MoveInput, PlayerState},
     weapon::{Recoil, WeaponInput, WeaponSpec, WeaponState},
 };
 use glam::Vec3;
 
-pub const VERSION: u16 = 1;
+// 地形は通信せず双方で生成する。旧マップの端末とは接続しない。
+pub const VERSION: u16 = 4;
 const COMMAND: u8 = 0x04;
 const STATE: u8 = 0x84;
 pub const COMMAND_LEN: usize = 25;
-pub const STATE_LEN: usize = 198;
+pub const STATE_LEN: usize = 199;
 
 /// 1試合の間は1から単調増加。0はサーバーで一度も処理していないことを示す。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -142,6 +143,7 @@ impl Cues {
 
 #[derive(Debug, Clone)]
 pub struct State {
+    pub arena: Arena,
     pub tick: u32,
     pub phase: Phase,
     pub ack: [u32; 2],
@@ -161,6 +163,7 @@ impl State {
             out.extend([c.fired, c.dry_fire, c.hit, c.defeated, c.respawned]);
             write_fighter(out, &self.game.fighters()[i]);
         }
+        out.push(self.arena as u8);
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
@@ -190,12 +193,18 @@ impl State {
         };
         let (ack_a, cues_a, a) = read()?;
         let (ack_b, cues_b, b) = read()?;
+        let id = input.u8()?;
+        let arena = Arena::ALL
+            .into_iter()
+            .find(|a| *a as u8 == id)
+            .ok_or(DecodeError::InvalidDuel)?;
         Ok(Self {
+            arena,
             tick,
             phase,
             ack: [ack_a, ack_b],
             cues: [cues_a, cues_b],
-            game: Duel::from_basin([a, b], remaining, false),
+            game: Duel::from_state(arena, [a, b], remaining, false),
         })
     }
 
@@ -203,7 +212,7 @@ impl State {
     pub fn view(&self, second: bool, predicted: PlayerState) -> Duel {
         let mut fighters = self.game.fighters().clone();
         fighters[usize::from(second)].body = predicted;
-        Duel::from_basin(fighters, self.game.remaining_ticks(), second)
+        Duel::from_state(self.arena, fighters, self.game.remaining_ticks(), second)
     }
 }
 
