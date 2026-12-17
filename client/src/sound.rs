@@ -68,14 +68,15 @@ fn soundtrack(
 ) {
     use Screen::*;
     let network = round.duel().and_then(|duel| duel.network_status());
-    let screen = if matches!(
-        network,
-        Some(
-            crate::duel::Status::Connecting
-                | crate::duel::Status::Preparing
-                | crate::duel::Status::Waiting
-        )
-    ) {
+    let screen = if round.screen == Network
+        || matches!(
+            network,
+            Some(
+                crate::duel::Status::Connecting
+                    | crate::duel::Status::Preparing
+                    | crate::duel::Status::Waiting
+            )
+        ) {
         Home
     } else {
         round.screen

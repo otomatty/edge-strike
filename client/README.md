@@ -31,7 +31,14 @@ cargo run -p edge-client -- --preset low
 
 ## 通信対戦を試す
 
-案 B の検証用です。通常起動時はネットワークに接続しません。同じマシンで [試合サーバーと中継](../docs/realtime-duel.md#始め方) を起動した後、次のコマンドを2つの端末で実行します。部屋名は2人とも同じにしてください。
+通常起動では通信しません。同じ PC で [試合サーバーと中継](https://github.com/otomatty/edge-strike/blob/main/docs/realtime-duel.md#始め方) を起動してから、クライアントを2つ開きます。
+
+1. タイトルの **DUEL / NETWORK** を選びます。
+2. **ROOM CODE** に同じ部屋名を入力します。半角の英数字、ハイフン、下線が使えます。大文字と小文字は区別します。
+3. 既定の中継で遊ぶ場合は **RELAY** をそのままにします。変更するときは Tab またはクリックで欄を切り替え、信頼できる接続先を入力します。Ctrl+A で全選択、Ctrl+V で貼り付けができます。
+4. **JOIN ROOM** または Enter で参加します。入力中は接続しません。Esc でタイトルに戻ります。
+
+起動時に部屋名を指定すると、メニューを開かずに参加できます。次のコマンドを2つの端末で実行します。
 
 ```sh
 cargo run --locked --release -p edge-client -- --realtime-room port-01
@@ -39,9 +46,16 @@ cargo run --locked --release -p edge-client -- --realtime-room port-01
 
 ビルド済みの Linux 版では `./edge-client --realtime-room port-01`、Windows 版では `.\edge-client.exe --realtime-room port-01` で起動します。クライアントだけを収録した配布用 ZIP には試合サーバーと中継が含まれません。
 
+中継の待受ポートを変更した場合は、両方のクライアントで指定します。
+
+```sh
+./edge-client --realtime-room port-01 --relay-url ws://127.0.0.1:9100
+```
+
+- 接続先には中継のルートを指定します。既定は `ws://127.0.0.1:8790` です。外部の中継には信頼できる運営者の `wss://` を使ってください。認証情報、パス、クエリ、フラグメントは指定できません。接続先と部屋名は設定ファイルには保存しません。
 - **CONNECTING** で接続し、**PREPARING MAP** で描画を準備します。**WAITING FOR PLAYER** の間は相手待ちです。2人がそろうと試合が始まります。左の **YOU** が自分、右の **RIVAL** が相手の得点です。
 - 通信対戦は一時停止できません。ウィンドウを切り替えると自分の操作だけを止めます。画面をクリックして操作を再開します。**Esc** で退出すると相手には **MATCH ENDED** を表示します。
-- **NO LINK** のときは、同じ PC のポート8790に中継があること、試合サーバーの起動と空き枠を確認してください。途中で切れた場合は **LINK LOST** です。**PLAY AGAIN** または **DUEL / REJOIN ROOM** で同じ部屋に新しく接続します。
+- **NO LINK** のときは、指定した接続先（既定は同じ PC のポート8790）に中継があること、試合サーバーの起動と空き枠を確認してください。途中で切れた場合は **LINK LOST** です。**REJOIN ROOM** で同じ部屋に新しく接続します。**EDIT ROOM** で部屋名と接続先を訂正できます。中断した試合の得点は引き継ぎません。
 - 部屋名は1〜64文字の英数字、下線、ハイフンを使えます。例はローカルの動作確認用です。インターネットへの中継の公開、認証、対戦相手の自動検索は含まれません。
 
 ## 1対1で遊ぶ
@@ -83,6 +97,8 @@ cargo run --locked --release -p edge-client -- --realtime-room port-01
 
 | 引数 | 内容 |
 | --- | --- |
+| `--realtime-room NAME` | この部屋の通信対戦に直接参加 |
+| `--relay-url URL` | 中継のルート。部屋名を指定しなければ参加画面の初期値だけを変更 |
 | `--config PATH` | 設定ファイル。既定は作業ディレクトリの `edge-strike.ron` |
 | `--assets DIR` | アセットのルート。既定はリポジトリの `assets/`。直下に `props/`、`weapons/`、`desktop/`、`audio/` を置く |
 | `--preset low\|medium\|high` | 描画プリセット |
@@ -173,6 +189,7 @@ PostUpdate   足元の位置と目の高さを補間し、カメラ、的と HUD
 - [ ] ジャンプの高さと滞空時間、左のブロックから床の木箱、ブロック上の木箱、コンテナへ上れること。`MoveTuning::DEFAULT` の `jump_speed`・`gravity` と `MapDef::practice` の配置。
 - [ ] 梁をしゃがんでくぐれ、壁や小物の角に不自然に引っかからない。`MoveTuning::DEFAULT` の `crouching_height`・`standing_height`・`radius` と `MapDef::practice` の寸法。
 - [ ] **KEY BINDINGS** でジャンプを F に変更し、タイトルの案内と試合中の入力が変わる。再起動しても設定が残り、Esc での取り消し、予約済みキーの拒否、既定値の復元も動く。
+- [ ] **DUEL / NETWORK** で空の部屋名や無効な中継を訂正できること、Tab で欄を移動できること、参加失敗後に **EDIT ROOM** から変更できることを確認します。
 - [ ] 視点の感度と上下の制限、開始時の捕捉、Esc での一時停止が正しい。`settings.rs` の `ControlSettings` と `input.rs` の `collect_input`・`sync_cursor_window`。
 - [ ] 射撃の連射速度、反動と復帰、リロード、ヒットマーカーと的の反応が適切。`WeaponSpec::KESTREL`、`target.rs` の体力・復活と明滅時間、`hud.rs` の `HIT_MARKER_SECONDS`。
 - [ ] HUD の位置と文字が読みやすい。`hud.rs` の `spawn_hud` に位置・余白・文字サイズがある。
@@ -206,5 +223,5 @@ CPU の位置に応じた効果音、足音、着地音を再生します。画�
 ## 既知の制限
 
 - 段差を自動で乗り越える処理はありません。小物は Y 軸の 90 度単位で配置でき、当たり判定は軸に平行な箱です。
-- 通信対戦は `--realtime-room` で明示的に選ぶ試作です。通常の起動では CPU 対戦と画面分割での同時対戦ができます。
+- 通信対戦は部屋名を共有して参加する試作です。公開中継や対戦相手の自動検索は含みません。
 - 小物は 12 m・24 m で LOD を切り替えます。当たり判定の外部定義、ライトのベイク、動的解像度は未実装です。
