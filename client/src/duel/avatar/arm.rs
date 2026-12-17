@@ -1,11 +1,15 @@
 //! 主観カメラで見える手元。奥行きと親の座標は ViewModel に合わせる。
 //! 袖の先は広い視野角でも画面下端の外へ伸ばす。
-use super::{geometry::*, rig::HIPS};
+use super::{
+    geometry::*,
+    outfit::{CLOTH, GUARD_CAMO},
+    rig::HIPS,
+};
 use bevy::prelude::*;
 
 pub(super) fn hand() -> [Mesh; 2] {
     let mut m = Model::default();
-    let mut sleeve = Model::default();
+    let mut band = Model::default();
     let fixed = bind(HIPS);
     // 手首が原点。前腕の軸に沿って袖の断面と時計の文字盤を配置する。
     let cuff = Vec3::new(-42., -77., -332.);
@@ -17,7 +21,8 @@ pub(super) fn hand() -> [Mesh; 2] {
     let dark = [36, 49, 66];
     let gray = [72, 92, 109];
     let tape = [221, 242, 249];
-    sleeve.loft(
+    m.surface(Surface::Camo);
+    m.loft(
         0.,
         28,
         &[
@@ -42,14 +47,12 @@ pub(super) fn hand() -> [Mesh; 2] {
             p.z += fold * 1.4;
             (
                 project(p),
-                tint(
-                    [211, 234, 250],
-                    0.91 + 0.08 * fold + 0.052 * (p.y * 0.197).sin(),
-                ),
+                tint(GUARD_CAMO, 0.91 + 0.08 * fold + 0.052 * (p.y * 0.197).sin()),
                 fixed,
             )
         },
     );
+    m.surface(Surface::Webbing);
     m.loft(
         0.,
         28,
@@ -57,23 +60,18 @@ pub(super) fn hand() -> [Mesh; 2] {
             [-184., 71., 71., -1.],
             [-178., 72., 72., -1.],
             [-166., 71., 72., -1.],
-            [-165., 71., 72., -1.],
-            [-141., 70., 71., 1.],
             [-140., 70., 71., 1.],
             [-122., 69., 70., 1.],
             [-119., 65., 66., 1.],
         ],
-        |p, _| {
-            (
-                project(p),
-                if (-165. ..=-141.).contains(&p.y) {
-                    tape
-                } else {
-                    dark
-                },
-                fixed,
-            )
-        },
+        |p, _| (project(p), dark, fixed),
+    );
+    // 濃色の袖口の上に細い識別布。腕章と同じ染料と織り目を共有する。
+    band.loft(
+        0.,
+        28,
+        &[[-165., 73., 74., -1.], [-142., 72., 73., 1.]],
+        |p, _| (project(p), CLOTH, fixed),
     );
     for (lo, hi, r, color) in [
         (-122., -119., 70., gray),
@@ -87,6 +85,7 @@ pub(super) fn hand() -> [Mesh; 2] {
             (project(p), color, fixed)
         });
     }
+    m.surface(Surface::Shell);
     m.loft(
         0.,
         22,
@@ -201,5 +200,5 @@ pub(super) fn hand() -> [Mesh; 2] {
             fixed,
         );
     }
-    [m.rigid(false), sleeve.rigid(true)]
+    [m.rigid(false), band.rigid(true)]
 }

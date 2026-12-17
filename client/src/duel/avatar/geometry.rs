@@ -1,5 +1,6 @@
 //! 衣服と顔の輪郭を断面から組み立てる。原型寸法は mm、法線計算の後に m に変換。
-//! 体とジャケットをそれぞれひとつのスキンにし、小物単位の描画を増やさない。
+//! 体と識別布をそれぞれひとつのスキンにし、小物単位の描画を増やさない。
+pub(super) use super::textile::Surface;
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
@@ -31,9 +32,84 @@ pub(super) struct Model {
     joints: Vec<[u16; 4]>,
     weights: Vec<[f32; 4]>,
     indices: Vec<u32>,
+    distant: bool,
+    surface: Surface,
+    detail_uv: Vec<[f32; 2]>,
 }
 
 impl Model {
+    pub fn skinned(close: bool) -> Self {
+        Self {
+            distant: !close,
+            ..default()
+        }
+    }
+
+    /// 次の部材から適用する表面。肌を含む無地は頂点色をそのまま使う。
+    pub fn surface(&mut self, value: Surface) {
+        self.surface = value;
+    }
+
+    /// 複数の小物を、取り付け位置を中心にまとめて傾ける。
+    pub fn orient(&mut self, pivot: [f32; 3], rotation: Quat, add: impl FnOnce(&mut Model)) {
+        let first = self.positions.len();
+        let p = Vec3::from(pivot);
+        add(self);
+        for v in &mut self.positions[first..] {
+            *v = (p + rotation * (Vec3::from(*v) - p)).to_array();
+        }
+    }
+
+    /// 面取りした八角柱。寸法は全幅、全高、厚み、角を落とす長さ。
+    pub fn panel(&mut self, center: [f32; 3], size: [f32; 4], color: Ink, skin: Skin) {
+        let [x, y, z] = center;
+        let [w, h, d, c] = size;
+        let r = (d * 0.18).min(c * 0.51).min(4.);
+        // 遠景では前後の輪郭だけを残し、縁の細い面を省く。
+        let distant = self.distant;
+        self.grid(8, if distant { 2 } else { 4 }, true, |i, j| {
+            let j = if distant { j * 3 } else { j };
+            let edge = if j == 0 || j == 3 { r } else { 0. };
+            let (a, b) = (w * 0.5 - edge, h * 0.5 - edge);
+            let k = c.min(0.85 * a).min(0.85 * b);
+            let u = [-a + k, a - k, a, a, a - k, -a + k, -a, -a][i];
+            let v = [b, b, b - k, -b + k, -b, -b, -b + k, b - k][i];
+            let depth = [-0.5 * d, -0.5 * d + r, 0.5 * d - r, 0.5 * d][j];
+            let light = if j == 0 || j == 3 {
+                0.98
+            } else if v > 0. {
+                1.16
+            } else {
+                0.79
+            };
+            (Vec3::new(x + u, y + v, z + depth), tint(color, light), skin)
+        });
+    }
+
+    /// 縁取りや留め具のように小さいものは角を落とさず、面ごとに法線を立てる。
+    pub fn tab(&mut self, center: [f32; 3], size: [f32; 3], color: Ink, skin: Skin) {
+        let center = Vec3::from(center);
+        let half = Vec3::from(size) * 0.5;
+        for (x, y, z) in [
+            (Vec3::X, Vec3::Y, Vec3::Z),
+            (Vec3::Y, Vec3::Z, Vec3::X),
+            (Vec3::Z, Vec3::X, Vec3::Y),
+        ] {
+            for sign in [-1., 1.] {
+                let normal = z * sign;
+                self.grid(2, 2, false, |i, j| {
+                    let corner =
+                        normal + x * (1. - 2. * i as f32) * sign + y * (2. * j as f32 - 1.);
+                    (
+                        center + corner * half,
+                        tint(color, 1. + 0.15 * normal.y),
+                        skin,
+                    )
+                });
+            }
+        }
+    }
+
     fn push(&mut self, position: Vec3, color: Ink, Skin(a, b, f): Skin) {
         self.positions.push(position.to_array());
         let [r, g, b8] = color;
@@ -66,6 +142,8 @@ impl Model {
                 }
             }
         }
+        self.surface
+            .project(&self.positions[base as usize..], &mut self.detail_uv);
         if closed {
             let top = base + (rows - 1) as u32 * width;
             for n in 1..width - 1 {
@@ -190,6 +268,9 @@ impl Model {
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
         .with_inserted_indices(Indices::U32(self.indices));
+        if !woven {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, self.detail_uv);
+        }
         // 目元や縫い目の三角形は数 mm。小面積の除外判定にかからない単位で法線を作る。
         mesh.compute_smooth_normals();
         mesh.scale_by(Vec3::splat(0.001));

@@ -47,7 +47,7 @@ fn both_outfits_have_valid_skinning_and_a_cheaper_distant_mesh() {
         };
         let full = triangles(true);
         let far = triangles(false);
-        assert!(full < 30000 && far > 0 && 5 * far < full);
+        assert!(full < 30_000 && (1..=4_000).contains(&far) && 5 * far < full);
     }
 }
 
@@ -273,7 +273,7 @@ fn moving_between_detail_levels_preserves_joints_and_feedback() {
     app.world_mut().write_message(Start::Duel(Opponent::Cpu));
     app.update();
     let id = app.world().get::<Avatar>(rival).unwrap();
-    let [skin, jacket] = id.parts;
+    let [skin, band] = id.parts;
     let joints = id.joints;
     let skin_material = app
         .world()
@@ -320,7 +320,7 @@ fn moving_between_detail_levels_preserves_joints_and_feedback() {
             &paint.teams[1]
         };
         assert_eq!(
-            &w.get::<MeshMaterial3d<StandardMaterial>>(jacket).unwrap().0,
+            &w.get::<MeshMaterial3d<StandardMaterial>>(band).unwrap().0,
             expected
         );
         assert_eq!(
@@ -377,5 +377,125 @@ fn upper_body_feedback_does_not_move_the_players_feet() {
         assert_eq!(surprised[leg.ankle], idle[leg.ankle]);
         assert_eq!(active[leg.ankle], idle[leg.ankle]);
         assert!(active[leg.wrist].translation.y > idle[leg.wrist].translation.y + 0.1);
+    }
+}
+
+#[test]
+fn uniforms_use_the_same_fabric_regions_in_both_views_and_keep_skin_plain() {
+    for [body, band] in [
+        outfit::tailor(0, true),
+        outfit::tailor(0, false),
+        outfit::tailor(1, true),
+        outfit::tailor(1, false),
+        arm::hand(),
+    ] {
+        // 識別布は地区と共用している帆布に UV0 を使う。
+        assert!(!band.contains_attribute(Mesh::ATTRIBUTE_UV_1));
+        let Some(Values::Float32x2(uv)) = body.attribute(Mesh::ATTRIBUTE_UV_1) else {
+            panic!("本体の模様には第2のUVが必要");
+        };
+        let mut used = [false; 4];
+        assert_eq!(uv.len(), body.count_vertices());
+        for &[u, v] in uv {
+            assert!(u.is_finite());
+            // 最小のミップマップでも隣の模様が混ざらない余白を確保する。
+            let region = match v * 512. {
+                7.99..=248.01 => 0,
+                263.99..=376.01 => 1,
+                391.99..=440.01 => 2,
+                480. => 3,
+                _ => panic!("領域外のV座標 {v}"),
+            };
+            used[region] = true;
+        }
+        assert!(used[0] && used[1] && used[2]);
+        if body.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX) {
+            assert!(used[3]);
+        }
+    }
+}
+
+#[test]
+fn team_colours_survive_the_distance_switch_on_all_sides() {
+    for player in 0..2 {
+        for close in [true, false] {
+            let [_, band] = outfit::tailor(player, close);
+            let Some(Values::Float32x3(points)) = band.attribute(Mesh::ATTRIBUTE_POSITION) else {
+                panic!()
+            };
+            let Some(Values::Uint16x4(joints)) = band.attribute(Mesh::ATTRIBUTE_JOINT_INDEX) else {
+                panic!()
+            };
+            let visible = |joint: usize, side: fn(Vec3) -> bool| {
+                points
+                    .iter()
+                    .zip(joints)
+                    .any(|(p, j)| j[0] as usize == joint && side(Vec3::from(*p)))
+            };
+            // 体格ごとに胸の厚みが異なる。中央の識別布が残っているかを調べる。
+            assert!(visible(rig::CHEST, |p| p.z < -0.15
+                && p.y > 1.3
+                && p.x.abs() < 0.08));
+            assert!(visible(rig::CHEST, |p| p.z > 0.2
+                && p.y > 1.3
+                && p.x.abs() < 0.08));
+            for side in SIDES {
+                assert!(visible(side.upper, |p| p.x.abs() > 0.25));
+            }
+        }
+    }
+}
+
+#[test]
+fn hands_clear_the_thigh_pouches_during_a_stride() {
+    let floor = CollisionWorld::default();
+    for (player, fit) in rig::FIT.iter().enumerate() {
+        let [body, _] = outfit::tailor(player, true);
+        let Some(Values::Float32x3(points)) = body.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!()
+        };
+        let Some(Values::Uint16x4(joints)) = body.attribute(Mesh::ATTRIBUTE_JOINT_INDEX) else {
+            panic!()
+        };
+        for side in SIDES {
+            let fingers: Vec<_> = points
+                .iter()
+                .zip(joints)
+                .filter(|(_, j)| j[0] as usize == side.wrist)
+                .map(|(p, _)| Vec3::from(*p) - REST[side.wrist])
+                .collect();
+            assert!(!fingers.is_empty());
+            // 腿ボーンから見たポーチの中心。面取りした縁を除く内側だけを調べる。
+            let center = Vec3::new(0.1 * side.sign, -0.238, -0.003);
+            let half = Vec3::new(0.07, 0.072, 0.03);
+            let unturn = Quat::from_rotation_y(1.29 * side.sign);
+            for velocity in [
+                Vec3::ZERO,
+                Vec3::NEG_Z * 4.8,
+                Vec3::NEG_Z * 7.,
+                Vec3::X * 4.8,
+            ] {
+                let mut gait = Gait::default();
+                for frame in 0..72 {
+                    let sample = Sample {
+                        velocity,
+                        position: velocity * (frame as f32 / 60.),
+                        ..standing(player)
+                    };
+                    let pose = gait.update(sample, 1. / 60., &floor);
+                    let leg = pose[side.thigh];
+                    let hand = pose[side.wrist];
+                    for &point in &fingers {
+                        let p = leg.rotation.inverse()
+                            * (hand.transform_point(point) - leg.translation);
+                        let local = unturn * (p / Vec3::new(fit.leg, 1., fit.leg) - center);
+                        assert!(
+                            !local.abs().cmplt(half).all(),
+                            "player={player} {velocity} frame={frame}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

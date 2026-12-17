@@ -8,6 +8,7 @@ mod portrait;
 mod rig;
 #[cfg(test)]
 mod tests;
+mod textile;
 
 use super::{Opponent, Status};
 use crate::{
@@ -103,6 +104,8 @@ impl AvatarAssets<'_> {
         // 日陰の顔や濃い生地にもわずかな環境光を残す。補間する4色は暖色の肌と寒色の服に共用。
         let fill = images.add(indirect_light());
         let body = materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(textile::atlas())),
+            base_color_channel: bevy::mesh::UvChannel::Uv1,
             emissive_texture: Some(fill),
             emissive: LinearRgba::rgb(0.17, 0.16, 0.15),
             perceptual_roughness: 0.81,
@@ -318,15 +321,15 @@ pub(super) fn present(
                 }
             }
         }
-        if let Ok((_, mut jacket)) = parts.get_mut(actor.parts[1]) {
+        if let Ok((_, mut band)) = parts.get_mut(actor.parts[1]) {
             let color = paint.select(
                 i,
                 fighter.shield_ticks > 0,
                 session.hit_ticks[i] > 0,
                 session.firing_ticks[i] > 0,
             );
-            if &jacket.0 != color {
-                jacket.0 = color.clone();
+            if &band.0 != color {
+                band.0 = color.clone();
             }
         }
     }
