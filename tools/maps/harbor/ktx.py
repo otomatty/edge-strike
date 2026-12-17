@@ -27,7 +27,7 @@ def to_srgb(light):
     return np.where(light <= 0.0031308, 12.92 * light, 1.055 * light ** (1 / 2.4) - 0.055)
 
 
-def write(name, values, *, srgb=False, normals=False, prefilter=None):
+def write(name, values, *, srgb=False, normals=False, prefilter=None, output=OUTPUT):
     """浮動小数点の色、法線または材質係数から、1 px までの全ミップ段を作る。"""
     values = np.asarray(values, dtype=np.float32)
     if values.ndim == 3:
@@ -80,8 +80,8 @@ def write(name, values, *, srgb=False, normals=False, prefilter=None):
     for data, size_bytes in reversed(levels):
         index.append(struct.pack("<QQQ", offset, len(data), size_bytes))
         offset += len(data)
-    OUTPUT.mkdir(exist_ok=True, parents=True)
-    path = OUTPUT / f"{name}.ktx2"
+    output.mkdir(exist_ok=True, parents=True)
+    path = output / f"{name}.ktx2"
     with path.open("wb") as stream:
         stream.write(header)
         stream.writelines(reversed(index))
