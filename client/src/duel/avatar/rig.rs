@@ -85,3 +85,33 @@ pub(super) const REST: [Vec3; COUNT] = {
 pub(super) fn rest_pose() -> Pose {
     REST.map(Transform::from_translation)
 }
+
+/// 両端と曲げたい向きから膝または肘の位置を求める。足先のように
+/// 長軸回りの向きが決まっている場合は、同じ角度だけ脚全体も回す。
+pub(super) fn solve_limb(
+    pose: &mut Pose,
+    [upper, lower, end]: [usize; 3],
+    start: Vec3,
+    target: Transform,
+    pole: Vec3,
+    twist: Quat,
+) {
+    let a = REST[upper].y - REST[lower].y;
+    let b = REST[lower].y - REST[end].y;
+    let delta = target.translation - start;
+    let axis = delta.normalize_or(Vec3::NEG_Y);
+    let d = delta.length().clamp((a - b).abs() + 0.001, a + b - 0.0001);
+    let along = (a * a - b * b + d * d) / (2. * d);
+    let outward = pole
+        .reject_from_normalized(axis)
+        .normalize_or(Vec3::X * REST[upper].x.signum());
+    let joint = start + axis * along + outward * (a * a - along * along).max(0.).sqrt();
+    let bone = |from: Vec3, to: Vec3| {
+        Transform::from_translation(from).with_rotation(
+            Quat::from_rotation_arc(Vec3::NEG_Y, (to - from).normalize_or(Vec3::NEG_Y)) * twist,
+        )
+    };
+    pose[upper] = bone(start, joint);
+    pose[lower] = bone(joint, target.translation);
+    pose[end] = target;
+}

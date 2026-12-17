@@ -222,7 +222,7 @@ fn scene() -> App {
         PostStartup,
         |mut commands: Commands, assets: AvatarAssets| {
             let view = commands.spawn(crate::map::ViewModel).id();
-            assets.spawn_pair(commands, None, &Handle::default(), view);
+            assets.spawn_pair(commands, None, &Handle::default(), view, Handle::default());
         },
     )
     .add_systems(PostUpdate, present);
@@ -493,6 +493,140 @@ fn hands_clear_the_thigh_pouches_during_a_stride() {
                             !local.abs().cmplt(half).all(),
                             "player={player} {velocity} frame={frame}"
                         );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rifle_meshes_inherit_only_the_opposing_camera_layer_when_loaded() {
+    use bevy::world_serialization::{WorldInstanceReady, WorldInstanceSpawner};
+    let mut app = scene();
+    let actors = actors(&mut app);
+    let world = app.world_mut();
+    for (player, id) in actors.into_iter().enumerate() {
+        let hand = world.get::<Avatar>(id).unwrap().joints[SIDES[1].wrist];
+        let gun = *world.get::<Children>(hand).unwrap().first().unwrap();
+        assert_eq!(world.get::<Visibility>(gun), Some(&Visibility::Hidden));
+        assert!(world.get::<WorldAssetRoot>(gun).is_some());
+        let transform = world.get::<Transform>(gun).unwrap();
+        assert_eq!(transform.translation, -stance::GRIP);
+
+        // glTF が生成する階層と同じく、直下の部品とさらに深い階層の部品を置く。
+        let body = world.spawn((Mesh3d::default(), ChildOf(gun))).id();
+        let node = world.spawn((Transform::IDENTITY, ChildOf(gun))).id();
+        let magazine = world.spawn((Mesh3d::default(), ChildOf(node))).id();
+        let instance_id = WorldInstanceSpawner::default().spawn(Handle::<WorldAsset>::default());
+        world.trigger(WorldInstanceReady {
+            entity: gun,
+            instance_id,
+        });
+        world.flush();
+        for mesh in [body, magazine] {
+            assert_eq!(
+                world.get::<RenderLayers>(mesh),
+                Some(&RenderLayers::layer(player + 1))
+            );
+        }
+        assert_eq!(world.get::<Visibility>(gun), Some(&Visibility::Inherited));
+    }
+}
+
+#[test]
+fn both_hands_follow_the_same_grip_without_stretching_the_arms() {
+    let world = CollisionWorld::default();
+    let [left, right] = SIDES;
+    for player in 0..2 {
+        for angle in [-1.5, -0.6, 0., 0.6, 1.5] {
+            for (velocity, crouch, grounded) in [
+                (Vec3::ZERO, 0., true),
+                (Vec3::ZERO, 1., true),
+                (Vec3::NEG_Z * 7., 0., true),
+                (Vec3::Z * 4.8, 0., true),
+                (Vec3::X * 4.8, 0., true),
+                (Vec3::NEG_X * 2.4, 1., true),
+                (Vec3::NEG_Z * 5., 0., false),
+            ] {
+                let mut gait = Gait::default();
+                for i in 0..90 {
+                    let sample = Sample {
+                        position: velocity * (i as f32 / 60.),
+                        pitch: angle,
+                        velocity,
+                        grounded,
+                        crouch,
+                        active: (20..60).contains(&i),
+                        flinch: f32::from((34..40).contains(&i)),
+                        ..standing(player)
+                    };
+                    let pose = gait.update(sample, 1. / 60., &world);
+                    let stock = pose[right.wrist];
+                    let support = pose[left.wrist];
+                    let offset = stance::SUPPORT - stance::GRIP;
+                    assert!(support.translation.distance(stock.transform_point(offset)) < 1e-5);
+                    assert_eq!(stock.rotation, support.rotation);
+                    for arm in SIDES {
+                        for (a, b) in [(arm.upper, arm.elbow), (arm.elbow, arm.wrist)] {
+                            let d = pose[a].translation.distance(pose[b].translation);
+                            assert!(
+                                (d - REST[a].distance(REST[b])).abs() < 0.0001,
+                                "player {player}, {a} {b}, {d}m, pitch {angle}, {i}, {velocity}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn bringing_the_barrel_in_near_a_wall_does_not_shift_the_feet() {
+    let open = CollisionWorld::default();
+    let [left, right] = SIDES;
+    for player in 0..2 {
+        for degrees in [-90_f32, -65., -40., 0., 25., 90., 180.] {
+            let yaw = degrees.to_radians();
+            let facing = Quat::from_rotation_y(yaw);
+            for (pitch, crouch, active) in [
+                (0., 0., false),
+                (0., 0., true),
+                (-0.5, 0., true),
+                (0.5, 0., true),
+                (0., 1., true),
+            ] {
+                let s = Sample {
+                    yaw,
+                    pitch,
+                    crouch,
+                    active,
+                    ..standing(player)
+                };
+                let rest = Gait::default().update(s, 0., &open);
+                // 対角線上でも腕を畳む範囲（中心から約33 cm + 半径90 cm）の外まで確かめる。
+                for cm in 35..=125 {
+                    let d = cm as f32 * 0.01;
+                    let wall = Aabb::from_center_half_extents(
+                        Vec3::new(0., 1., -d - 0.03),
+                        Vec3::new(1., 1., 0.03),
+                    );
+                    let blocked = CollisionWorld {
+                        boxes: vec![wall],
+                        ..default()
+                    };
+                    let pose = Gait::default().update(s, 0., &blocked);
+                    let hand = pose[right.wrist];
+                    let tip = facing * hand.transform_point(stance::MUZZLE - stance::GRIP);
+                    assert!(
+                        -tip.z < d,
+                        "player={player} {pitch} {crouch} {active} {yaw} {cm} {tip}"
+                    );
+                    assert_eq!(pose[left.ankle], rest[left.ankle]);
+                    assert_eq!(pose[right.ankle], rest[right.ankle]);
+                    if cm == 125 || degrees == 180. {
+                        assert_eq!(hand, rest[right.wrist]);
                     }
                 }
             }
