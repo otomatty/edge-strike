@@ -867,6 +867,14 @@ fn local_duel_accepts_both_inputs_pauses_respawns_and_returns_to_practice() {
     key(&mut app, KeyCode::KeyU, ButtonState::Released);
     assert_eq!(fighters(&app)[1].score, 1);
     assert_eq!(fighters(&app)[0].respawn_ticks, RESPAWN_TICKS);
+    assert!(
+        app.world()
+            .resource::<Round>()
+            .duel()
+            .unwrap()
+            .recent_scores()
+            .contains("P2 > P1   [KITE]")
+    );
     assert_eq!(target(&mut app, 0), before);
     key(&mut app, KeyCode::Escape, ButtonState::Pressed);
     frames(&mut app, dt, 6);

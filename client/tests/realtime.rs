@@ -287,7 +287,7 @@ fn two_desktops_join_move_respawn_and_see_opposite_results() {
             .iter()
             .rev()
             .take(3)
-            .map(|(t, [a, b])| format!("{}:{:02}   {scorer}   {a}-{b}", t / 60, t % 60))
+            .map(|(t, [a, b])| format!("{}:{:02}   {scorer}   [KITE]   {a}-{b}", t / 60, t % 60))
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(session.recent_scores(), expected);
