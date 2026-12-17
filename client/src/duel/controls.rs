@@ -171,10 +171,11 @@ impl Pilot {
             self.route.clear();
         }
         if self.visible_ticks == 0 {
-            // input で進む次の刻みと、自分から見た敵の席（1か3）で反応差を決める。
-            // 敵を同時に見つけた味方とは発砲をずらし、陣営を入れ替えても同じ値にする。
-            let pairing = relative_seat(seat, target) / 2;
-            self.delay = ((self.ticks + 1) * 11 + pairing as u32 * 7) % 19;
+            // 同じ敵の相対席は味方の一方からは1、もう一方からは3。陣営を交換しても変わらない。
+            // 追加の待ち時間を偶数（0〜18）と奇数（1〜17）に分け、復活で ticks がずれても重ねない。
+            let parity = (relative_seat(seat, target) / 2) as u32;
+            let slot = ((self.ticks + 1) * 11 + parity * 7) % (10 - parity);
+            self.delay = 2 * slot + parity;
         }
         let mut input = self.input(cpu, &players[target], world, level);
         // 同じ狭い通路に入った時に味方と一体になってしまうのを避ける。
@@ -443,14 +444,16 @@ mod tests {
     }
 
     #[test]
-    fn swapping_teams_preserves_reaction_but_teammates_can_stagger_fire() {
+    fn swapping_teams_preserves_reaction_and_respawning_cannot_sync_teammates() {
         let (pilot, players, world) = training();
-        let first_shot = |seat, target| {
+        let first_shot = |seat, target, ticks| {
             let mut lineup = vec![players[2].clone(); 4];
             lineup[seat] = players[1].clone();
             lineup[target] = players[0].clone();
             lineup[relative_seat(seat, 2)] = players[3].clone();
             let mut bot = pilot.clone();
+            // 片方だけが復活したときは、生存してからの刻みが異なる。
+            bot.ticks = ticks;
             (1..=60)
                 .find(|_| {
                     bot.team_input(seat, &lineup, &world, CpuLevel::Hard)
@@ -460,9 +463,19 @@ mod tests {
                 .unwrap()
         };
         for (seat, target) in [(0, 1), (0, 3), (2, 1), (2, 3)] {
-            assert_eq!(first_shot(seat, target), first_shot(seat ^ 1, target ^ 1));
+            assert_eq!(
+                first_shot(seat, target, 0),
+                first_shot(seat ^ 1, target ^ 1, 0)
+            );
         }
-        assert_ne!(first_shot(0, 1), first_shot(2, 1));
+        assert_ne!(first_shot(0, 1, 100), first_shot(2, 1, 108));
+        for target in [1, 3] {
+            let mut starts = (0..=18).map(|tick| first_shot(0, target, tick));
+            let teammate_starts = (0..=18)
+                .map(|tick| first_shot(2, target, tick))
+                .collect::<Vec<_>>();
+            assert!(starts.all(|tick| !teammate_starts.contains(&tick)));
+        }
     }
 
     #[test]
