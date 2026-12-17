@@ -1,4 +1,4 @@
-//! 一人称の Kite 専用の外装。読み込み時に一度だけ投影し、元のシーン階層は保つ。
+//! 一人称と対戦相手の Kite の外装。読み込み時に一度だけ投影し、元のシーン階層は保つ。
 mod badge;
 
 use crate::{
@@ -109,6 +109,13 @@ fn coords(p: Vec3, n: Vec3, panel: Panel) -> [f32; 2] {
         let u = if a.x > a.z { u } else { 0.06 + p.x };
         (u, 0.565 + (0.107 - p.y) * 0.31)
     } else if a.x > a.z {
+        // 右側面では画面の右が -Z。銘板の中心を保ったまま文字を正立させ、
+        // 外装の長い先端だけ縮めてアトラスの端に収める。
+        let u = if n.x > 0. {
+            2. * 0.403 - u + (p.z + 0.23).min(0.) * 0.6
+        } else {
+            u
+        };
         (u, (0.116 - p.y).min(0.177))
     } else {
         (0.58 + p.x, (0.116 - p.y).min(0.177))
@@ -144,7 +151,7 @@ fn project(mesh: &mut Mesh, panel: Panel) {
 
 fn finish(
     ready: On<WorldInstanceReady>,
-    roots: Query<(), With<ViewModel>>,
+    roots: Query<(&WorldAssetRoot, Has<ViewModel>)>,
     children: Query<&Children>,
     mut parts: Query<(
         &Mesh3d,
@@ -155,7 +162,16 @@ fn finish(
     paint: Res<Finish>,
     mut commands: Commands,
 ) {
-    if !roots.contains(ready.entity) {
+    let Ok((root, view)) = roots.get(ready.entity) else {
+        return;
+    };
+    // 小物にも同じ名前の材質があり得るため、三人称側は Kite のモデルだけを対象にする。
+    if !view
+        && !root
+            .0
+            .path()
+            .is_some_and(|p| p.path() == std::path::Path::new("weapons/ar_kite_lod1.glb"))
+    {
         return;
     }
     for e in children.iter_descendants(ready.entity) {
@@ -179,8 +195,10 @@ fn finish(
             "ember" => paint.enamel.clone(),
             _ => continue,
         };
-        // カメラだけに属する外装から地面へ影を落とさない。
-        commands.entity(e).insert(NotShadowCaster);
+        // 一人称の外装だけ影を消す。相手の銃は手袋や地面に影を落とす。
+        if view {
+            commands.entity(e).insert(NotShadowCaster);
+        }
     }
 }
 
@@ -299,6 +317,71 @@ mod tests {
                 };
                 assert!(range.contains(&v));
             }
+        }
+    }
+
+    #[test]
+    fn nameplate_reads_left_to_right_on_both_sides() {
+        for outward in [Vec3::X, Vec3::NEG_X] {
+            let right = Vec3::Y.cross(outward);
+            let center = Vec3::new(0., 0.048, -0.137);
+            let at = |p| coords(p, outward, Panel::Body)[0];
+            assert!(at(center - right * 0.04) < at(center + right * 0.04));
+            assert!((at(center) * 0.64 - 0.403).abs() < 0.0001);
+            for z in [-0.528, 0.312] {
+                assert!((0.003..0.997).contains(&at(center.with_z(z))));
+            }
+        }
+    }
+
+    #[test]
+    fn finish_keeps_rival_shadows_and_ignores_unrelated_scenes() {
+        use bevy::world_serialization::WorldInstanceSpawner;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<WorldAsset>()
+            .init_resource::<Assets<Mesh>>()
+            .add_observer(finish);
+        let mut materials = Assets::<StandardMaterial>::default();
+        let shell = materials.add(StandardMaterial::default());
+        app.insert_resource(Finish {
+            shell: shell.clone(),
+            trim: Handle::default(),
+            enamel: Handle::default(),
+        });
+        let w = app.world_mut();
+        for (path, first_person, painted) in [
+            ("weapons/ar_kite_lod0.glb", true, true),
+            ("weapons/ar_kite_lod1.glb", false, true),
+            ("props/crate_wood_lod1.glb", false, false),
+        ] {
+            let scene = w
+                .resource::<AssetServer>()
+                .load(GltfAssetLabel::Scene(0).from_asset(path));
+            let root = w.spawn(WorldAssetRoot(scene)).id();
+            if first_person {
+                w.entity_mut(root).insert(ViewModel);
+            }
+            let part = w
+                .spawn((
+                    Mesh3d::default(),
+                    GltfMaterialName("alloy".into()),
+                    MeshMaterial3d::<StandardMaterial>::default(),
+                    ChildOf(root),
+                ))
+                .id();
+            let instance_id =
+                WorldInstanceSpawner::default().spawn(Handle::<WorldAsset>::default());
+            w.trigger(WorldInstanceReady {
+                entity: root,
+                instance_id,
+            });
+            w.flush();
+            assert_eq!(
+                w.get::<MeshMaterial3d<StandardMaterial>>(part).unwrap().0 == shell,
+                painted
+            );
+            assert_eq!(w.get::<NotShadowCaster>(part).is_some(), first_person);
         }
     }
 }
