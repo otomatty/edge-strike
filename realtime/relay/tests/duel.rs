@@ -83,7 +83,7 @@ async fn two_players_receive_the_same_final_score_over_webrtc() -> Result<()> {
             assert_eq!(state.game.outcome(), Some(Outcome::First));
             assert_eq!(state.game.fighters()[0].score, SCORE_LIMIT);
             assert_eq!(state.game.fighters()[1].score, 0);
-            assert!(state.ack.iter().all(|seq| *seq > 0));
+            assert!(state.ack[..2].iter().all(|seq| *seq > 0));
             assert_eq!(u32::from(state.cues[1].respawned), SCORE_LIMIT - 1);
         }
         assert_eq!(a.ack, b.ack);

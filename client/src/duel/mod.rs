@@ -1,4 +1,4 @@
-//! ローカル・通信の1対1を入力、画面、音に接続する。
+//! ローカル・通信の対戦を入力、画面、音に接続する。
 mod avatar;
 mod controls;
 mod damage;
@@ -32,22 +32,27 @@ pub enum Opponent {
     Online,
 }
 
-#[derive(Message, Clone, Copy)]
+#[derive(Message, Clone, Copy, Default)]
 pub(crate) struct DuelCue {
-    pub fired: [bool; 2],
-    pub dry_fire: [bool; 2],
-    pub hit: [bool; 2],
-    pub defeated: [bool; 2],
+    pub fired: [bool; 4],
+    pub dry_fire: [bool; 4],
+    pub hit: [bool; 4],
+    pub defeated: [bool; 4],
+    pub attacker: [Option<usize>; 4],
+    pub killer: [Option<usize>; 4],
 }
 
 impl From<Events> for DuelCue {
     fn from(events: Events) -> Self {
-        Self {
-            fired: events.shots.map(|shot| shot.is_some()),
-            dry_fire: events.dry_fire,
-            hit: events.hits.map(|hit| hit.is_some()),
-            defeated: events.defeated,
+        let mut cue = Self::default();
+        for i in 0..2 {
+            cue.fired[i] = events.shots[i].is_some();
+            cue.dry_fire[i] = events.dry_fire[i];
+            cue.hit[i] = events.hits[i].is_some();
+            cue.defeated[i] = events.defeated[i];
+            cue.attacker[i] = events.attacker[i];
         }
+        cue
     }
 }
 
@@ -57,15 +62,16 @@ pub struct DuelSession {
     pub arena: Arena,
     pub game: Duel,
     pub opponent: Opponent,
-    previous: [PlayerState; 2],
+    previous: [PlayerState; 4],
     ai: controls::Pilot,
     online: Option<online::Online>,
     pub feedback: &'static str,
     feedback_ticks: u32,
     history: history::History,
     damage: [damage::Damage; 2],
-    pub hit_ticks: [u32; 2],
-    pub firing_ticks: [u32; 2],
+    pub hit_ticks: [u32; 4],
+    pub marker_ticks: [u32; 4],
+    pub firing_ticks: [u32; 4],
 }
 
 impl DuelSession {
@@ -76,9 +82,18 @@ impl DuelSession {
         collision: &DuelCollision,
         tuning: &MoveTuningRes,
     ) -> Self {
-        let game = Duel::new(arena.site().spawns, &collision.0, &tuning.0);
+        let game = if room.is_some_and(Room::teams) {
+            Duel::squad(arena, &collision.0, &tuning.0)
+        } else {
+            Duel::new(arena.site().spawns, &collision.0, &tuning.0)
+        };
         Self {
-            previous: std::array::from_fn(|index| game.fighters()[index].body),
+            previous: std::array::from_fn(|index| {
+                game.fighters()
+                    .get(index)
+                    .map(|f| f.body)
+                    .unwrap_or_default()
+            }),
             game,
             arena,
             opponent,
@@ -88,8 +103,9 @@ impl DuelSession {
             feedback_ticks: 0,
             history: default(),
             damage: default(),
-            hit_ticks: [0; 2],
-            firing_ticks: [0; 2],
+            hit_ticks: [0; 4],
+            marker_ticks: [0; 4],
+            firing_ticks: [0; 4],
         }
     }
 
@@ -103,6 +119,10 @@ impl DuelSession {
 
     pub fn link_stats(&self) -> Option<LinkStats> {
         self.online.as_ref()?.stats
+    }
+
+    pub fn joined(&self) -> u32 {
+        self.online.as_ref().map_or(0, |net| net.joined)
     }
 
     pub fn recent_scores(&self) -> &str {
@@ -133,21 +153,28 @@ impl DuelSession {
     fn present_events(
         &mut self,
         cue: DuelCue,
-        reset: [bool; 2],
+        reset: [bool; 4],
         cues: &mut MessageWriter<DuelCue>,
     ) {
         self.feedback_ticks = self.feedback_ticks.saturating_sub(1);
         if self.feedback_ticks == 0 {
             self.feedback = "";
         }
-        for (i, reset_view) in reset.into_iter().enumerate() {
-            let players = self.game.fighters();
-            self.damage[i].step(
-                players[i].eye(),
-                cue.hit[1 - i].then(|| players[1 - i].eye()),
-                reset_view,
-            );
-            self.hit_ticks[i] = if cue.hit[1 - i] {
+        let players = self.game.fighters();
+        for (i, reset_view) in reset.into_iter().take(players.len()).enumerate() {
+            if let Some(damage) = self.damage.get_mut(i) {
+                damage.step(
+                    players[i].eye(),
+                    cue.attacker[i].map(|shooter| players[shooter].eye()),
+                    reset_view,
+                );
+            }
+            self.marker_ticks[i] = if cue.hit[i] {
+                HIT_TICKS
+            } else {
+                self.marker_ticks[i].saturating_sub(1)
+            };
+            self.hit_ticks[i] = if cue.attacker[i].is_some() {
                 HIT_TICKS
             } else {
                 self.hit_ticks[i].saturating_sub(1)
@@ -161,24 +188,38 @@ impl DuelSession {
                 self.previous[i] = self.game.fighters()[i].body;
             }
         }
-        self.history.record(
-            self.opponent,
-            self.game.seconds(),
-            self.game.fighters().each_ref().map(|fighter| fighter.score),
-            self.game
-                .fighters()
-                .each_ref()
-                .map(|fighter| fighter.loadout),
-        );
+        let sides = self.game.sides();
+        let scores = sides.each_ref().map(|fighter| fighter.score);
+        if self.game.is_squad() {
+            self.history
+                .teams(self.game.seconds(), scores, players, cue.killer);
+        } else {
+            self.history.record(
+                self.opponent,
+                self.game.seconds(),
+                scores,
+                sides.each_ref().map(|fighter| fighter.loadout),
+            );
+        }
         if cue.defeated.contains(&true) {
             self.feedback_ticks = 2 * TICKS_PER_SECOND;
-            self.feedback = match (self.opponent, cue.defeated) {
-                (_, [true, true]) => "TRADE   +1 EACH",
-                (Opponent::Cpu | Opponent::Online, [false, true]) => "YOU   +1",
-                (Opponent::Cpu, _) => "CPU   +1",
-                (Opponent::Online, _) => "RIVAL   +1",
-                (Opponent::Local, [false, true]) => "P1   +1",
-                (Opponent::Local, _) => "P2   +1",
+            let [a, b, c, d] = cue.defeated;
+            self.feedback = if self.game.is_squad() {
+                match (a || c, b || d) {
+                    (true, true) => "BOTH TEAMS SCORED",
+                    (_, true) if cue.killer.contains(&Some(0)) => "YOU SCORED",
+                    (_, true) => "ALLY SCORED",
+                    _ => "ORANGE SCORED",
+                }
+            } else {
+                match (self.opponent, [a, b]) {
+                    (_, [true, true]) => "TRADE   +1 EACH",
+                    (Opponent::Cpu | Opponent::Online, [false, true]) => "YOU   +1",
+                    (Opponent::Cpu, _) => "CPU   +1",
+                    (Opponent::Online, _) => "RIVAL   +1",
+                    (Opponent::Local, [false, true]) => "P1   +1",
+                    (Opponent::Local, _) => "P2   +1",
+                }
             };
         }
         if cue.fired.contains(&true) || cue.dry_fire.contains(&true) {
@@ -208,8 +249,10 @@ pub(crate) fn advance_duel(
     let Some(session) = round.duel_mut() else {
         return;
     };
-    let [one, two] = session.game.fighters();
-    session.previous = [one.body, two.body];
+    for (previous, fighter) in session.previous.iter_mut().zip(session.game.fighters()) {
+        *previous = fighter.body;
+    }
+    let [one, two] = session.game.sides();
     let input = Input {
         loadout: loadout.0[0],
         movement: MoveInput {
@@ -247,10 +290,13 @@ pub(crate) fn advance_duel(
         };
         rival.loadout = loadout.0[1];
         let events = session.game.tick([input, rival], &world.0, &tuning.0);
-        (DuelCue::from(events), events.respawned)
+        (
+            DuelCue::from(events),
+            [events.respawned[0], events.respawned[1], false, false],
+        )
     };
     session.present_events(cue, reset, &mut cues);
-    let [one, _] = session.game.fighters();
+    let [one, _] = session.game.sides();
     player.previous = session.previous[0];
     player.current = one.body;
     **kick = one.recoil;

@@ -1,4 +1,4 @@
-"""ローカル対戦の中継と試合サーバーを梱包し、展開した環境で2人の入室を確認する。"""
+"""ローカル対戦の中継と試合サーバーを梱包し、展開した環境で1対1と2対2の入室を確認する。"""
 import argparse
 import os
 from pathlib import Path
@@ -25,7 +25,7 @@ def check(host: Path) -> None:
         if os.environ.get("GITHUB_ACTIONS") == "true":
             message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
             print(f"::error::対戦の開始に失敗しました。{message}", flush=True)
-        raise RuntimeError(f"2人の入室を確認できませんでした。\n{message}")
+        raise RuntimeError(f"1対1または2対2の入室を確認できませんでした。\n{message}")
 
 
 def package(target: Path, runtime: Path, archive: Path, *, root: Path = ROOT) -> None:

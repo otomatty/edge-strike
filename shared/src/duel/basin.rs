@@ -56,6 +56,16 @@ impl Arena {
         }
     }
 
+    /// 同じ地形でも1対1と2対2の部屋を区別する。
+    pub const fn squad_key(self) -> &'static str {
+        match self {
+            Self::Basin => "pairs-duel",
+            Self::Market => "pairs-market",
+            Self::Grove => "pairs-grove",
+            Self::Plant => "pairs-plant",
+        }
+    }
+
     /// 「basin」は従来の計測室専用。対戦の船溜まりは「duel」のままにする。
     pub const fn room_key(self) -> &'static str {
         match self {
@@ -68,6 +78,23 @@ impl Arena {
 }
 
 impl Site {
+    /// 先着の2人がそれぞれの側、次の2人がその味方。視線が重ならないよう横にずらす。
+    pub fn squad_spawns(self) -> [Spawn; 4] {
+        let [a, b] = self.spawns;
+        [
+            a,
+            b,
+            Spawn {
+                position: a.position + Vec3::X * 1.8,
+                ..a
+            },
+            Spawn {
+                position: b.position - Vec3::X * 1.8,
+                ..b
+            },
+        ]
+    }
+
     pub fn floor(self) -> Aabb {
         debug_assert_eq!(self.parts[0].surface, Surface::Floor);
         self.parts[0].bounds
@@ -224,7 +251,7 @@ mod tests {
             assert_eq!((size.x, size.z), (x, z));
             let world = site.collision();
             let game = Duel::new(site.spawns, &world, &TUNING);
-            let [a, b] = game.fighters();
+            let [a, b] = game.sides();
             assert!(!clear_path(a.eye(), b.eye(), &world));
             assert_eq!(a.body.position, -b.body.position);
             for start in [a, b] {
@@ -301,10 +328,34 @@ mod tests {
     }
 
     #[test]
+    fn squad_starts_are_separate_and_screened_from_every_enemy() {
+        for arena in Arena::ALL {
+            let world = arena.site().collision();
+            let game = Duel::squad(arena, &world, &TUNING);
+            for (i, f) in game.fighters().iter().enumerate() {
+                let body = player_aabb(&f.body, &TUNING);
+                assert!(
+                    !world.boxes.iter().any(|b| overlaps(&body, b)),
+                    "{arena:?} {i}"
+                );
+                for (j, other) in game.fighters()[..i].iter().enumerate() {
+                    assert!(!overlaps(&body, &player_aabb(&other.body, &TUNING)));
+                    if crate::duel::team(j) != crate::duel::team(i) {
+                        assert!(
+                            !clear_path(f.eye(), other.eye(), &world),
+                            "{arena:?} {i} {j}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn spawns_have_space_and_cannot_see_each_other() {
         let world = collision();
         let game = Duel::new(SPAWNS, &world, &TUNING);
-        let [first, second] = game.fighters();
+        let [first, second] = game.sides();
         for player in [first, second] {
             let body = player_aabb(&player.body, &TUNING);
             assert!(!world.boxes.iter().any(|b| overlaps(&body, b)));

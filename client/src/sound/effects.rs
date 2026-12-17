@@ -70,7 +70,7 @@ pub(super) fn effects(
         MessageReader<DuelCue>,
     ),
     (weapon, player, map): (Res<Weapon>, Single<&SimState>, Res<MapDef>),
-    mut motion: Local<[Motion; 2]>,
+    mut motion: Local<[Motion; 4]>,
 ) {
     // 最後の一発で結果や交代画面になったときも、そのフレームの発射・得点音を残す。
     let end = matches!(round.screen, Screen::Results | Screen::Handoff);
@@ -85,15 +85,19 @@ pub(super) fn effects(
     }
 
     // 同じフレームで進んだ複数の刻みを、各プレイヤーごとにまとめる。
-    let mut fired = [shots.read().last().is_some(), false];
-    let mut empty = [false; 2];
+    let mut fired = [shots.read().last().is_some(), false, false, false];
+    let mut empty = [false; 4];
     let mut hit = hits.read().map(|hit| hit.destroyed).max();
     for cue in duel.read() {
-        for i in 0..2 {
+        for i in 0..4 {
             fired[i] |= cue.fired[i];
             empty[i] |= cue.dry_fire[i];
         }
-        if cue.hit.contains(&true) {
+        if round.duel().is_some_and(|s| s.game.is_squad()) {
+            if cue.hit[0] {
+                hit = Some(hit.unwrap_or(false) || cue.killer.contains(&Some(0)));
+            }
+        } else if cue.hit.contains(&true) {
             hit = Some(hit.unwrap_or(false) || cue.defeated.contains(&true));
         }
     }
@@ -117,8 +121,11 @@ pub(super) fn effects(
     for (index, state) in motion.iter_mut().enumerate() {
         // 分割画面では1P・2Pとも同じ条件で再生する。1画面の対戦では相手の音に位置を付ける。
         let (body, kind, remaining, alive, source) = if let Some(session) = round.duel() {
-            let fighter = &session.game.fighters()[index];
-            let spatial = index == 1 && session.opponent != Opponent::Local;
+            let Some(fighter) = session.game.fighters().get(index) else {
+                *state = default();
+                continue;
+            };
+            let spatial = index > 0 && session.opponent != Opponent::Local;
             (
                 &fighter.body,
                 fighter.loadout,
@@ -210,10 +217,8 @@ mod tests {
                 .eye();
             for _ in 0..2 {
                 app.world_mut().write_message(DuelCue {
-                    fired: [true, true],
-                    dry_fire: [false; 2],
-                    hit: [false; 2],
-                    defeated: [false; 2],
+                    fired: [true, true, false, false],
+                    ..default()
                 });
             }
             app.update();

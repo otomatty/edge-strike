@@ -1,6 +1,7 @@
 //! 直近3回の得点を試合ごとに保持する。通信対戦では受け取った確定スコアだけを使う。
 use super::Opponent;
 use crate::weapon::{WeaponKind, armory};
+use edge_shared::duel::team;
 
 impl Opponent {
     pub(crate) fn labels(self) -> [&'static str; 2] {
@@ -48,6 +49,42 @@ impl History {
             (true, true) => "BOTH".to_owned(),
             (false, false) => return,
         };
+        self.push(seconds, scores, change);
+    }
+
+    pub fn teams(
+        &mut self,
+        seconds: u32,
+        scores: [u32; 2],
+        players: &[edge_shared::duel::Fighter],
+        killers: [Option<usize>; 4],
+    ) {
+        if scores == self.scores {
+            return;
+        }
+        let delta = std::array::from_fn(|i| scores[i].saturating_sub(self.scores[i]));
+        let mut kills = killers
+            .into_iter()
+            .enumerate()
+            .filter_map(|(victim, source)| source.map(|i| (i, victim)));
+        let change = match (delta, kills.next(), kills.next()) {
+            ([1, 0] | [0, 1], Some((source, victim)), None) if delta[team(source)] == 1 => {
+                let labels = ["YOU", "FOE", "ALLY", "FOE"];
+                format!(
+                    "{} > {}   [{}]",
+                    labels[source],
+                    labels[victim],
+                    armory::name(players[source].loadout)
+                )
+            }
+            ([_, 0], ..) => "BLUE".into(),
+            ([0, _], ..) => "ORANGE".into(),
+            _ => "BOTH".into(),
+        };
+        self.push(seconds, scores, change);
+    }
+
+    fn push(&mut self, seconds: u32, scores: [u32; 2], change: String) {
         self.scores = scores;
         let mut next = format!(
             "{}:{:02}   {change}   {}-{}",
@@ -82,6 +119,27 @@ mod tests {
         assert_eq!(
             history.text(),
             "0:08   BOTH   3-2\n0:44   P1 > P2   [MOTH]   2-1\n0:53   P2 > P1   [WREN]   1-1"
+        );
+    }
+
+    #[test]
+    fn teams_keep_single_kills_but_do_not_guess_when_more_than_one_was_scored() {
+        use edge_shared::{
+            duel::{Arena, Duel},
+            movement::MoveTuning,
+        };
+        let game = Duel::squad(
+            Arena::Basin,
+            &Arena::Basin.site().collision(),
+            &MoveTuning::DEFAULT,
+        );
+        let mut history = History::default();
+        history.teams(58, [1, 0], game.fighters(), [None, None, None, Some(2)]);
+        history.teams(56, [3, 0], game.fighters(), [None, Some(0), None, None]);
+        history.teams(40, [4, 1], game.fighters(), [Some(1), None, None, Some(0)]);
+        assert_eq!(
+            history.text(),
+            "0:40   BOTH   4-1\n0:56   BLUE   3-0\n0:58   ALLY > FOE   [KITE]   1-0"
         );
     }
 

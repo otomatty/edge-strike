@@ -51,10 +51,7 @@ pub struct Round {
 
 impl Round {
     pub(crate) fn loading(&self, frames: Option<&ReadyFrames>) -> bool {
-        // 通信対戦は準備中も接続処理を進め、従来どおりサーバーに開始を委ねる。
-        self.screen == Screen::Playing
-            && !self.duel().is_some_and(|s| s.opponent == Opponent::Online)
-            && frames.is_some_and(|f| !f.ready())
+        self.screen == Screen::Playing && frames.is_some_and(|f| !f.ready())
     }
 
     pub fn duel(&self) -> Option<&DuelSession> {
@@ -164,7 +161,10 @@ fn practice(round: Res<Round>, frames: Option<Res<ReadyFrames>>) -> bool {
 }
 
 fn playing(round: Res<Round>, frames: Option<Res<ReadyFrames>>) -> bool {
-    round.screen == Screen::Playing && !round.loading(frames.as_deref())
+    // 通信対戦の読み込み中も入室と接続維持は進める。最初の入力は描画の準備後に送る。
+    round.screen == Screen::Playing
+        && (round.duel().is_some_and(|s| s.opponent == Opponent::Online)
+            || !round.loading(frames.as_deref()))
 }
 
 fn pause(

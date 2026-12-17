@@ -4,7 +4,7 @@ use clap::Parser;
 use edge_realtime::{Link, Mode};
 use edge_shared::protocol::{
     ClientMessage, PlayerId, ServerMessage,
-    duel::{Command as Input, Phase, State, VERSION},
+    duel::{Command as Input, Phase, SQUAD_VERSION, State, VERSION},
 };
 use serde::Deserialize;
 use std::{env, io, path::Path, process::Stdio, time::Duration};
@@ -19,7 +19,7 @@ const RELAY: &str = "ws://127.0.0.1:8790";
 #[derive(Parser)]
 #[command(about = "この PC だけで通信対戦を試す。Enter または Ctrl+C で終了")]
 struct Args {
-    /// 2人分の WebRTC 接続で対戦の開始まで試して終了する
+    /// 1対1と2対2の WebRTC 接続で対戦の開始まで試して終了する
     #[arg(long)]
     check: bool,
 }
@@ -61,14 +61,17 @@ async fn launch(dir: &Path, name: &str, args: &[&str]) -> Result<(Child, String)
     Ok((child, line))
 }
 
-async fn participant() -> Result<(Link, PlayerId)> {
-    let url = format!("{RELAY}/room/check/ws?map=duel&tick_hz=60&timer=timeout");
-    let mut link = Link::connect_for(&url, Mode::Duel).await?;
+async fn participant(teams: bool) -> Result<(Link, PlayerId)> {
+    let arena = edge_shared::duel::Arena::Basin;
+    let (key, mode, protocol_version) = if teams {
+        (arena.squad_key(), Mode::Squad, SQUAD_VERSION)
+    } else {
+        (arena.room_key(), Mode::Duel, VERSION)
+    };
+    let url = format!("{RELAY}/room/check-{key}/ws?map={key}&tick_hz=60&timer=timeout");
+    let mut link = Link::connect_for(&url, mode).await?;
     let mut bytes = Vec::new();
-    ClientMessage::Hello {
-        protocol_version: VERSION,
-    }
-    .encode(&mut bytes);
+    ClientMessage::Hello { protocol_version }.encode(&mut bytes);
     link.send(&bytes).await?;
     let ServerMessage::Welcome { player_id, .. } = ServerMessage::decode(&link.recv().await?)?
     else {
@@ -79,7 +82,11 @@ async fn participant() -> Result<(Link, PlayerId)> {
         input.sample(Default::default());
         link.send(&input.encode()).await?;
         let state = State::decode(&link.recv().await?)?;
-        if state.phase == Phase::Playing && state.ack.iter().all(|seq| *seq != 0) {
+        if state.phase == Phase::Playing
+            && state.ack[..state.game.fighters().len()]
+                .iter()
+                .all(|seq| *seq != 0)
+        {
             return Ok((link, player_id));
         }
         ensure!(state.phase != Phase::Abandoned, "対戦が中断されました");
@@ -87,10 +94,18 @@ async fn participant() -> Result<(Link, PlayerId)> {
 }
 
 async fn check() -> Result<()> {
-    let ((mut one, a), (mut two, b)) = tokio::try_join!(participant(), participant())?;
-    ensure!(a != b, "2人の参加番号が同じです");
-    tokio::join!(one.close(), two.close());
-    println!("WebRTC で2人の対戦開始を確認しました");
+    for count in [2, 4] {
+        let mut peers =
+            futures_util::future::try_join_all((0..count).map(|_| participant(count == 4))).await?;
+        let mut seats: Vec<_> = peers.iter().map(|(_, id)| id.0).collect();
+        seats.sort_unstable();
+        ensure!(
+            seats.into_iter().eq(0..count),
+            "{count}人の参加番号が一致しません"
+        );
+        futures_util::future::join_all(peers.iter_mut().map(|(link, _)| link.close())).await;
+        println!("WebRTC で{count}人の対戦開始を確認しました");
+    }
     Ok(())
 }
 
@@ -142,12 +157,12 @@ async fn main() -> Result<()> {
         "中継の起動通知が不正です"
     );
     println!(
-        "準備完了 {RELAY}\nゲームを2つ起動し、同じ部屋名で参加してください。Enter または Ctrl+C で終了します。"
+        "準備完了 {RELAY}\nゲームを2つまたは4つ起動し、同じ部屋名・地区・人数で参加してください。Enter または Ctrl+C で終了します。"
     );
     let result = tokio::select! {
         status = server.wait() => bail!("試合サーバーが停止しました {:?}", status?),
         status = relay.wait() => bail!("中継が停止しました {:?}", status?),
-        result = timeout(Duration::from_secs(30), check()), if args.check => result?,
+        result = timeout(Duration::from_secs(45), check()), if args.check => result?,
         result = exit_request(), if !args.check => result,
     };
     let (a, b) = tokio::join!(relay.kill(), server.kill());

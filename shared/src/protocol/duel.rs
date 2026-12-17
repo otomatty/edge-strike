@@ -1,9 +1,9 @@
-//! 各自が銃を選べる通信対戦専用の v6。計測用 v0 の Hello / Welcome と Ping / Pong を共用。
+//! 1対1の v6 と2対2の v7。計測用 v0 の Hello / Welcome と Ping / Pong を共用。
 use super::{DecodeError, Reader, check_len};
 use crate::{
     duel::{
         Arena, Duel, Events, Fighter, Input, MAX_HEALTH, RESPAWN_TICKS, SCORE_LIMIT,
-        TICKS_PER_SECOND, TIME_LIMIT,
+        TICKS_PER_SECOND, TIME_LIMIT, team,
     },
     movement::{MoveInput, PlayerState},
     weapon::{Recoil, WeaponInput, WeaponKind, WeaponState},
@@ -14,6 +14,10 @@ use glam::Vec3;
 pub const VERSION: u16 = 6;
 const COMMAND: u8 = 0x04;
 const STATE: u8 = 0x84;
+const SQUAD_STATE: u8 = 0x85;
+pub const SQUAD_VERSION: u16 = 7;
+/// 4人分のプレイヤーと、各自の被弾・攻撃元・撃破元、参加席ビット。
+pub const SQUAD_STATE_LEN: usize = 400;
 pub const COMMAND_LEN: usize = 25;
 pub const STATE_LEN: usize = 199;
 
@@ -143,10 +147,22 @@ pub struct Cues {
     pub hit: u8,
     pub defeated: u8,
     pub respawned: u8,
+    pub wounded: u8,
+    pub attacker: Option<usize>,
+    pub killer: Option<usize>,
 }
 
 impl Cues {
-    pub fn record(&mut self, events: &Events, slot: usize) {
+    pub fn record<const N: usize>(&mut self, events: &Events<N>, slot: usize) {
+        if N > 2
+            && let Some(source) = events.attacker[slot]
+        {
+            self.wounded = self.wounded.wrapping_add(1);
+            self.attacker = Some(source);
+            if events.defeated[slot] {
+                self.killer = Some(source);
+            }
+        }
         for (count, active) in [
             (&mut self.fired, events.shots[slot].is_some()),
             (&mut self.dry_fire, events.dry_fire[slot]),
@@ -164,28 +180,42 @@ pub struct State {
     pub arena: Arena,
     pub tick: u32,
     pub phase: Phase,
-    pub ack: [u32; 2],
-    pub cues: [Cues; 2],
+    pub ack: [u32; 4],
+    pub cues: [Cues; 4],
+    /// 接続中の席。v6の待機中は人数を伝送しない。
+    pub joined: u8,
     pub game: Duel,
 }
 
 impl State {
     pub fn encode(&self, out: &mut Vec<u8>) {
-        out.push(STATE);
+        let squad = self.game.is_squad();
+        out.push(if squad { SQUAD_STATE } else { STATE });
         out.extend(self.tick.to_le_bytes());
         out.push(self.phase as u8);
         out.extend(self.game.remaining_ticks().to_le_bytes());
-        for i in 0..2 {
+        for (i, player) in self.game.fighters().iter().enumerate() {
             out.extend(self.ack[i].to_le_bytes());
             let c = self.cues[i];
             out.extend([c.fired, c.dry_fire, c.hit, c.defeated, c.respawned]);
-            write_fighter(out, &self.game.fighters()[i]);
+            if squad {
+                out.extend([c.wounded, encode_seat(c.attacker), encode_seat(c.killer)]);
+            }
+            write_fighter(out, player);
+        }
+        if squad {
+            out.push(self.joined);
         }
         out.push(self.arena as u8);
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut input = payload(bytes, STATE, STATE_LEN)?;
+        let squad = bytes.first() == Some(&SQUAD_STATE);
+        let mut input = if squad {
+            payload(bytes, SQUAD_STATE, SQUAD_STATE_LEN)?
+        } else {
+            payload(bytes, STATE, STATE_LEN)?
+        };
         let tick = input.u32()?;
         let phase = match input.u8()? {
             0 => Phase::Waiting,
@@ -197,20 +227,46 @@ impl State {
         if remaining > TIME_LIMIT * TICKS_PER_SECOND {
             return Err(DecodeError::InvalidDuel);
         }
-        let mut read = || -> Result<_, DecodeError> {
-            let ack = input.u32()?;
+        let mut ack = [0; 4];
+        let mut cues = [Cues::default(); 4];
+        let mut read = |i: usize| -> Result<_, DecodeError> {
+            ack[i] = input.u32()?;
             let [fired, dry_fire, hit, defeated, respawned] = input.take()?;
-            let cues = Cues {
+            let c = &mut cues[i];
+            *c = Cues {
                 fired,
                 dry_fire,
                 hit,
                 defeated,
                 respawned,
+                ..Cues::default()
             };
-            Ok((ack, cues, read_fighter(&mut input)?))
+            if squad {
+                c.wounded = input.u8()?;
+                c.attacker = decode_seat(input.u8()?, i)?;
+                c.killer = decode_seat(input.u8()?, i)?;
+                if c.wounded != 0 && c.attacker.is_none() || c.defeated != 0 && c.killer.is_none() {
+                    return Err(DecodeError::InvalidDuel);
+                }
+            }
+            read_fighter(&mut input)
         };
-        let (ack_a, cues_a, a) = read()?;
-        let (ack_b, cues_b, b) = read()?;
+        let a = read(0)?;
+        let b = read(1)?;
+        let (c, d) = if squad {
+            (read(2)?, read(3)?)
+        } else {
+            (a.clone(), b.clone())
+        };
+        let joined = if squad { input.u8()? } else { 3 };
+        if squad
+            && (joined > 15
+                || phase == Phase::Playing && joined != 15
+                || a.score != c.score
+                || b.score != d.score)
+        {
+            return Err(DecodeError::InvalidDuel);
+        }
         let id = input.u8()?;
         let arena = Arena::ALL
             .into_iter()
@@ -220,17 +276,27 @@ impl State {
             arena,
             tick,
             phase,
-            ack: [ack_a, ack_b],
-            cues: [cues_a, cues_b],
-            game: Duel::from_state(arena, [a, b], remaining, false),
+            ack,
+            cues,
+            joined,
+            game: Duel::from_state(arena, [a, b, c, d], remaining, squad),
         })
     }
 
     /// 手元の表示だけを並べ替えて予測した移動を適用する。得点などの確定値はそのまま。
-    pub fn view(&self, second: bool, predicted: PlayerState) -> Duel {
-        let mut fighters = self.game.fighters().clone();
-        fighters[usize::from(second)].body = predicted;
-        Duel::from_state(self.arena, fighters, self.game.remaining_ticks(), second)
+    pub fn view(&self, seat: usize, predicted: PlayerState) -> Duel {
+        self.game.local_view(seat, predicted)
+    }
+}
+
+fn encode_seat(value: Option<usize>) -> u8 {
+    value.map_or(0, |i| (i + 1) as u8)
+}
+fn decode_seat(value: u8, victim: usize) -> Result<Option<usize>, DecodeError> {
+    match value {
+        0 => Ok(None),
+        1..=4 if team(usize::from(value - 1)) != team(victim) => Ok(Some(usize::from(value - 1))),
+        _ => Err(DecodeError::InvalidDuel),
     }
 }
 

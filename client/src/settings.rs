@@ -305,6 +305,9 @@ pub struct Cli {
     /// この部屋で通信対戦を開始する
     #[arg(long, value_name = "NAME")]
     realtime_room: Option<crate::duel::Room>,
+    /// 通信対戦を2対2で始める
+    #[arg(long, requires = "realtime_room")]
+    teams: bool,
     /// 信頼する中継のルート（既定は ws://127.0.0.1:8790、外部は wss のみ）
     #[arg(long, value_name = "URL")]
     relay_url: Option<edge_realtime::Endpoint>,
@@ -407,9 +410,10 @@ impl Cli {
     }
 
     pub fn realtime_room(&self) -> Option<crate::duel::Room> {
-        self.realtime_room
-            .clone()
-            .map(|room| room.with_relay(self.preferred_relay().0))
+        self.realtime_room.clone().map(|room| {
+            room.with_relay(self.preferred_relay().0)
+                .with_teams(self.teams)
+        })
     }
 
     pub fn preferences(&self) -> Preferences {

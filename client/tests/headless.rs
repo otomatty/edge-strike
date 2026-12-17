@@ -751,7 +751,7 @@ fn fighters(app: &App) -> &[edge_shared::duel::Fighter; 2] {
         .duel()
         .unwrap()
         .game
-        .fighters()
+        .sides()
 }
 
 #[test]

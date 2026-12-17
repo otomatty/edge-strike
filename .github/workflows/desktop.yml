@@ -44,7 +44,7 @@ jobs:
         run: >-
           npm install --prefix target/edge-runtime --no-save --ignore-scripts --no-audit --no-fund
           "@cloudflare/workerd-${{ matrix.platform }}-64@1.20261211.1"
-      - name: ZIP を展開し、WebRTC を使って2人で試合を開始する
+      - name: ZIP を展開し、WebRTC で1対1と2対2の試合を開始する
         run: >-
           python tools/desktop/package_host.py target/release
           target/edge-runtime/node_modules/@cloudflare/workerd-${{ matrix.platform }}-64/bin/${{ matrix.runtime }}

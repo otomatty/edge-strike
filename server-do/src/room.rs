@@ -48,6 +48,7 @@ pub(super) enum Layout {
     Benchmark,
     Basin,
     Duel(Arena),
+    Squad(Arena),
 }
 
 impl Layout {
@@ -56,12 +57,13 @@ impl Layout {
             Self::Benchmark => "benchmark",
             Self::Basin => "basin",
             Self::Duel(arena) => arena.room_key(),
+            Self::Squad(arena) => arena.squad_key(),
         }
     }
 
     pub(super) fn arena(self) -> Option<Arena> {
         match self {
-            Self::Duel(arena) => Some(arena),
+            Self::Duel(arena) | Self::Squad(arena) => Some(arena),
             _ => None,
         }
     }
@@ -69,6 +71,7 @@ impl Layout {
     pub(super) fn version(self) -> u16 {
         match self {
             Self::Duel(_) => edge_shared::protocol::duel::VERSION,
+            Self::Squad(_) => edge_shared::protocol::duel::SQUAD_VERSION,
             _ => edge_shared::constants::PROTOCOL_VERSION,
         }
     }
@@ -77,6 +80,7 @@ impl Layout {
         match self {
             Self::Benchmark => MAX_PLAYERS,
             Self::Basin | Self::Duel(_) => basin::SPAWNS.len(),
+            Self::Squad(_) => edge_shared::duel::MAX_FIGHTERS,
         }
     }
 }
@@ -164,9 +168,13 @@ impl Player {
                 let (sin, cos) = angle.sin_cos();
                 (angle, [8.0 * sin, 0.0, 8.0 * cos], None)
             }
-            Layout::Basin | Layout::Duel(_) => {
-                let spawn =
-                    settings.layout.arena().unwrap_or_default().site().spawns[usize::from(id.0)];
+            Layout::Basin | Layout::Duel(_) | Layout::Squad(_) => {
+                let spawn = settings
+                    .layout
+                    .arena()
+                    .unwrap_or_default()
+                    .site()
+                    .squad_spawns()[usize::from(id.0)];
                 let body = movement::PlayerState {
                     position: spawn.position,
                     on_ground: true,
@@ -309,6 +317,7 @@ impl Room {
         let active = if empty { settings } else { self.settings };
         if !active.valid()
             || active.layout.arena() != settings.layout.arena()
+            || active.layout.version() != settings.layout.version()
             || (active.layout.arena().is_some()
                 && active.tick_hz != edge_shared::duel::TICKS_PER_SECOND)
             || usize::from(id.0) >= active.layout.capacity()
@@ -615,7 +624,7 @@ mod tests {
         let tuning = MoveTuning::DEFAULT;
         let mut local = edge_shared::duel::Duel::new(basin::SPAWNS, &world, &tuning);
         for tick in 1..=56 {
-            let inputs = std::array::from_fn(|i| {
+            let inputs: [_; 2] = std::array::from_fn(|i| {
                 let movement = MoveInput {
                     yaw: basin::SPAWNS[i].yaw,
                     right: match (tick, i) {

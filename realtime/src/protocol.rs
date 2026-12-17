@@ -10,6 +10,7 @@ use edge_shared::{
 pub enum Mode {
     Benchmark,
     Duel,
+    Squad,
 }
 
 impl Mode {
@@ -21,6 +22,9 @@ impl Mode {
             ClientMessage::Hello {
                 protocol_version: duel::VERSION,
             } => Ok(Self::Duel),
+            ClientMessage::Hello {
+                protocol_version: duel::SQUAD_VERSION,
+            } => Ok(Self::Squad),
             _ => bail!("対応するバージョンの Hello が必要です"),
         }
     }
@@ -42,6 +46,11 @@ impl Mode {
                         && (1..=MAX_PLAYERS).contains(&usize::from(max_players))
                         && TICK_RATES_HZ.contains(&u32::from(tick_hz))
                 }
+                Self::Squad => {
+                    protocol_version == duel::SQUAD_VERSION
+                        && max_players == 4
+                        && u32::from(tick_hz) == TICKS_PER_SECOND
+                }
                 Self::Duel => {
                     protocol_version == duel::VERSION
                         && max_players == 2
@@ -51,7 +60,7 @@ impl Mode {
     }
 
     pub fn input_seq(self, bytes: &[u8]) -> Result<Option<u32>> {
-        if self == Self::Duel && bytes.len() == duel::COMMAND_LEN {
+        if self != Self::Benchmark && bytes.len() == duel::COMMAND_LEN {
             return Ok(Some(duel::Command::decode(bytes)?.seq));
         }
         match ClientMessage::decode(bytes)? {
@@ -62,7 +71,9 @@ impl Mode {
     }
 
     pub fn state_tick(self, bytes: &[u8]) -> Result<Option<u32>> {
-        if self == Self::Duel && bytes.len() == duel::STATE_LEN {
+        if (self == Self::Duel && bytes.len() == duel::STATE_LEN)
+            || (self == Self::Squad && bytes.len() == duel::SQUAD_STATE_LEN)
+        {
             return Ok(Some(duel::State::decode(bytes)?.tick));
         }
         match ServerMessage::decode(bytes)? {
@@ -77,6 +88,33 @@ impl Mode {
 mod tests {
     use super::*;
     use edge_shared::protocol::PlayerId;
+
+    #[test]
+    fn squad_requires_matching_hello_capacity_and_seat() {
+        let mut hello = Vec::new();
+        ClientMessage::Hello {
+            protocol_version: duel::SQUAD_VERSION,
+        }
+        .encode(&mut hello);
+        assert_eq!(Mode::hello(&hello).unwrap(), Mode::Squad);
+        for (version, limit, seat, ok) in [
+            (duel::SQUAD_VERSION, 4, 3, true),
+            (duel::VERSION, 4, 0, false),
+            (duel::SQUAD_VERSION, 2, 0, false),
+            (duel::SQUAD_VERSION, 4, 4, false),
+        ] {
+            let mut bytes = Vec::new();
+            ServerMessage::Welcome {
+                protocol_version: version,
+                player_id: PlayerId(seat),
+                tick_hz: 60,
+                max_players: limit,
+            }
+            .encode(&mut bytes);
+            assert_eq!(Mode::Squad.valid_welcome(&bytes), ok);
+            assert!(!Mode::Duel.valid_welcome(&bytes));
+        }
+    }
 
     #[test]
     fn duel_does_not_accept_a_benchmark_welcome_or_other_room_sizes() {

@@ -1,4 +1,4 @@
-//! 一人称の手元と 1 対 1 の対戦相手。姿勢、服の色、表示する層はすべてクライアントで決める。
+//! 一人称の手元と対戦中の兵士。姿勢、服の色、表示する層はすべてクライアントで決める。
 mod arm;
 mod contact;
 mod geometry;
@@ -22,7 +22,7 @@ use bevy::{
     mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     prelude::*,
 };
-use edge_shared::movement::MoveTuning;
+use edge_shared::{duel::team, movement::MoveTuning};
 use motion::{Gait, Sample};
 use rig::{COUNT, REST};
 
@@ -31,7 +31,7 @@ pub(super) struct PoseNode;
 
 #[derive(Component)]
 pub(super) struct Avatar {
-    side: usize,
+    seat: usize,
     joints: [Entity; COUNT],
     parts: [Entity; 2],
     shadows: [Entity; 2],
@@ -85,7 +85,7 @@ pub(super) fn spawn(
     view: Single<Entity, With<crate::map::ViewModel>>,
 ) {
     let rifle = server.load(GltfAssetLabel::Scene(0).from_asset("weapons/ar_kite_lod1.glb"));
-    assets.spawn_pair(
+    assets.spawn_players(
         commands,
         harbor.canvas.clone(),
         &harbor.contact,
@@ -95,7 +95,7 @@ pub(super) fn spawn(
 }
 
 impl AvatarAssets<'_> {
-    fn spawn_pair(
+    fn spawn_players(
         self,
         mut commands: Commands,
         canvas: Option<Handle<Image>>,
@@ -167,9 +167,14 @@ impl AvatarAssets<'_> {
             ));
         }
         let contact_mesh = meshes.add(contact::mesh());
-        for (side, uniform) in paint.teams.iter().enumerate() {
-            let near = outfit::tailor(side, true).map(|m| meshes.add(m));
-            let far = outfit::tailor(side, false).map(|m| meshes.add(m));
+        // 同じ陣営の兵士は服と装具の両LODを共用し、関節と姿勢だけ個別に持つ。
+        let outfits = [0, 1].map(|side| {
+            [true, false].map(|detail| outfit::tailor(side, detail).map(|m| meshes.add(m)))
+        });
+        for seat in 0..edge_shared::duel::MAX_FIGHTERS {
+            let side = team(seat);
+            let uniform = &paint.teams[side];
+            let [near, far] = outfits[side].clone();
             let root = commands
                 .spawn((Transform::IDENTITY, Visibility::Hidden))
                 .id();
@@ -179,7 +184,7 @@ impl AvatarAssets<'_> {
                     .spawn((PoseNode, Transform::from_translation(center), ChildOf(root)))
                     .id()
             });
-            stance::equip(&mut commands, &joints, side, rifle.clone());
+            stance::equip(&mut commands, &joints, seat, rifle.clone());
             let parts = std::array::from_fn(|i| {
                 commands
                     .spawn((
@@ -189,7 +194,7 @@ impl AvatarAssets<'_> {
                         } else {
                             uniform.clone()
                         }),
-                        RenderLayers::layer(side + 1),
+                        layers(seat),
                         SkinnedMesh {
                             inverse_bindposes: inverse_bindposes.clone(),
                             joints: joints.to_vec(),
@@ -207,13 +212,13 @@ impl AvatarAssets<'_> {
                         MeshMaterial3d(shade.clone()),
                         Visibility::Hidden,
                         bevy::light::NotShadowCaster,
-                        RenderLayers::layer(side + 1),
+                        layers(seat),
                         ChildOf(root),
                     ))
                     .id()
             });
             commands.entity(root).insert(Avatar {
-                side,
+                seat,
                 joints,
                 parts,
                 shadows,
@@ -225,6 +230,11 @@ impl AvatarAssets<'_> {
         }
         commands.insert_resource(paint);
     }
+}
+
+// 1人目のカメラからは自分以外を表示する。分割の2人目から見えるのは1人目のみ。
+fn layers(seat: usize) -> RenderLayers {
+    RenderLayers::layer(if seat == 0 { 1 } else { 2 })
 }
 
 fn indirect_light() -> Image {
@@ -269,6 +279,35 @@ impl Avatar {
     }
 }
 
+/// 出撃位置は遮蔽物に囲まれるので、初めて敵や味方を見た瞬間にスキニングの
+/// パイプラインを作ると一時的に銃だけ見える。読み込み画面の裏で1体分を準備する。
+pub(super) fn prepare(
+    mut commands: Commands,
+    round: Res<Round>,
+    frames: Option<Res<super::ReadyFrames>>,
+    actors: Query<&Avatar>,
+    mut preparing: Local<bool>,
+) {
+    use bevy::camera::visibility::NoFrustumCulling;
+    let loading = round.duel().is_some() && round.loading(frames.as_deref());
+    if *preparing == loading {
+        return;
+    }
+    let Some(actor) = actors.iter().find(|actor| actor.seat == 1) else {
+        return;
+    };
+    for id in actor.parts {
+        let mut part = commands.entity(id);
+        if loading {
+            part.insert((Visibility::Visible, NoFrustumCulling));
+        } else {
+            part.remove::<NoFrustumCulling>()
+                .insert(Visibility::Inherited);
+        }
+    }
+    *preparing = loading;
+}
+
 pub(super) fn present(
     round: Res<Round>,
     (fixed, time): (Res<Time<Fixed>>, Res<Time>),
@@ -283,11 +322,14 @@ pub(super) fn present(
     }
     let fraction = fixed.overstep_fraction();
     for (mut actor, mut root, mut visibility) in &mut actors {
-        let i = actor.side;
+        let i = actor.seat;
         let Some(session) = round.duel().filter(|s| {
             round.screen == Screen::Playing
-                && (i == 1 || s.opponent == Opponent::Local)
-                && tactics::visible(s.game.fighters()[i].respawn_ticks)
+                && (i != 0 || s.opponent == Opponent::Local)
+                && s.game
+                    .fighters()
+                    .get(i)
+                    .is_some_and(|f| tactics::visible(f.respawn_ticks))
                 && !matches!(
                     s.network_status(),
                     Some(Status::Connecting | Status::Preparing | Status::Waiting)
@@ -315,7 +357,7 @@ pub(super) fn present(
         // ヒット時は胸と頭だけを動かす。補間で足がずれないよう下半身は通常のまま。
         let remaining = (session.hit_ticks[i] as f32 - fraction).max(0.) / super::HIT_TICKS as f32;
         let sample = Sample {
-            side: i,
+            side: team(i),
             loadout: fighter.loadout,
             position: root.translation,
             velocity: body.velocity,
@@ -344,7 +386,7 @@ pub(super) fn present(
         }
         actor.detail(
             root.translation
-                .distance(session.game.fighters()[1 - i].body.position),
+                .distance(session.game.fighters()[usize::from(i == 0)].body.position),
             &mut parts,
         );
         for (side, id) in rig::SIDES.into_iter().zip(actor.shadows) {
@@ -362,7 +404,7 @@ pub(super) fn present(
         }
         if let Ok((_, mut band)) = parts.get_mut(actor.parts[1]) {
             let color = paint.select(
-                i,
+                team(i),
                 fighter.shield_ticks > 0,
                 session.hit_ticks[i] > 0,
                 session.firing_ticks[i] > 0,

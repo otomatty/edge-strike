@@ -86,7 +86,10 @@ pub(crate) fn equip(
             let Some(duel) = round.duel() else {
                 continue;
             };
-            duel.game.fighters()[i].loadout
+            let Some(fighter) = duel.game.fighters().get(i) else {
+                continue;
+            };
+            fighter.loadout
         } else {
             local
         };

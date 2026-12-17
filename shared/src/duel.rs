@@ -1,5 +1,7 @@
-//! ローカルと試合サーバーで共用する 1 対 1。入力だけを受け取り、両者を動かしてから同時に判定する。
+//! ローカルと試合サーバーで共用する 1 対 1 と 2 対 2。入力だけを受け取り、全員を動かしてから同時に判定する。
 pub mod basin;
+#[cfg(test)]
+mod squads;
 pub use basin::Arena;
 
 use crate::{
@@ -191,58 +193,119 @@ pub enum Outcome {
     Draw,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Events {
-    /// 各プレイヤーが発した入力のうち、実際に発射できたもの。
-    pub shots: [Option<Ray>; 2],
-    pub dry_fire: [bool; 2],
-    pub hits: [Option<f32>; 2],
-    pub defeated: [bool; 2],
-    pub respawned: [bool; 2],
+pub const MAX_FIGHTERS: usize = 4;
+
+/// 偶数席と奇数席がそれぞれ同じチーム。
+pub const fn team(seat: usize) -> usize {
+    seat % 2
+}
+
+/// 自分、敵、味方、もう一方の敵の順。サーバー席と自分視点の席を同じ変換で往復する。
+pub const fn relative_seat(viewer: usize, seat: usize) -> usize {
+    viewer ^ seat
+}
+
+/// 各欄の添字はプレイヤー番号。命中は射手別、被弾は被害者別で持つ。
+#[derive(Debug, Clone, Copy)]
+pub struct Events<const N: usize = 2> {
+    pub shots: [Option<Ray>; N],
+    pub dry_fire: [bool; N],
+    pub hits: [Option<f32>; N],
+    pub attacker: [Option<usize>; N],
+    pub defeated: [bool; N],
+    pub respawned: [bool; N],
+}
+
+impl<const N: usize> Default for Events<N> {
+    fn default() -> Self {
+        Self {
+            shots: [None; N],
+            dry_fire: [false; N],
+            hits: [None; N],
+            attacker: [None; N],
+            defeated: [false; N],
+            respawned: [false; N],
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct Duel {
-    spawns: [Spawn; 2],
-    fighters: [Fighter; 2],
+    spawns: [Spawn; MAX_FIGHTERS],
+    fighters: [Fighter; MAX_FIGHTERS],
+    squad: bool,
     remaining: u32,
 }
 
 impl Duel {
     pub fn new(spawns: [Spawn; 2], world: &CollisionWorld, tuning: &MoveTuning) -> Self {
+        let [a, b] = spawns;
+        Self::start([a, b, a, b], false, world, tuning)
+    }
+
+    pub fn squad(arena: Arena, world: &CollisionWorld, tuning: &MoveTuning) -> Self {
+        Self::start(arena.site().squad_spawns(), true, world, tuning)
+    }
+
+    fn start(
+        spawns: [Spawn; MAX_FIGHTERS],
+        squad: bool,
+        world: &CollisionWorld,
+        tuning: &MoveTuning,
+    ) -> Self {
         Self {
             spawns,
+            squad,
             fighters: spawns
                 .map(|spawn| Fighter::spawn(spawn, world.floor_y, tuning, WeaponKind::Kite)),
             remaining: TIME_LIMIT * TICKS_PER_SECOND,
         }
     }
 
-    pub fn fighters(&self) -> &[Fighter; 2] {
-        &self.fighters
+    pub fn is_squad(&self) -> bool {
+        self.squad
+    }
+
+    /// 2対2では偶数席と奇数席がそれぞれ同じチーム。得点はチームで共用。
+    pub fn fighters(&self) -> &[Fighter] {
+        &self.fighters[..if self.squad { MAX_FIGHTERS } else { 2 }]
+    }
+
+    /// 両陣営の先頭。1対1では全員、2対2では両チームを代表する2人。
+    pub fn sides(&self) -> &[Fighter; 2] {
+        self.fighters.first_chunk().unwrap()
     }
 
     pub(crate) fn remaining_ticks(&self) -> u32 {
         self.remaining
     }
 
-    /// 配信された対戦を表示用に復元する。手元のプレイヤーが左の枠になるように並べる。
     pub(crate) fn from_state(
         arena: Arena,
-        fighters: [Fighter; 2],
+        fighters: [Fighter; MAX_FIGHTERS],
         remaining: u32,
-        second: bool,
+        squad: bool,
     ) -> Self {
-        let mut duel = Self {
-            spawns: arena.site().spawns,
+        Self {
+            spawns: arena.site().squad_spawns(),
             fighters,
             remaining,
-        };
-        if second {
-            duel.fighters.swap(0, 1);
-            duel.spawns.swap(0, 1);
+            squad,
         }
-        duel
+    }
+
+    /// 自分、相手、味方、もう一方の相手の順にする。サーバー席は XOR で往復できる。
+    pub(crate) fn local_view(&self, seat: usize, body: PlayerState) -> Self {
+        let mut view = self.clone();
+        for i in 0..self.fighters().len() {
+            let source = relative_seat(seat, i);
+            if i < source {
+                view.fighters.swap(i, source);
+                view.spawns.swap(i, source);
+            }
+        }
+        view.fighters[0].body = body;
+        view
     }
 
     pub fn seconds(&self) -> u32 {
@@ -250,7 +313,7 @@ impl Duel {
     }
 
     pub fn outcome(&self) -> Option<Outcome> {
-        let [one, two] = &self.fighters;
+        let [one, two] = self.sides();
         if self.remaining != 0 && one.score.max(two.score) < SCORE_LIMIT {
             return None;
         }
@@ -261,12 +324,13 @@ impl Duel {
         })
     }
 
-    pub fn tick(
+    pub fn tick<const N: usize>(
         &mut self,
-        inputs: [Input; 2],
+        inputs: [Input; N],
         world: &CollisionWorld,
         tuning: &MoveTuning,
-    ) -> Events {
+    ) -> Events<N> {
+        assert_eq!(N, self.fighters().len(), "参加人数と入力数が異なります");
         let mut events = Events::default();
         if self.outcome().is_some() {
             return events;
@@ -280,7 +344,7 @@ impl Duel {
             }
         }
         self.remaining -= 1;
-        for (index, fighter) in self.fighters.iter_mut().enumerate() {
+        for (index, fighter) in self.fighters[..N].iter_mut().enumerate() {
             if fighter.respawn_ticks > 0 {
                 fighter.respawn_ticks -= 1;
                 if fighter.respawn_ticks == 0 {
@@ -296,21 +360,40 @@ impl Duel {
                     fighter.advance(inputs[index], world, tuning);
             }
         }
-        // 両方の命中を確定してからダメージを適用する。最終刻みの相打ちも対等に扱う。
-        for (index, shot) in events.shots.iter().enumerate() {
-            if let Some(ray) = shot {
-                events.hits[index] = contact(ray, &self.fighters[1 - index], world, tuning);
+        // 全員分の命中を先に確定し、同じ刻みの相打ちを公平に扱う。
+        // 味方には当てない。敵が重なっていれば手前の1人にだけ命中する。
+        let mut victims = [None; N];
+        for (i, shot) in events.shots.iter().enumerate() {
+            let Some(ray) = shot else { continue };
+            let best = self
+                .fighters()
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| team(*j) != team(i))
+                .filter_map(|(j, player)| contact(ray, player, world, tuning).map(|d| (j, d)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((victim, distance)) = best {
+                events.hits[i] = Some(distance);
+                victims[i] = Some(victim);
             }
         }
-        for (index, hit) in events.hits.iter().enumerate() {
-            if hit.is_some() {
-                let damage = self.fighters[index].loadout.spec().damage;
-                let other = &mut self.fighters[1 - index];
-                other.health = other.health.saturating_sub(damage as u32);
-                if !other.alive() {
-                    other.respawn_ticks = RESPAWN_TICKS;
-                    events.defeated[1 - index] = true;
-                    self.fighters[index].score += 1;
+        for (i, victim) in victims.into_iter().enumerate() {
+            let Some(j) = victim else { continue };
+            let damage = self.fighters[i].loadout.spec().damage;
+            let other = &mut self.fighters[j];
+            if !other.alive() {
+                continue;
+            }
+            events.attacker[j] = Some(i);
+            other.health = other.health.saturating_sub(damage as u32);
+            if !other.alive() {
+                other.respawn_ticks = RESPAWN_TICKS;
+                events.defeated[j] = true;
+                // 同時に同じ敵を倒しても得点は1回。2人とも倒したときは2点。
+                for (seat, ally) in self.fighters[..N].iter_mut().enumerate() {
+                    if team(seat) == team(i) {
+                        ally.score = (ally.score + 1).min(SCORE_LIMIT);
+                    }
                 }
             }
         }
@@ -409,13 +492,13 @@ mod tests {
         first[1].loadout = WeaponKind::Moth;
         let events = game.tick(first, &CollisionWorld::default(), &MoveTuning::DEFAULT);
         assert!(events.hits.iter().all(Option::is_some));
-        let [one, two] = game.fighters();
+        let [one, two] = game.sides();
         assert_eq!((one.health, two.health), (74, 50));
         assert_eq!((one.weapon.magazine, two.weapon.magazine), (11, 35));
         for _ in 0..12 {
             advance(&mut game, [true, true]);
         }
-        let [one, two] = game.fighters();
+        let [one, two] = game.sides();
         assert_eq!(one.weapon.shots_fired, 1);
         assert_eq!(two.weapon.shots_fired, 4);
         assert!(!one.alive());
@@ -483,7 +566,7 @@ mod tests {
     #[test]
     fn simultaneous_last_tick_can_draw_and_freezes_afterwards() {
         let mut game = duel();
-        for fighter in &mut game.fighters {
+        for fighter in &mut game.fighters[..2] {
             fighter.score = SCORE_LIMIT - 1;
             fighter.health = 1;
         }
@@ -493,7 +576,7 @@ mod tests {
         assert_eq!(game.outcome(), Some(Outcome::Draw));
         assert_eq!(game.seconds(), 0);
         assert_eq!(advance(&mut game, [true; 2]).shots, [None; 2]);
-        for fighter in game.fighters {
+        for fighter in game.fighters() {
             assert_eq!(fighter.score, SCORE_LIMIT);
             assert_eq!(fighter.respawn_ticks, RESPAWN_TICKS);
         }

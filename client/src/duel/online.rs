@@ -7,7 +7,7 @@ use super::DuelCue;
 use bevy::prelude::Resource;
 use edge_realtime::Endpoint;
 use edge_shared::{
-    duel::{Arena, Duel, Input, TICKS_PER_SECOND},
+    duel::{Arena, Duel, Input, TICKS_PER_SECOND, relative_seat},
     movement::{self, CollisionWorld, MoveInput, MoveTuning, PlayerState},
     protocol::duel::{Command, Cues, Phase, State},
 };
@@ -18,6 +18,7 @@ use std::{collections::VecDeque, str::FromStr};
 pub struct Room {
     name: String,
     relay: Endpoint,
+    teams: bool,
 }
 
 impl Room {
@@ -30,6 +31,15 @@ impl Room {
         self
     }
 
+    pub fn with_teams(mut self, teams: bool) -> Self {
+        self.teams = teams;
+        self
+    }
+
+    pub fn teams(&self) -> bool {
+        self.teams
+    }
+
     pub fn relay(&self) -> &Endpoint {
         &self.relay
     }
@@ -39,7 +49,11 @@ impl Room {
             "{}/room/{}/ws?map={}&tick_hz=60&timer=timeout",
             self.relay.as_str(),
             self.name,
-            arena.room_key()
+            if self.teams {
+                arena.squad_key()
+            } else {
+                arena.room_key()
+            }
         )
     }
 }
@@ -55,6 +69,7 @@ impl FromStr for Room {
             Ok(Self {
                 name: name.to_owned(),
                 relay: Endpoint::default(),
+                teams: false,
             })
         } else {
             Err("部屋名は英数字、ハイフン、下線で1〜64文字を指定してください")
@@ -164,6 +179,7 @@ pub(super) struct Online {
     pub status: Status,
     pub room: Room,
     pub stats: Option<LinkStats>,
+    pub joined: u32,
     replica: Replica,
 }
 
@@ -171,13 +187,13 @@ pub(super) struct Online {
 struct Replica {
     command: Command,
     prediction: Prediction,
-    cues: [Cues; 2],
+    cues: [Cues; 4],
 }
 
 pub(super) struct Presentation {
     pub game: Duel,
     pub cue: DuelCue,
-    pub reset: [bool; 2],
+    pub reset: [bool; 4],
 }
 
 impl Online {
@@ -187,6 +203,7 @@ impl Online {
             room: room.clone(),
             status: Status::Connecting,
             stats: None,
+            joined: 0,
             replica: Replica::default(),
         }
     }
@@ -213,6 +230,7 @@ impl Online {
                 (seat, state)
             }
         };
+        self.joined = frame.joined.count_ones();
         if !ready && frame.phase == Phase::Waiting {
             self.status = Status::Preparing;
             return None;
@@ -240,7 +258,7 @@ impl Replica {
         world: &CollisionWorld,
         tuning: &MoveTuning,
     ) -> Presentation {
-        let next = [state.cues[seat], state.cues[1 - seat]];
+        let next = std::array::from_fn(|i| state.cues[relative_seat(seat, i)]);
         let before = self.cues;
         self.cues = next;
         let cue = DuelCue {
@@ -248,6 +266,22 @@ impl Replica {
             dry_fire: std::array::from_fn(|i| before[i].dry_fire != next[i].dry_fire),
             hit: std::array::from_fn(|i| before[i].hit != next[i].hit),
             defeated: std::array::from_fn(|i| before[i].defeated != next[i].defeated),
+            attacker: std::array::from_fn(|i| {
+                if state.game.is_squad() {
+                    (before[i].wounded != next[i].wounded)
+                        .then(|| next[i].attacker.map(|source| relative_seat(seat, source)))
+                        .flatten()
+                } else {
+                    // 1対1の従来の配信では射手の命中数だけで相手を特定できる。
+                    let other = i ^ 1;
+                    (before[other].hit != next[other].hit).then_some(other)
+                }
+            }),
+            killer: std::array::from_fn(|i| {
+                (before[i].defeated != next[i].defeated)
+                    .then(|| next[i].killer.map(|source| relative_seat(seat, source)))
+                    .flatten()
+            }),
         };
         let reset = std::array::from_fn(|i| {
             self.command.seq == 0 || before[i].respawned != next[i].respawned
@@ -272,7 +306,7 @@ impl Replica {
                     .predict(state.tick, state.ack[seat], me.body, world, tuning);
         }
         Presentation {
-            game: state.view(seat == 1, predicted),
+            game: state.view(seat, predicted),
             cue,
             reset,
         }

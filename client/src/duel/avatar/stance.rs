@@ -36,7 +36,7 @@ pub(super) fn equip(
             WorldAssetRoot(model),
             crate::weapon::armory::Equipped::remote(player),
             Transform::from_translation(-GRIP),
-            RenderLayers::layer(player + 1),
+            super::layers(player),
             Visibility::Hidden,
             ChildOf(hand),
         ))

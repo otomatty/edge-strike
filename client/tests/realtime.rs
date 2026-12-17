@@ -102,7 +102,7 @@ fn test_controls_recover_when_either_player_overshoots_the_lane() {
 }
 
 fn control(app: &mut App, first: bool) {
-    let [me, other] = round(app).duel().unwrap().game.fighters();
+    let [me, other] = round(app).duel().unwrap().game.sides();
     let x = me.body.position.x;
     let difference = other.body.position - me.body.position;
     let in_lane = (2.1..3.6).contains(&x) && (2.1..3.6).contains(&other.body.position.x);
@@ -151,6 +151,9 @@ fn wait_for_first_player(app: &mut App) {
 fn cli_only_joins_a_room_when_requested() {
     let normal = Cli::try_parse_from(["edge-client"]).unwrap();
     assert!(normal.realtime_room().is_none());
+    assert!(Cli::try_parse_from(["edge-client", "--teams"]).is_err());
+    let pair = Cli::try_parse_from(["edge-client", "--teams", "--realtime-room", "b-1"]).unwrap();
+    assert!(pair.realtime_room().unwrap().teams());
     assert_eq!(normal.arena.0, edge_shared::duel::Arena::Basin);
     assert!(Cli::try_parse_from(["edge-client", "--arena", "unknown"]).is_err());
     let prefilled =
@@ -249,7 +252,7 @@ fn two_desktops_join_move_respawn_and_see_opposite_results() {
             client.update();
             // 端末ごとに状態を受け取った時刻が異なる。表示とは別に、その端末が見た確定得点を控える。
             let game = &round(client).duel().unwrap().game;
-            let scores = game.fighters().each_ref().map(|f| f.score);
+            let scores = game.sides().each_ref().map(|f| f.score);
             if scores != changes.last().map_or([0, 0], |(_, last)| *last) {
                 changes.push((game.seconds(), scores));
             }
@@ -291,7 +294,7 @@ fn two_desktops_join_move_respawn_and_see_opposite_results() {
         assert_eq!(round(app).outcome(), outcome);
         let session = round(app).duel().unwrap();
         assert_eq!(session.game.seconds(), game.seconds());
-        assert_eq!(session.game.fighters().each_ref().map(|f| f.score), scores);
+        assert_eq!(session.game.sides().each_ref().map(|f| f.score), scores);
         let expected = changes
             .iter()
             .rev()
@@ -423,5 +426,189 @@ fn each_district_pairs_only_with_the_same_map_and_preserves_the_first_seat() {
                 std::thread::sleep(Duration::from_millis(16));
             }
         }
+    }
+}
+
+fn squad(name: &str, gun: &str) -> App {
+    app_from_cli(
+        Cli::try_parse_from([
+            "edge-client",
+            "--teams",
+            "--realtime-room",
+            name,
+            "--weapon",
+            gun,
+        ])
+        .unwrap(),
+    )
+}
+
+// 各端末の描画に合わせて入力する。順次入室させて実際の席から見た仲間と得点も調べる。
+fn advance_until(apps: &mut [App], seconds: u64, done: impl Fn(&[App]) -> bool) {
+    let start = Instant::now();
+    while !done(apps) {
+        assert!(
+            start.elapsed() < Duration::from_secs(seconds),
+            "試合の更新を待機中 {:?}",
+            apps.iter()
+                .map(|a| (status(a), round(a).duel().unwrap().joined()))
+                .collect::<Vec<_>>()
+        );
+        for app in apps.iter_mut() {
+            app.update();
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+}
+
+#[test]
+#[ignore = "ローカルの workerd と edge-relay が必要"]
+fn four_desktops_wait_share_team_scores_and_finish_together() {
+    use edge_client::weapon::WeaponKind::{Kite, Moth, Wren};
+    let name = format!("bevy-squad-{}", std::process::id());
+    let mut group = Vec::new();
+    for gun in ["moth", "wren", "kite"] {
+        group.push(squad(&name, gun));
+        advance_until(&mut group, 10, |apps| {
+            apps.iter().all(|a| {
+                status(a) == Status::Waiting
+                    && round(a).duel().unwrap().joined() as usize == apps.len()
+            })
+        });
+        assert!(group.iter().all(|a| round(a).seconds() == 60));
+    }
+    // 同じ地区・名前の1対1は席を取れない。誤入室で試合は始まらない。
+    group.push(app(&name));
+    advance_until(&mut group, 10, |apps| status(&apps[3]).failed());
+    assert_eq!(status(&group.pop().unwrap()), Status::Unavailable);
+    assert!(group.iter().all(|a| status(a) == Status::Waiting));
+    group.push(squad(&name, "moth"));
+    advance_until(&mut group, 10, |apps| {
+        apps.iter().all(|a| status(a) == Status::Playing)
+    });
+    let spawns = edge_shared::duel::Arena::Basin.site().squad_spawns();
+    for (seat, client) in group.iter().enumerate() {
+        let session = round(client).duel().unwrap();
+        assert_eq!(session.joined(), 4);
+        assert_eq!(session.game.fighters().len(), 4);
+        for (i, f) in session.game.fighters().iter().enumerate() {
+            assert_eq!(f.body.position, spawns[i ^ seat].position);
+            assert_eq!(f.loadout, [Moth, Wren, Kite, Moth][i ^ seat]);
+        }
+    }
+    group.push(squad(&name, "kite"));
+    advance_until(&mut group, 10, |apps| status(&apps[4]).failed());
+    assert_eq!(status(&group.pop().unwrap()), Status::Unavailable);
+    press(&mut group[0], KeyCode::KeyZ, true);
+    advance_until(&mut group, 5, |apps| {
+        apps.iter()
+            .enumerate()
+            .all(|(seat, a)| round(a).duel().unwrap().game.fighters()[seat].body.prone)
+    });
+    press(&mut group[0], KeyCode::KeyZ, false);
+
+    // 3、4席目だけを動かして射線に出す。1、2席目は味方の得点と相手の得点を確認する。
+    let start = Instant::now();
+    let mut respawned = false;
+    while group.iter().any(|a| status(a) != Status::Finished) {
+        assert!(start.elapsed() < Duration::from_secs(75));
+        for (seat, a) in group.iter_mut().enumerate() {
+            assert!(!status(a).failed(), "席 {seat} {:?}", status(a));
+            if seat >= 2 && status(a) == Status::Playing {
+                control(a, seat == 2);
+            }
+            a.update();
+        }
+        respawned |= round(&group[3]).duel().unwrap().game.fighters()[0].shield_ticks > 0;
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(respawned);
+    let result = &round(&group[0]).duel().unwrap().game;
+    let score = result.sides()[0].score;
+    assert!((1..=SCORE_LIMIT).contains(&score));
+    assert!(score == SCORE_LIMIT || result.seconds() == 0);
+    for (seat, client) in group.iter().enumerate() {
+        let session = round(client).duel().unwrap();
+        assert_eq!(round(client).screen, Screen::Results);
+        assert_eq!(
+            round(client).outcome(),
+            if seat % 2 == 0 { "VICTORY" } else { "DEFEAT" }
+        );
+        assert_eq!(session.game.seconds(), result.seconds());
+        for (i, f) in session.game.fighters().iter().enumerate() {
+            assert_eq!(f.score, if (i ^ seat) % 2 == 0 { score } else { 0 });
+        }
+        let change = ["ALLY > FOE", "FOE > ALLY", "YOU > FOE", "FOE > YOU"][seat];
+        assert!(
+            session
+                .recent_scores()
+                .contains(&format!("{change}   [KITE]")),
+            "席 {seat} {}",
+            session.recent_scores()
+        );
+        assert!(!client.world().resource::<CursorGrab>().0);
+    }
+}
+
+#[test]
+#[ignore = "ローカルの workerd と edge-relay が必要"]
+fn teams_can_refill_a_waiting_seat_but_end_for_everyone_when_a_player_leaves() {
+    use edge_shared::duel::Arena;
+    for arena in [Arena::Market, Arena::Grove, Arena::Plant] {
+        let name = format!("bevy-team-{}-{}", arena.room_key(), std::process::id());
+        let join = || {
+            app_from_cli(
+                Cli::try_parse_from([
+                    "edge-client",
+                    "--teams",
+                    "--realtime-room",
+                    &name,
+                    "--arena",
+                    arena.room_key(),
+                ])
+                .unwrap(),
+            )
+        };
+        let mut group = vec![join(), join(), join()];
+        let ready = |apps: &[App]| {
+            apps.iter().all(|a| {
+                status(a) == Status::Waiting
+                    && round(a).duel().unwrap().joined() as usize == apps.len()
+            })
+        };
+        advance_until(&mut group, 12, ready);
+        let mut leaver = group.pop().unwrap();
+        press(&mut leaver, KeyCode::Escape, true);
+        leaver.update();
+        assert_eq!(round(&leaver).screen, Screen::Home);
+        advance_until(&mut group, 10, ready);
+        group.extend([join(), join()]);
+        advance_until(&mut group, 12, |apps| {
+            apps.iter().all(|a| status(a) == Status::Playing)
+        });
+        let spawns = arena.site().squad_spawns();
+        for start in spawns {
+            assert_eq!(
+                group
+                    .iter()
+                    .filter(
+                        |a| round(a).duel().unwrap().game.fighters()[0].body.position
+                            == start.position
+                    )
+                    .count(),
+                1
+            );
+        }
+        let mut leaver = group.pop().unwrap();
+        press(&mut leaver, KeyCode::Escape, true);
+        leaver.update();
+        advance_until(&mut group, 10, |apps| {
+            apps.iter().all(|a| status(a) == Status::Abandoned)
+        });
+        assert!(
+            group
+                .iter()
+                .all(|a| round(a).screen == Screen::Results && round(a).outcome() == "MATCH ENDED")
+        );
     }
 }

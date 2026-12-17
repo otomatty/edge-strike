@@ -11,11 +11,46 @@ use edge_shared::duel::{SCORE_LIMIT, TICKS_PER_SECOND};
 
 pub(super) fn control_hint<'a>(round: &Round, standard: &'a str) -> &'a str {
     if round.duel().is_some_and(|s| s.opponent == Opponent::Online) {
-        "ENTER   REJOIN ROOM       ESC   MAIN MENU"
+        if round.screen == crate::round::Screen::Playing {
+            "ESC   LEAVE ROOM"
+        } else {
+            "ENTER   REJOIN ROOM       ESC   MAIN MENU"
+        }
     } else if round.duel().is_some_and(|s| s.opponent == Opponent::Local) {
         "P2  ARROWS MOVE   IJKL LOOK   U FIRE\nR-CTRL AIM    O RELOAD    N JUMP"
     } else {
         standard
+    }
+}
+
+#[derive(Component)]
+pub(super) struct Ally;
+
+/// 解像度倍率に依存しないように、画面内の割合を使う。壁越しや復活待ちの味方は表示しない。
+pub(super) fn ally(
+    round: Res<Round>,
+    world: Res<crate::map::DuelCollision>,
+    camera: Single<(&Camera, &Transform), With<crate::player::PlayerCamera>>,
+    mut marker: Single<(&mut Node, &mut Visibility), With<Ally>>,
+) {
+    let (node, shown) = &mut *marker;
+    let (view, pose) = *camera;
+    if let Some(duel) = round.duel()
+        && duel.network_status() == Some(Status::Playing)
+        && let Some(friend) = duel.game.fighters().get(2)
+        && friend.alive()
+        && let Some(p) =
+            view.world_to_ndc(&GlobalTransform::from(*pose), friend.eye() + Vec3::Y * 0.44)
+        && (0.0..=1.).contains(&p.z)
+        && p.x.abs() < 0.96
+        && p.y.abs() < 0.94
+        && edge_shared::duel::clear_path(pose.translation, friend.eye(), &world.0)
+    {
+        node.left = percent(50. + 50. * p.x);
+        node.top = percent(50. - 50. * p.y);
+        shown.set_if_neq(Visibility::Inherited);
+    } else {
+        shown.set_if_neq(Visibility::Hidden);
     }
 }
 
@@ -33,8 +68,12 @@ pub(super) enum Display {
 }
 
 pub(super) fn scores(duel: &DuelSession) -> String {
-    let [one, two] = duel.game.fighters();
-    let [left, right] = duel.opponent.labels();
+    let [one, two] = duel.game.sides();
+    let [left, right] = if duel.game.is_squad() {
+        ["BLUE", "ORANGE"]
+    } else {
+        duel.opponent.labels()
+    };
     format!("{left}   {}    -    {}   {right}", one.score, two.score)
 }
 
@@ -52,6 +91,20 @@ pub(super) fn spawn(commands: &mut Commands, duel: &DuelSession) {
     commands
         .spawn((Overlay, GlobalZIndex(5), fill.clone(), Pickable::IGNORE))
         .with_children(|root| {
+            if duel.game.is_squad() {
+                root.spawn((
+                    Ally,
+                    Visibility::Hidden,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        padding: UiRect::axes(vmin(0.85), vmin(0.32)),
+                        ..default()
+                    },
+                    UiTransform::from_translation(bevy::ui::Val2::percent(-50., -100.)),
+                    BackgroundColor(Color::srgba(0.01, 0.13, 0.24, 0.86)),
+                    label("ALLY", 1.82, Color::srgb(0.45, 0.86, 1.)),
+                ));
+            }
             if local {
                 root.spawn((
                     Node {
@@ -174,7 +227,7 @@ pub(super) fn update(
     for (dot, mut visible) in &mut dots {
         let i = dot.0;
         visible.set_if_neq(
-            if players[i].alive() && duel.hit_ticks[1 - i] == 0 && sights.raised(i) {
+            if players[i].alive() && duel.marker_ticks[i] == 0 && sights.raised(i) {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
@@ -191,6 +244,11 @@ pub(super) fn update(
     for (kind, mut text, mut color, background) in &mut labels {
         let mut ink = Color::WHITE;
         let next = match *kind {
+            Display::Score
+                if duel.game.is_squad() && duel.network_status() == Some(Status::Waiting) =>
+            {
+                format!("WAITING   {} / 4", duel.joined())
+            }
             Display::Score if waiting.is_some() => waiting.unwrap_or_default().to_string(),
             Display::Score => {
                 let seconds = round.seconds();
@@ -236,6 +294,8 @@ pub(super) fn update(
                     "CLICK TO RETURN    /    ESC TO LEAVE".into()
                 } else if !duel.feedback.is_empty() {
                     duel.feedback.to_string()
+                } else if duel.game.is_squad() && waiting.is_none() {
+                    format!("YOU ARE BLUE    /    FIRST TO {SCORE_LIMIT}")
                 } else if let Some((room, _)) = duel.network() {
                     let name = room.name();
                     let (short, suffix) = if name.len() > 24 {
@@ -254,14 +314,17 @@ pub(super) fn update(
                 }
             }
             Display::Vitals(_) if waiting.is_some() => {
-                if grab.0 {
-                    format!(
-                        "{}    /    1 v 1    /    60 SEC",
-                        crate::map::SelectedArena(duel.arena).title()
-                    )
+                let region = if grab.0 {
+                    crate::map::SelectedArena(duel.arena).title()
                 } else {
-                    "CLICK TO PLAY    /    1 v 1    /    60 SEC".into()
-                }
+                    "CLICK TO PLAY"
+                };
+                let mode = if duel.game.is_squad() {
+                    "2 v 2"
+                } else {
+                    "1 v 1"
+                };
+                format!("{region}  /  {mode}  /  60 SEC")
             }
             Display::Vitals(i) => {
                 let pilot = &players[i];
@@ -311,7 +374,7 @@ pub(super) fn update(
                         "  RETURN IN {}  ",
                         players[i].respawn_ticks.div_ceil(TICKS_PER_SECOND)
                     )
-                } else if duel.hit_ticks[1 - i] > 0 {
+                } else if duel.marker_ticks[i] > 0 {
                     ink = Color::srgb(1., 0.45, 0.1);
                     "x".into()
                 } else {

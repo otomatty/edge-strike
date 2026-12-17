@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use edge_realtime::{Link, Mode};
 use edge_shared::protocol::{
     ClientMessage, PONG_LEN, ServerMessage,
-    duel::{Command, Phase, State, VERSION},
+    duel::{Command, Phase, SQUAD_VERSION, State, VERSION},
 };
 use tokio::{
     runtime::Builder,
@@ -37,6 +37,7 @@ impl Network {
         let (commands, input) = watch::channel(Command::default());
         let (output, updates) = watch::channel(Update::Connecting);
         let url = room.url(arena);
+        let teams = room.teams();
         let worker = std::thread::Builder::new()
             .name("edge-duel".to_string())
             .spawn(move || {
@@ -44,7 +45,7 @@ impl Network {
                     .enable_all()
                     .build()
                     .map_err(anyhow::Error::from)
-                    .and_then(|runtime| runtime.block_on(run(&url, arena, input, &output)));
+                    .and_then(|runtime| runtime.block_on(run(&url, arena, teams, input, &output)));
                 if let Err(error) = result {
                     bevy::log::warn!("通信対戦の接続を終了しました ({error})");
                     output.send_replace(Update::Disconnected);
@@ -78,17 +79,18 @@ fn terminal(state: &State) -> bool {
 async fn run(
     url: &str,
     arena: Arena,
+    teams: bool,
     input: watch::Receiver<Command>,
     output: &watch::Sender<Update>,
 ) -> Result<()> {
     // 画面を離れたら、交渉や最初の状態の到着を待たずに終了する。
     let mut link = tokio::select! {
         _ = output.closed() => return Ok(()),
-        result = Link::connect_for(url, Mode::Duel) => result?,
+        result = Link::connect_for(url, if teams { Mode::Squad } else { Mode::Duel }) => result?,
     };
     let result = tokio::select! {
         _ = output.closed() => Ok(()),
-        result = exchange(&mut link, arena, input, output) => result,
+        result = exchange(&mut link, arena, teams, input, output) => result,
     };
     link.close().await;
     result
@@ -97,12 +99,13 @@ async fn run(
 async fn exchange(
     link: &mut Link,
     arena: Arena,
+    teams: bool,
     mut input: watch::Receiver<Command>,
     output: &watch::Sender<Update>,
 ) -> Result<()> {
     let mut hello = Vec::new();
     ClientMessage::Hello {
-        protocol_version: VERSION,
+        protocol_version: if teams { SQUAD_VERSION } else { VERSION },
     }
     .encode(&mut hello);
     let seat = timeout(TIMEOUT, async {
@@ -141,6 +144,9 @@ async fn exchange(
                     continue;
                 }
                 let state = State::decode(&bytes)?;
+                if state.game.is_squad() != teams || seat >= state.game.fighters().len() {
+                    bail!("選んだ人数と異なる試合を受信しました");
+                }
                 if state.arena != arena {
                     bail!("選んだマップと異なる試合を受信しました");
                 }
