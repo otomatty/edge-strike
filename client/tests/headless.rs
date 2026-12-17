@@ -867,3 +867,45 @@ fn second_player_short_press_survives_without_a_fixed_tick() {
     // 開始時は中央の制御棟が射線を遮る。
     assert_eq!(fighters(&app)[0].health, 100);
 }
+
+#[test]
+fn changing_districts_replaces_the_world_in_local_and_cpu_matches() {
+    use edge_client::{
+        duel::Opponent,
+        map::{DuelCollision, SelectedArena},
+        round::{Round, Start},
+    };
+    use edge_shared::duel::Arena;
+    let mut app = start_duel(Opponent::Local);
+    let dt = timestep(&app);
+    for arena in [Arena::Plant, Arena::Grove, Arena::Market, Arena::Basin] {
+        let site = arena.site();
+        app.insert_resource(SelectedArena(arena));
+        for opponent in [Opponent::Local, Opponent::Cpu] {
+            app.world_mut().write_message(Start::Duel(opponent));
+            frames(&mut app, Duration::ZERO, 1);
+            let session = app.world().resource::<Round>().duel().unwrap();
+            assert_eq!(session.arena, arena);
+            assert_eq!(session.opponent, opponent);
+            let world = &app.world().resource::<DuelCollision>().0;
+            assert_eq!(world.boxes, site.collision().boxes);
+            for (fighter, spawn) in fighters(&app).iter().zip(site.spawns) {
+                assert_eq!(fighter.body.position, spawn.position);
+            }
+            if opponent == Opponent::Cpu && arena != Arena::Basin {
+                frames(&mut app, dt * 10, 180);
+                // 待機したプレイヤーの近くまで制限時間の半分で到達する。
+                let cpu = &fighters(&app)[1];
+                assert!(
+                    cpu.body.position.distance(site.spawns[0].position) < 16. || cpu.score > 0,
+                    "{arena:?} {:?}",
+                    cpu.body.position
+                );
+            }
+        }
+        app.world_mut().write_message(Start::Solo);
+        frames(&mut app, Duration::ZERO, 1);
+        assert!(app.world().resource::<Round>().duel().is_none());
+        assert_eq!(app.world().resource::<SelectedArena>().0, arena);
+    }
+}

@@ -4,7 +4,7 @@ mod network;
 use super::DuelCue;
 use bevy::prelude::Resource;
 use edge_shared::{
-    duel::{Duel, Input, TICKS_PER_SECOND},
+    duel::{Arena, Duel, Input, TICKS_PER_SECOND},
     movement::{self, CollisionWorld, MoveInput, MoveTuning, PlayerState},
     protocol::duel::{Command, Cues, Phase, State},
 };
@@ -109,9 +109,9 @@ pub(super) struct Presentation {
 }
 
 impl Online {
-    pub fn connect(room: &Room) -> Self {
+    pub fn connect(room: &Room, arena: Arena) -> Self {
         Self {
-            network: Network::connect(room),
+            network: Network::connect(room, arena),
             room: room.clone(),
             status: Status::Connecting,
             replica: Replica::default(),

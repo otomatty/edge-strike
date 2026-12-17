@@ -19,6 +19,10 @@ use edge_client::{
 use std::time::{Duration, Instant};
 
 fn app(name: &str) -> App {
+    in_district(name, "basin")
+}
+
+fn in_district(name: &str, arena: &str) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -26,7 +30,9 @@ fn app(name: &str) -> App {
         HeadlessClientPlugins,
         RoundPlugin,
     ));
-    let cli = Cli::try_parse_from(["edge-client", "--realtime-room", name]).unwrap();
+    let cli =
+        Cli::try_parse_from(["edge-client", "--realtime-room", name, "--arena", arena]).unwrap();
+    app.insert_resource(cli.arena);
     app.insert_resource(cli.realtime_room.unwrap());
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1.0 / 60.0,
@@ -139,6 +145,8 @@ fn wait_for_first_player(app: &mut App) {
 fn cli_only_joins_a_room_when_requested() {
     let normal = Cli::try_parse_from(["edge-client"]).unwrap();
     assert!(normal.realtime_room.is_none());
+    assert_eq!(normal.arena.0, edge_shared::duel::Arena::Basin);
+    assert!(Cli::try_parse_from(["edge-client", "--arena", "unknown"]).is_err());
     let invalid = Cli::try_parse_from(["edge-client", "--realtime-room", "a/b"]);
     assert!(invalid.is_err());
     let valid = Cli::try_parse_from(["edge-client", "--realtime-room", "b-1"]).unwrap();
@@ -240,4 +248,40 @@ fn stalled_rendering_does_not_expire_a_waiting_player() {
     press(&mut client, KeyCode::Escape, true);
     client.update();
     assert!(round(&client).duel().is_none());
+}
+
+#[test]
+#[ignore = "ローカルの Wrangler と edge-relay が必要"]
+fn each_district_pairs_only_with_the_same_map_and_preserves_the_first_seat() {
+    use edge_shared::duel::Arena;
+    for arena in [Arena::Market, Arena::Grove, Arena::Plant] {
+        let name = format!("bevy-{}-{}", arena.room_key(), std::process::id());
+        let mut first = in_district(&name, arena.room_key());
+        wait_for_first_player(&mut first);
+        let mut wrong = app(&name);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) && !status(&wrong).failed() {
+            first.update();
+            wrong.update();
+            assert_eq!(status(&first), Status::Waiting);
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        assert_eq!(status(&wrong), Status::Unavailable);
+        drop(wrong);
+        let mut second = in_district(&name, arena.room_key());
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10)
+            && (status(&first) != Status::Playing || status(&second) != Status::Playing)
+        {
+            first.update();
+            second.update();
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        for (app, spawn) in [&first, &second].into_iter().zip(arena.site().spawns) {
+            assert_eq!(status(app), Status::Playing);
+            let session = round(app).duel().unwrap();
+            assert_eq!(session.arena, arena);
+            assert_eq!(session.game.fighters()[0].body.position, spawn.position);
+        }
+    }
 }

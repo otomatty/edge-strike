@@ -229,6 +229,43 @@ impl HarborMaterials {
     }
 }
 
+/// 各地区の広さと描画距離に応じて霧を薄くし、分割時に後から増えたカメラにも適用する。
+pub(super) fn adjust_light(
+    round: Option<Res<crate::round::Round>>,
+    settings: Res<Settings>,
+    mut previous: Local<Option<(super::Layout, f32)>>,
+    mut cameras: Query<&mut DistanceFog>,
+    mut sun: Query<&mut DirectionalLight>,
+) {
+    use super::{Arena, Layout};
+    let layout = Layout::active(round.as_deref());
+    let far = settings.graphics.view_distance;
+    let updated = previous.replace((layout, far)) != Some((layout, far));
+    // 光源の方向と空の太陽は常に一致させ、沿岸の時間帯は光の色で分ける。
+    let (haze, daylight, limits) = match layout {
+        Layout::Duel(Arena::Market) => ([213, 201, 177], [255, 221, 182], Some((34., 129.))),
+        Layout::Duel(Arena::Grove) => ([178, 206, 202], [255, 248, 218], Some((39., 139.))),
+        Layout::Duel(Arena::Plant) => ([151, 184, 202], [239, 244, 255], Some((45., 161.))),
+        _ => ([166, 189, 198], [255, 238, 212], None),
+    };
+    if updated {
+        let [r, g, b] = daylight;
+        for mut light in &mut sun {
+            light.color = Color::srgb_u8(r, g, b);
+        }
+    }
+    for mut fog in &mut cameras {
+        if updated || fog.is_added() {
+            let [r, g, b] = haze;
+            fog.color = Color::srgb_u8(r, g, b);
+            let (start, end) = limits.map_or((22., 88.), |(a, b)| {
+                ((far * 0.42).min(a), (far * 1.07).min(b))
+            });
+            fog.falloff = FogFalloff::Linear { start, end };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{fs, path::Path};
@@ -343,7 +380,7 @@ mod tests {
             assert_eq!(sizes[&format!("{surface}_normal")], color);
             assert_eq!(sizes[&format!("{surface}_orm")], color);
         }
-        for name in ["sky", "irradiance", "reflection", "marks"] {
+        for name in ["sky", "irradiance", "reflection", "marks", "leaf_color"] {
             assert!(sizes.contains_key(name));
         }
         // ドライバー固有のアラインメントを除く、全ミップ段の画素データ量。

@@ -1,6 +1,7 @@
 //! ローカル・通信の1対1を入力、画面、音に接続する。
 mod controls;
 mod online;
+mod route;
 mod view;
 
 use crate::{
@@ -12,7 +13,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use edge_shared::{
-    duel::{Duel, Events, Input, Outcome, TICKS_PER_SECOND, basin},
+    duel::{Arena, Duel, Events, Input, Outcome, TICKS_PER_SECOND},
     movement::{MoveInput, PlayerState},
 };
 
@@ -47,6 +48,7 @@ impl From<Events> for DuelCue {
 }
 
 pub struct DuelSession {
+    pub arena: Arena,
     pub game: Duel,
     pub opponent: Opponent,
     previous: [PlayerState; 2],
@@ -61,17 +63,19 @@ pub struct DuelSession {
 impl DuelSession {
     pub(crate) fn new(
         opponent: Opponent,
+        arena: Arena,
         room: Option<&Room>,
         collision: &DuelCollision,
         tuning: &MoveTuningRes,
     ) -> Self {
-        let game = Duel::new(basin::SPAWNS, &collision.0, &tuning.0);
+        let game = Duel::new(arena.site().spawns, &collision.0, &tuning.0);
         Self {
             previous: std::array::from_fn(|index| game.fighters()[index].body),
             game,
+            arena,
             opponent,
-            ai: default(),
-            online: room.map(online::Online::connect),
+            ai: controls::Pilot::new(opponent, arena, &collision.0, &tuning.0),
+            online: room.map(|room| online::Online::connect(room, arena)),
             feedback: "",
             feedback_ticks: 0,
             hit_ticks: [0; 2],

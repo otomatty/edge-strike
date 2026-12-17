@@ -1,10 +1,10 @@
 //! 2人目の入力と、固定刻みで動く練習相手。
-use super::Opponent;
+use super::{Opponent, route::Route};
 use crate::round::{Round, Screen};
 use bevy::{input::keyboard::Key, prelude::*};
 use edge_shared::{
-    duel::{Fighter, Input, TICKS_PER_SECOND, clear_path},
-    movement::{CollisionWorld, MoveInput},
+    duel::{Arena, Fighter, Input, TICKS_PER_SECOND, clear_path},
+    movement::{CollisionWorld, MoveInput, MoveTuning},
     weapon::WeaponInput,
 };
 
@@ -82,9 +82,23 @@ pub(super) struct Pilot {
     ticks: u32,
     visible_ticks: u32,
     last_seen: Option<Vec3>,
+    route: Option<Route>,
 }
 
 impl Pilot {
+    pub(super) fn new(
+        opponent: Opponent,
+        arena: Arena,
+        world: &CollisionWorld,
+        tuning: &MoveTuning,
+    ) -> Self {
+        Self {
+            route: (opponent == Opponent::Cpu && arena != Arena::Basin)
+                .then(|| Route::new(arena, world, tuning)),
+            ..default()
+        }
+    }
+
     pub(super) fn input(
         &mut self,
         cpu: &Fighter,
@@ -92,7 +106,12 @@ impl Pilot {
         world: &CollisionWorld,
     ) -> Input {
         if !cpu.alive() || !other.alive() {
-            *self = default();
+            self.ticks = 0;
+            self.visible_ticks = 0;
+            self.last_seen = None;
+            if let Some(route) = self.route.as_mut() {
+                route.clear();
+            }
             return Input {
                 movement: MoveInput {
                     yaw: cpu.yaw,
@@ -140,21 +159,38 @@ impl Pilot {
         if !visible && distance < 1.0 {
             self.last_seen = None;
         }
-        Input {
-            movement: MoveInput {
-                yaw,
-                pitch,
-                forward,
-                right: if self.ticks < 40 {
-                    0.
-                } else if !visible {
-                    0.85 * side
-                } else {
-                    0.5 * side
-                },
-                jump: blocked && self.ticks.is_multiple_of(45),
-                ..default()
+        let mut movement = MoveInput {
+            yaw,
+            pitch,
+            forward,
+            right: if self.ticks < 40 {
+                0.
+            } else if !visible {
+                0.85 * side
+            } else {
+                0.5 * side
             },
+            jump: blocked && self.ticks.is_multiple_of(45),
+            ..default()
+        };
+        // 建物を回り込むときは視線と移動方向を分ける。
+        if let Some(route) = self.route.as_mut() {
+            if !visible || distance > 14. {
+                let destination = target + (other.body.position - center);
+                if let Some(dir) = route.direction(cpu.body.position, destination) {
+                    let (s, c) = yaw.sin_cos();
+                    movement.forward = -s * dir.x - c * dir.y;
+                    movement.right = c * dir.x - s * dir.y;
+                    movement.jump = false;
+                } else {
+                    self.last_seen = None;
+                }
+            } else {
+                route.clear();
+            }
+        }
+        Input {
+            movement,
             weapon: WeaponInput {
                 trigger_pressed: fire,
                 ..default()

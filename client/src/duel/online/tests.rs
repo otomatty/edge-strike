@@ -4,6 +4,7 @@ use edge_shared::movement::MoveInput;
 
 fn state(world: &CollisionWorld) -> State {
     State {
+        arena: edge_shared::duel::Arena::Basin,
         tick: 1,
         phase: Phase::Playing,
         ack: [0; 2],

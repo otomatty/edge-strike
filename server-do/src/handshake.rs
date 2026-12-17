@@ -33,7 +33,7 @@ pub(super) enum Action {
 
 impl State {
     pub(super) fn binary(self, bytes: &[u8], now_ms: u64) -> Action {
-        if let Self::Joined(id, Layout::Duel) = self
+        if let Self::Joined(id, Layout::Duel(_)) = self
             && let Ok(command) = Command::decode(bytes)
         {
             return Action::Duel(id, command);
@@ -60,7 +60,7 @@ impl State {
             }
             (Self::Waiting { .. }, _) => Close(4002, "Hello required"),
             (Self::Joined(..), Some(ClientMessage::Hello { .. })) => Close(4002, "Duplicate Hello"),
-            (Self::Joined(_, Layout::Duel), Some(ClientMessage::Input(_))) => {
+            (Self::Joined(_, Layout::Duel(_)), Some(ClientMessage::Input(_))) => {
                 Close(4001, "Duel input required")
             }
             (Self::Joined(id, _), Some(ClientMessage::Input(frame))) => Action::Input(id, frame),
@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn duel_and_benchmark_use_different_versions_and_inputs() {
         let settings = Settings {
-            layout: Layout::Duel,
+            layout: Layout::Duel(edge_shared::duel::Arena::Basin),
             tick_hz: 60,
             ..Default::default()
         };
@@ -164,14 +164,13 @@ mod tests {
             protocol_version: edge_shared::protocol::duel::VERSION,
         };
         assert_eq!(pending.receive(Some(hello), 1), Action::Join(settings));
-        // v1 の端末は 32 m 四方の旧地形を保持している。
-        let old_map = ClientMessage::Hello {
-            protocol_version: 1,
-        };
-        assert!(matches!(
-            pending.receive(Some(old_map), 1),
-            Action::Close(4000, _)
-        ));
+        // 以前の端末は試合状態の地区 ID を扱えない。
+        for protocol_version in [1, 2] {
+            assert!(matches!(
+                pending.receive(Some(ClientMessage::Hello { protocol_version }), 1),
+                Action::Close(4000, _)
+            ));
+        }
         assert!(matches!(
             pending.receive(Some(HELLO), 1),
             Action::Close(4000, _)
@@ -184,7 +183,7 @@ mod tests {
         command.sample(Default::default());
         let bytes = command.encode();
         let id = PlayerId(0);
-        let joined = State::Joined(id, Layout::Duel);
+        let joined = State::Joined(id, settings.layout);
         assert_eq!(joined.binary(&bytes, 2), Action::Duel(id, command));
         assert!(matches!(
             joined.receive(Some(ClientMessage::Input(input())), 2),
