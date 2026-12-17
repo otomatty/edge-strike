@@ -3,7 +3,7 @@ mod badge;
 
 use crate::{
     map::{self, ViewModel, surface_material},
-    settings::Settings,
+    settings::{QualityPreset, Settings},
 };
 use bevy::{
     gltf::GltfMaterialName, light::NotShadowCaster, mesh::VertexAttributeValues, prelude::*,
@@ -23,9 +23,8 @@ impl Plugin for LiveryPlugin {
 #[derive(Resource)]
 struct Finish {
     shell: Handle<StandardMaterial>,
-    enamel: Handle<StandardMaterial>,
     trim: Handle<StandardMaterial>,
-    matte: Handle<StandardMaterial>,
+    enamel: Handle<StandardMaterial>,
 }
 
 const MAPS: [&str; 3] = [
@@ -34,14 +33,42 @@ const MAPS: [&str; 3] = [
     "textures/kite/orm.ktx2",
 ];
 
+const HIGH_MAPS: [&str; 3] = [
+    "textures/kite/color_high.ktx2",
+    "textures/kite/normal_high.ktx2",
+    "textures/kite/orm_high.ktx2",
+];
+
+fn paint(assets: &AssetServer, preset: QualityPreset) -> StandardMaterial {
+    let high = preset == QualityPreset::High;
+    let mut material = surface_material(assets, preset, if high { HIGH_MAPS } else { MAPS });
+    // 同じ色の画像を弱い補助光としても使い、日陰でも銘板を読めるようにする。
+    material.emissive_texture = material.base_color_texture.clone();
+    material.emissive = LinearRgba::rgb(0.118, 0.146, 0.162);
+    // 車体塗装のような二重のハイライトは高画質でだけ計算する。
+    if high {
+        material.clearcoat = 0.33;
+        material.clearcoat_perceptual_roughness = 0.24;
+    }
+    material
+}
+
 fn prepare(
     mut commands: Commands,
     mut materials: ResMut<Assets<StandardMaterial>>,
     assets: Res<AssetServer>,
     settings: Res<Settings>,
 ) {
-    let shell = surface_material(&assets, settings.graphics.preset, MAPS);
+    let shell = paint(&assets, settings.graphics.preset);
+    // 紋章の色は頂点属性で指定する。共用の白い研磨面が発光しないようにする。
+    let trim = StandardMaterial {
+        emissive_texture: None,
+        emissive: LinearRgba::BLACK,
+        clearcoat: 0.,
+        ..shell.clone()
+    };
     commands.insert_resource(Finish {
+        trim: materials.add(trim),
         shell: materials.add(shell),
         enamel: materials.add(StandardMaterial {
             base_color: Color::srgb_u8(255, 138, 48),
@@ -50,35 +77,41 @@ fn prepare(
             perceptual_roughness: 0.32,
             ..default()
         }),
-        trim: materials.add(StandardMaterial {
-            metallic: 0.53,
-            perceptual_roughness: 0.36,
-            ..default()
-        }),
-        matte: materials.add(StandardMaterial {
-            base_color: Color::srgb_u8(41, 57, 72),
-            perceptual_roughness: 0.68,
-            ..default()
-        }),
     });
 }
 
-// tools/weapons/kite_finish.py の上半分は側面。下半分には上面と濃色部の帯を収める。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Panel {
+    Body,
+    Trim,
+    Weave,
+}
+
+// tools/weapons/kite_finish.py の上半分は側面と布地。下半分には上面と濃色部の帯を収める。
 // 後端の見切れる部分だけ縮めて、長い面でも途中から文字を繰り返さない。
-fn coords(p: Vec3, n: Vec3, dark: bool) -> [f32; 2] {
+fn coords(p: Vec3, n: Vec3, panel: Panel) -> [f32; 2] {
     let a = n.abs();
     let span = 0.64;
     let u = 0.54 + p.z.min(0.06) + (p.z - 0.06).max(0.) * 0.14;
-    let (u, v) = if a.y >= a.x.max(a.z) {
-        let center = if dark { 0.366 } else { 0.48 };
+    let (u, v) = if panel == Panel::Weave {
+        let (s, t) = if a.y >= a.x.max(a.z) {
+            (u, p.x)
+        } else if a.x > a.z {
+            (u, p.y)
+        } else {
+            (0.36 + p.x, p.y)
+        };
+        (s, (0.24 - t * 0.29).clamp(0.188, 0.292))
+    } else if a.y >= a.x.max(a.z) {
+        let center = if panel == Panel::Trim { 0.366 } else { 0.48 };
         (u, center + p.x * n.y.signum())
-    } else if dark {
+    } else if panel == Panel::Trim {
         let u = if a.x > a.z { u } else { 0.06 + p.x };
         (u, 0.565 + (0.107 - p.y) * 0.31)
     } else if a.x > a.z {
-        (u, 0.116 - p.y)
+        (u, (0.116 - p.y).min(0.177))
     } else {
-        (0.58 + p.x, 0.116 - p.y)
+        (0.58 + p.x, (0.116 - p.y).min(0.177))
     };
     [
         (u / span).clamp(0.002, 0.998),
@@ -86,7 +119,7 @@ fn coords(p: Vec3, n: Vec3, dark: bool) -> [f32; 2] {
     ]
 }
 
-fn project(mesh: &mut Mesh, dark: bool) {
+fn project(mesh: &mut Mesh, panel: Panel) {
     // 隣接面で UV の投影軸が違っても、元の面取りの法線を保つ。
     mesh.duplicate_vertices();
     let Some(VertexAttributeValues::Float32x3(points)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
@@ -97,7 +130,7 @@ fn project(mesh: &mut Mesh, dark: bool) {
     for &face in points.as_chunks::<3>().0 {
         let [a, b, c] = face.map(Vec3::from_array);
         let n = (b - a).cross(c - a);
-        uv.extend([a, b, c].map(|p| coords(p, n, dark)));
+        uv.extend([a, b, c].map(|p| coords(p, n, panel)));
     }
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
     if let Err(error) = mesh.generate_tangents() {
@@ -130,15 +163,19 @@ fn finish(
             continue;
         };
         material.0 = match name.0.as_str() {
-            "alloy" | "dark" => {
+            "alloy" | "dark" | "polymer" => {
                 if let Some(mut part) = meshes.get_mut(&mesh.0)
                     && !part.contains_attribute(Mesh::ATTRIBUTE_UV_0)
                 {
-                    project(&mut part, name.0 == "dark");
+                    let panel = match name.0.as_str() {
+                        "dark" => Panel::Trim,
+                        "polymer" => Panel::Weave,
+                        _ => Panel::Body,
+                    };
+                    project(&mut part, panel);
                 }
                 paint.shell.clone()
             }
-            "polymer" => paint.matte.clone(),
             "ember" => paint.enamel.clone(),
             _ => continue,
         };
@@ -158,39 +195,76 @@ mod tests {
     use std::{fs, path::Path};
 
     #[test]
+    fn only_high_loads_the_large_maps_and_adds_clearcoat() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>();
+        let assets = app.world().resource::<AssetServer>();
+        for preset in [
+            QualityPreset::Low,
+            QualityPreset::Medium,
+            QualityPreset::High,
+        ] {
+            let high = preset == QualityPreset::High;
+            let maps = if high { HIGH_MAPS } else { MAPS };
+            let mat = paint(assets, preset);
+            assert_eq!(mat.clearcoat > 0., high);
+            assert_eq!(mat.emissive_texture, mat.base_color_texture);
+            assert_eq!(mat.metallic_roughness_texture, mat.occlusion_texture);
+            let images = [
+                mat.base_color_texture,
+                mat.normal_map_texture,
+                mat.occlusion_texture,
+            ];
+            for (i, path) in maps.iter().enumerate() {
+                if i > 0 && preset == QualityPreset::Low {
+                    assert!(images[i].is_none());
+                } else {
+                    assert_eq!(
+                        images[i].as_ref().unwrap().path().unwrap().path(),
+                        Path::new(path)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn maps_decode_with_complete_mips_and_correct_color_spaces() {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
-        for (path, format) in MAPS.into_iter().zip([
-            TextureFormat::Rgba8UnormSrgb,
-            TextureFormat::Rg8Unorm,
-            TextureFormat::Rgba8Unorm,
-        ]) {
-            let image = Image::from_buffer(
-                &fs::read(assets.join(path)).unwrap(),
-                ImageType::Extension("ktx2"),
-                CompressedImageFormats::NONE,
-                format.is_srgb(),
-                ImageSampler::linear(),
-                RenderAssetUsages::default(),
-            )
-            .unwrap();
-            let descriptor = &image.texture_descriptor;
-            assert_eq!(descriptor.format, format);
-            assert_eq!(descriptor.size.width, 1024);
-            assert_eq!(descriptor.size.height, 1024);
-            assert_eq!(descriptor.mip_level_count, 11);
+        for (maps, size) in [(MAPS, 1024), (HIGH_MAPS, 2048)] {
+            for (path, format) in maps.into_iter().zip([
+                TextureFormat::Rgba8UnormSrgb,
+                TextureFormat::Rg8Unorm,
+                TextureFormat::Rgba8Unorm,
+            ]) {
+                let image = Image::from_buffer(
+                    &fs::read(assets.join(path)).unwrap(),
+                    ImageType::Extension("ktx2"),
+                    CompressedImageFormats::NONE,
+                    format.is_srgb(),
+                    ImageSampler::linear(),
+                    RenderAssetUsages::default(),
+                )
+                .unwrap();
+                let descriptor = &image.texture_descriptor;
+                assert_eq!(descriptor.format, format);
+                assert_eq!(descriptor.size.width, size);
+                assert_eq!(descriptor.size.height, size);
+                assert_eq!(descriptor.mip_level_count, size.ilog2() + 1);
+            }
         }
     }
 
     #[test]
     fn face_projection_preserves_the_model_and_separates_atlas_regions() {
-        for dark in [true, false] {
+        for panel in [Panel::Weave, Panel::Trim, Panel::Body] {
             let mut mesh = Mesh::from(Cuboid::new(0.06, 0.06, 0.28));
             let mut original = mesh.clone();
             original.duplicate_vertices();
             let positions = original.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
             let normals = original.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap();
-            project(&mut mesh, dark);
+            project(&mut mesh, panel);
             assert_eq!(mesh.indices().unwrap().len(), original.count_vertices());
             assert!(mesh.count_vertices() < original.count_vertices());
             mesh.duplicate_vertices();
@@ -216,11 +290,12 @@ mod tests {
             };
             for (n, &[u, v]) in normals.as_float3().unwrap().iter().zip(uv) {
                 assert!((0. ..1.).contains(&u));
-                let range = match (dark, n[1].abs() > 0.9) {
-                    (false, false) => 0. ..0.5,
-                    (false, true) => 0.66..0.84,
-                    (true, true) => 0.5..0.66,
-                    (true, false) => 0.86..1.,
+                let range = match (panel, n[1].abs() > 0.9) {
+                    (Panel::Weave, _) => 0.29..0.46,
+                    (Panel::Body, false) => 0. ..0.28,
+                    (Panel::Body, true) => 0.66..0.84,
+                    (Panel::Trim, true) => 0.5..0.66,
+                    (Panel::Trim, false) => 0.86..1.,
                 };
                 assert!(range.contains(&v));
             }
