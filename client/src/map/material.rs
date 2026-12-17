@@ -50,7 +50,7 @@ fn color_samples(preset: QualityPreset) -> u16 {
     }
 }
 
-fn material(
+pub(crate) fn material(
     assets: &AssetServer,
     preset: QualityPreset,
     paths: [&'static str; 3],

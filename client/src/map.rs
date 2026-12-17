@@ -9,6 +9,7 @@ mod texture;
 
 use basin::{Arena, Surface};
 pub(crate) use material::HarborMaterials;
+pub(crate) use material::material as surface_material;
 
 use std::f32::consts::FRAC_PI_2;
 

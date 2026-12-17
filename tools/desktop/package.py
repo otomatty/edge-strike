@@ -18,6 +18,8 @@ SOUNDS = ("click", "hit", "menu", "play", "point", "pulse", "reload", "step")
 ASSETS = (
     "weapons/ar_kite_lod0.glb",
     "weapons/ar_kite_lod1.glb",
+    *(f"textures/kite/{kind}{suffix}.ktx2"
+      for kind in ("color", "normal", "orm") for suffix in ("", "_high")),
     "audio/voice/ann_match_start.ogg",
     "audio/voice/ann_ten_seconds.ogg",
     "audio/music/jingle_defeat.ogg",
