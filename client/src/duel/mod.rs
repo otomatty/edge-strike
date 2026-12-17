@@ -28,6 +28,7 @@ pub(crate) use view::{DuelViewPlugin, ReadyFrames};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opponent {
     Cpu,
+    CpuTeam,
     Local,
     Online,
 }
@@ -42,15 +43,18 @@ pub(crate) struct DuelCue {
     pub killer: [Option<usize>; 4],
 }
 
-impl From<Events> for DuelCue {
-    fn from(events: Events) -> Self {
+impl<const N: usize> From<Events<N>> for DuelCue {
+    fn from(events: Events<N>) -> Self {
         let mut cue = Self::default();
-        for i in 0..2 {
+        for i in 0..N {
             cue.fired[i] = events.shots[i].is_some();
             cue.dry_fire[i] = events.dry_fire[i];
             cue.hit[i] = events.hits[i].is_some();
             cue.defeated[i] = events.defeated[i];
             cue.attacker[i] = events.attacker[i];
+            if events.defeated[i] {
+                cue.killer[i] = events.attacker[i];
+            }
         }
         cue
     }
@@ -63,7 +67,7 @@ pub struct DuelSession {
     pub game: Duel,
     pub opponent: Opponent,
     previous: [PlayerState; 4],
-    ai: controls::Pilot,
+    ai: Vec<controls::Pilot>,
     online: Option<online::Online>,
     pub feedback: &'static str,
     feedback_ticks: u32,
@@ -82,7 +86,7 @@ impl DuelSession {
         collision: &DuelCollision,
         tuning: &MoveTuningRes,
     ) -> Self {
-        let game = if room.is_some_and(Room::teams) {
+        let game = if opponent == Opponent::CpuTeam || room.is_some_and(Room::teams) {
             Duel::squad(arena, &collision.0, &tuning.0)
         } else {
             Duel::new(arena.site().spawns, &collision.0, &tuning.0)
@@ -97,7 +101,7 @@ impl DuelSession {
             game,
             arena,
             opponent,
-            ai: controls::Pilot::new(opponent, arena, &collision.0, &tuning.0),
+            ai: controls::Pilot::group(opponent, arena, &collision.0, &tuning.0),
             online: room.map(|room| online::Online::connect(room, arena)),
             feedback: "",
             feedback_ticks: 0,
@@ -142,8 +146,12 @@ impl DuelSession {
         }
         match (self.opponent, self.game.outcome()) {
             (_, Some(Outcome::Draw)) => "DRAW",
-            (Opponent::Cpu | Opponent::Online, Some(Outcome::First)) => "VICTORY",
-            (Opponent::Cpu | Opponent::Online, Some(Outcome::Second)) => "DEFEAT",
+            (Opponent::Cpu | Opponent::CpuTeam | Opponent::Online, Some(Outcome::First)) => {
+                "VICTORY"
+            }
+            (Opponent::Cpu | Opponent::CpuTeam | Opponent::Online, Some(Outcome::Second)) => {
+                "DEFEAT"
+            }
             (Opponent::Local, Some(Outcome::First)) => "P1 WINS",
             (Opponent::Local, Some(Outcome::Second)) => "P2 WINS",
             (_, None) => "",
@@ -214,8 +222,10 @@ impl DuelSession {
             } else {
                 match (self.opponent, [a, b]) {
                     (_, [true, true]) => "TRADE   +1 EACH",
-                    (Opponent::Cpu | Opponent::Online, [false, true]) => "YOU   +1",
-                    (Opponent::Cpu, _) => "CPU   +1",
+                    (Opponent::Cpu | Opponent::CpuTeam | Opponent::Online, [false, true]) => {
+                        "YOU   +1"
+                    }
+                    (Opponent::Cpu | Opponent::CpuTeam, _) => "CPU   +1",
                     (Opponent::Online, _) => "RIVAL   +1",
                     (Opponent::Local, [false, true]) => "P1   +1",
                     (Opponent::Local, _) => "P2   +1",
@@ -282,11 +292,24 @@ pub(crate) fn advance_duel(
         };
         session.game = view.game;
         (view.cue, view.reset)
+    } else if session.opponent == Opponent::CpuTeam {
+        let players = session.game.fighters();
+        let inputs = std::array::from_fn::<_, 4, _>(|seat| {
+            if seat == 0 {
+                return input;
+            }
+            let mut bot =
+                session.ai[seat - 1].team_input(seat, players, &world.0, settings.cpu_level);
+            bot.loadout = loadout.0[1];
+            bot
+        });
+        let events = session.game.tick(inputs, &world.0, &tuning.0);
+        (DuelCue::from(events), events.respawned)
     } else {
         let mut rival = match session.opponent {
-            Opponent::Cpu => session.ai.input(two, one, &world.0, settings.cpu_level),
+            Opponent::Cpu => session.ai[0].input(two, one, &world.0, settings.cpu_level),
             Opponent::Local => second.consume(two),
-            Opponent::Online => return,
+            Opponent::CpuTeam | Opponent::Online => return,
         };
         rival.loadout = loadout.0[1];
         let events = session.game.tick([input, rival], &world.0, &tuning.0);

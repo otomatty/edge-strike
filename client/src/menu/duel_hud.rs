@@ -36,7 +36,7 @@ pub(super) fn ally(
     let (node, shown) = &mut *marker;
     let (view, pose) = *camera;
     if let Some(duel) = round.duel()
-        && duel.network_status() == Some(Status::Playing)
+        && (duel.opponent == Opponent::CpuTeam || duel.network_status() == Some(Status::Playing))
         && let Some(friend) = duel.game.fighters().get(2)
         && friend.alive()
         && let Some(p) =
@@ -75,6 +75,17 @@ pub(super) fn scores(duel: &DuelSession) -> String {
         duel.opponent.labels()
     };
     format!("{left}   {}    -    {}   {right}", one.score, two.score)
+}
+
+/// 2対2の長いチーム名でも一時停止画面の1行に収める。
+pub(super) fn score_with_clock(duel: &DuelSession) -> String {
+    let seconds = duel.game.seconds();
+    format!(
+        "{}   /   {}:{:02}",
+        scores(duel),
+        seconds / 60,
+        seconds % 60
+    )
 }
 
 pub(super) fn spawn(commands: &mut Commands, duel: &DuelSession) {
@@ -250,15 +261,7 @@ pub(super) fn update(
                 format!("WAITING   {} / 4", duel.joined())
             }
             Display::Score if waiting.is_some() => waiting.unwrap_or_default().to_string(),
-            Display::Score => {
-                let seconds = round.seconds();
-                format!(
-                    "{}      /      {}:{:02}",
-                    scores(duel),
-                    seconds / 60,
-                    seconds % 60
-                )
-            }
+            Display::Score => score_with_clock(duel),
             Display::Link => match duel.link_stats() {
                 Some(link) if link.stalled() => {
                     ink = Color::srgb(1., 0.51, 0.21);

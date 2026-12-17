@@ -5,7 +5,7 @@ use edge_shared::{
     duel::{Arena, TICKS_PER_SECOND, basin::Surface},
     movement::{Aabb, CollisionWorld, MoveTuning, STEP_HEIGHT},
 };
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 const CELL: f32 = 0.5;
 const NONE: usize = usize::MAX;
@@ -153,8 +153,10 @@ impl Grid {
     }
 }
 
+// 地区ごとに格子を一度だけ作り、各CPUは進路と更新時刻だけを別に持つ。
+#[derive(Clone)]
 pub(super) struct Route {
-    grid: Grid,
+    grid: Arc<Grid>,
     turns: Vec<Vec3>,
     goal: Vec3,
     age: u32,
@@ -163,7 +165,7 @@ pub(super) struct Route {
 impl Route {
     pub(super) fn new(arena: Arena, world: &CollisionWorld, tuning: &MoveTuning) -> Self {
         Self {
-            grid: Grid::new(arena, world, tuning),
+            grid: Arc::new(Grid::new(arena, world, tuning)),
             turns: vec![],
             goal: Vec3::ZERO,
             age: TICKS_PER_SECOND,
