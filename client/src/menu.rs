@@ -36,7 +36,7 @@ impl Plugin for MenuPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (draw, scoreboard, duel_hud::update)
+                (draw, scoreboard, duel_hud::update, duel_hud::meters::update)
                     .chain()
                     .before(bevy::ui::UiSystems::Prepare),
             );

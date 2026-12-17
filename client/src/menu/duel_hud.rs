@@ -1,4 +1,5 @@
 //! 対戦中の得点、残り時間、体力、復活待ちの表示。
+pub(super) mod meters;
 use super::{DIM, INK, MINT, Overlay, label};
 use crate::{
     duel::{DuelSession, Opponent, Status},
@@ -86,7 +87,7 @@ pub(super) fn spawn(commands: &mut Commands, duel: &DuelSession) {
                     ..default()
                 },
                 BackgroundColor::default(),
-                label("", 1.95, DIM),
+                label("", 2.05, DIM),
             ));
             for i in 0..if local { 2 } else { 1 } {
                 let w = if local { 50. } else { 100. };
@@ -96,6 +97,7 @@ pub(super) fn spawn(commands: &mut Commands, duel: &DuelSession) {
                     ..fill.clone()
                 })
                 .with_children(|screen| {
+                    meters::danger(screen, i);
                     screen.spawn((
                         SightDot(i),
                         Node {
@@ -113,17 +115,28 @@ pub(super) fn spawn(commands: &mut Commands, duel: &DuelSession) {
                         BackgroundColor::default(),
                         label("+", 3.8, Color::WHITE),
                     ));
-                    screen.spawn((
-                        Display::Vitals(i),
-                        Node {
-                            position_type: PositionType::Absolute,
-                            bottom: vh(4),
-                            padding: UiRect::axes(vmin(2), vmin(1)),
-                            ..default()
-                        },
-                        panel,
-                        label("", 2.45, DIM),
-                    ));
+                    screen
+                        .spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                bottom: vh(4),
+                                width: percent(if local { 88. } else { 84. }),
+                                max_width: vmin(62),
+                                padding: UiRect::axes(vmin(2), vmin(1.3)),
+                                flex_direction: FlexDirection::Column,
+                                row_gap: vmin(0.7),
+                                ..default()
+                            },
+                            panel,
+                            Pickable::IGNORE,
+                        ))
+                        .with_children(|stats| {
+                            stats.spawn((
+                                Display::Vitals(i),
+                                label("", if local { 2.28 } else { 2.55 }, DIM),
+                            ));
+                            meters::gauges(stats, i);
+                        });
                 });
             }
         });
@@ -224,20 +237,26 @@ pub(super) fn update(
                     "RELOADING"
                 } else if pilot.weapon.magazine == 0 && pilot.weapon.reserve == 0 {
                     "EMPTY"
+                } else if pilot.weapon.magazine == 0 {
+                    "RELOAD"
                 } else if pilot.body.prone {
                     "PRONE"
                 } else if pilot.body.vaulting {
                     "VAULT"
+                } else if pilot.weapon.magazine <= pilot.loadout.spec().magazine_size / 5 {
+                    "LOW AMMO"
                 } else {
                     ""
                 };
                 ink = if duel.hit_ticks[i] > 0 || pilot.health <= 32 {
                     Color::srgb(1., 0.38, 0.22)
+                } else if matches!(status, "EMPTY" | "LOW AMMO" | "RELOAD") {
+                    Color::srgb(1., 0.74, 0.27)
                 } else {
                     DIM
                 };
                 format!(
-                    "HP {:03}   /   {}   {} + {}   {status}",
+                    "HP {:03}    {}   {:02} / {:03}   {status}",
                     pilot.health,
                     crate::weapon::armory::name(pilot.loadout),
                     pilot.weapon.magazine,

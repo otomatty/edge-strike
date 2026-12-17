@@ -1,6 +1,7 @@
 //! ローカル・通信の1対1を入力、画面、音に接続する。
 mod avatar;
 mod controls;
+mod damage;
 mod history;
 mod online;
 mod route;
@@ -62,6 +63,7 @@ pub struct DuelSession {
     pub feedback: &'static str,
     feedback_ticks: u32,
     history: history::History,
+    damage: [damage::Damage; 2],
     pub hit_ticks: [u32; 2],
     pub firing_ticks: [u32; 2],
 }
@@ -85,6 +87,7 @@ impl DuelSession {
             feedback: "",
             feedback_ticks: 0,
             history: default(),
+            damage: default(),
             hit_ticks: [0; 2],
             firing_ticks: [0; 2],
         }
@@ -100,6 +103,10 @@ impl DuelSession {
 
     pub fn recent_scores(&self) -> &str {
         self.history.text()
+    }
+
+    pub(crate) fn damage_bearing(&self, seat: usize, yaw: f32) -> Option<(Rot2, f32)> {
+        self.damage.get(seat)?.view(yaw)
     }
 
     pub fn outcome(&self) -> &'static str {
@@ -130,6 +137,12 @@ impl DuelSession {
             self.feedback = "";
         }
         for (i, reset_view) in reset.into_iter().enumerate() {
+            let players = self.game.fighters();
+            self.damage[i].step(
+                players[i].eye(),
+                cue.hit[1 - i].then(|| players[1 - i].eye()),
+                reset_view,
+            );
             self.hit_ticks[i] = if cue.hit[1 - i] {
                 HIT_TICKS
             } else {
@@ -148,6 +161,10 @@ impl DuelSession {
             self.opponent,
             self.game.seconds(),
             self.game.fighters().each_ref().map(|fighter| fighter.score),
+            self.game
+                .fighters()
+                .each_ref()
+                .map(|fighter| fighter.loadout),
         );
         if cue.defeated.contains(&true) {
             self.feedback_ticks = 2 * TICKS_PER_SECOND;
