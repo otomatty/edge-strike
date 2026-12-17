@@ -1,5 +1,6 @@
 //! 港湾警備兵と回収隊の工兵。状態色は識別布だけに重ねる。
 mod carrier;
+mod gloves;
 mod headgear;
 mod limbs;
 
@@ -57,6 +58,8 @@ pub(super) fn tailor(player: usize, close: bool) -> [Mesh; 2] {
     }
     body.tailor(FIT[player]);
     band.tailor(FIT[player]);
+    // 手は体格に合わせて縮めず、共通の握りの太さに合わせる。
+    gloves::hold(&mut body, uniform, close);
     body.surface(Surface::Plain);
     portrait::sculpt(&mut body, player, close);
     headgear::equip(&mut body, &mut band, player, close);

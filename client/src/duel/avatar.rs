@@ -6,6 +6,7 @@ mod motion;
 mod outfit;
 mod portrait;
 mod rig;
+mod stance;
 #[cfg(test)]
 mod tests;
 mod textile;
@@ -79,9 +80,17 @@ pub(super) fn spawn(
     commands: Commands,
     assets: AvatarAssets,
     harbor: Res<HarborMaterials>,
+    server: Res<AssetServer>,
     view: Single<Entity, With<crate::map::ViewModel>>,
 ) {
-    assets.spawn_pair(commands, harbor.canvas.clone(), &harbor.contact, *view);
+    let rifle = server.load(GltfAssetLabel::Scene(0).from_asset("weapons/ar_kite_lod1.glb"));
+    assets.spawn_pair(
+        commands,
+        harbor.canvas.clone(),
+        &harbor.contact,
+        *view,
+        rifle,
+    );
 }
 
 impl AvatarAssets<'_> {
@@ -91,6 +100,7 @@ impl AvatarAssets<'_> {
         canvas: Option<Handle<Image>>,
         shade: &Handle<StandardMaterial>,
         view: Entity,
+        rifle: Handle<WorldAsset>,
     ) {
         let Self {
             mut meshes,
@@ -154,6 +164,7 @@ impl AvatarAssets<'_> {
                     .spawn((PoseNode, Transform::from_translation(center), ChildOf(root)))
                     .id()
             });
+            stance::equip(&mut commands, &joints, side, rifle.clone());
             let parts = std::array::from_fn(|i| {
                 commands
                     .spawn((

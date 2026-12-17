@@ -1,6 +1,10 @@
 //! 足の接地位置を先に決め、太腿とすねの長さから膝の位置を解く。
 //! 描画用の姿勢のみを更新し、移動や通信の入力には触れない。
-use super::{contact::surface, rig::*};
+use super::{
+    contact::surface,
+    rig::*,
+    stance::{Carry, near_cover},
+};
 use bevy::prelude::*;
 use edge_shared::movement::{CollisionWorld, STEP_HEIGHT};
 use std::f32::consts::{PI, TAU};
@@ -80,9 +84,12 @@ impl Gait {
             -heading.x * (0.99 - 1.86 * ease(backward / 0.83)) * moving - 0.3 * idle * fit.stance;
         let lateral = Quat::from_rotation_y(twist) * Vec3::X;
         let hips = Quat::from_rotation_y(twist - 0.12 * sway) * Quat::from_rotation_z(0.025 * sway);
-        let chest = Quat::from_rotation_y(
-            0.19 * sway + twist * 0.52 + idle * 0.075 * breath - 0.15 * flinch * fit.stance,
-        ) * Quat::from_rotation_x(-lean);
+        // 壁際では肩を正面に戻し、左肘を曲げすぎずに胸の前で銃を立てる。
+        let fold = near_cover(sample, world);
+        let yaw = -0.39 - 0.18 * self.tension + 0.083 * sway + twist * 0.12 + idle * 0.034 * breath
+            - 0.11 * flinch * fit.stance;
+        let chest = Quat::from_rotation_y(yaw.lerp(-0.025, fold))
+            * Quat::from_rotation_x(-lean.lerp(0.09 + 0.22 * crouch + 0.09 * run, fold));
         let bounce = -0.018
             * run
             * (1. - crouch)
@@ -190,49 +197,24 @@ impl Gait {
             let hip = pelvis + hips * (REST[side.thigh] - REST[HIPS]);
             let outward =
                 Quat::from_rotation_y(twist - s * (0.14 + crouch * (0.21 + 0.11 * moving)));
-            solve_leg(&mut joints, side, hip, foot, outward);
-            let arm_root = REST[side.upper] - REST[CHEST];
-            let shoulder = torso + chest * arm_root.with_x(arm_root.x * fit.shoulder);
-            let balance = self.airborne * (0.58 + s * 0.12);
-            let swing = s * sway * (0.32 + 0.51 * run) * (1. - 0.72 * crouch);
-            // 静止時は片腕をベルトの前に寄せ、反対の手を腿のポケットから離す。
-            let ready = idle * (1. - crouch) * (1. - self.airborne) * (1. - flex);
-            let leading = 0.5 + 0.5 * s * fit.stance;
-            // しゃがみや横移動では肘を開き、腰をひねる方向へ腕を向ける。
-            let spread = 0.16
-                + 0.37 * crouch
-                + balance
-                + 0.15 * ready * leading
-                + (0.15 + 0.04 * heading.x.abs()) * moving * (1. - crouch);
-            let upper =
-                Quat::from_rotation_y(0.17 * sway + s * 0.17 + twist * (0.1 + 0.45 * moving))
-                    * Quat::from_rotation_z(s * spread)
-                    * Quat::from_rotation_x(
-                        swing * (1. - 0.65 * flex) - 0.08 - 0.15 * run
-                            + (0.57 - s * 0.13) * flex
-                            + 0.16 * flinch
-                            + (0.42 + 0.18 * s * fit.stance) * crouch
-                            + idle * (0.12 * s * fit.stance + 0.02 * breath)
-                            + ready * (0.06 + 0.15 * leading)
-                            - 0.1 * self.airborne,
-                    );
-            let lower = upper
-                * Quat::from_rotation_y(s * 0.61 * ready * leading)
-                * Quat::from_rotation_x(
-                    0.58 + 0.87 * run
-                        + 0.57 * flex
-                        + 0.35 * crouch
-                        + 0.17 * self.airborne
-                        + idle * s * 0.17 * fit.stance
-                        + ready * (0.26 + 0.04 * leading),
-                );
-            let elbow = shoulder + upper * (REST[side.elbow] - REST[side.upper]);
-            let wrist = elbow + lower * (REST[side.wrist] - REST[side.elbow]);
-            joints[side.upper] = Transform::from_translation(shoulder).with_rotation(upper);
-            joints[side.elbow] = Transform::from_translation(elbow).with_rotation(lower);
-            joints[side.wrist] = Transform::from_translation(wrist)
-                .with_rotation(lower * Quat::from_rotation_z(-0.16 * s));
+            solve_limb(
+                &mut joints,
+                [side.thigh, side.knee, side.ankle],
+                hip,
+                foot,
+                outward * Vec3::NEG_Z,
+                outward,
+            );
         }
+        Carry {
+            fold,
+            aim: self.tension,
+            sway,
+            run,
+            airborne: self.airborne,
+            breath,
+        }
+        .hold(sample, &mut joints);
         joints
     }
 }
@@ -240,25 +222,4 @@ impl Gait {
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     t * t * (3. - 2. * t)
-}
-
-fn solve_leg(pose: &mut Pose, side: Side, hip: Vec3, foot: Transform, outward: Quat) {
-    let a = REST[side.thigh].y - REST[side.knee].y;
-    let b = REST[side.knee].y - REST[side.ankle].y;
-    let delta = foot.translation - hip;
-    let axis = delta.normalize_or(Vec3::NEG_Y);
-    let d = delta.length().clamp(a - b + 0.001, a + b - 0.0001);
-    let along = (a * a - b * b + d * d) / (2. * d);
-    let pole = (outward * Vec3::NEG_Z)
-        .reject_from_normalized(axis)
-        .normalize_or(Vec3::X * side.sign);
-    let knee = hip + axis * along + pole * (a * a - along * along).max(0.).sqrt();
-    let bone = |from: Vec3, to: Vec3| {
-        Transform::from_translation(from).with_rotation(
-            Quat::from_rotation_arc(Vec3::NEG_Y, (to - from).normalize_or(Vec3::NEG_Y)) * outward,
-        )
-    };
-    pose[side.thigh] = bone(hip, knee);
-    pose[side.knee] = bone(knee, foot.translation);
-    pose[side.ankle] = foot;
 }
