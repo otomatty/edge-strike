@@ -46,6 +46,7 @@ pub struct Link {
     local: bool,
     phase: Phase,
     last_tick: Sequence,
+    discarded_state_bytes: u64,
     mode: Mode,
 }
 
@@ -94,6 +95,7 @@ impl Link {
             local,
             phase: Phase::Hello,
             last_tick: Sequence::default(),
+            discarded_state_bytes: 0,
             mode,
         })
     }
@@ -101,6 +103,11 @@ impl Link {
     /// 接続先が通知したローカル SFU と実 SFU の区別。
     pub fn is_local(&self) -> bool {
         self.local
+    }
+
+    /// 受信間隔には含めず、SFU の送出量には含める重複・旧状態の合計。
+    pub fn discarded_state_bytes(&self) -> u64 {
+        self.discarded_state_bytes
     }
 
     pub async fn send(&mut self, bytes: &[u8]) -> Result<()> {
@@ -150,6 +157,7 @@ impl Link {
             if let Some(tick) = self.mode.state_tick(&bytes)?
                 && !self.last_tick.advance(tick)
             {
+                self.discarded_state_bytes += bytes.len() as u64;
                 continue;
             }
             return Ok(bytes);

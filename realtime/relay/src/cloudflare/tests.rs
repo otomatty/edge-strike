@@ -189,7 +189,7 @@ async fn negotiates_real_sdp_through_mock_api_and_routes_both_ways() -> Result<(
         assert!(input_seen && state_seen);
         release(&server, false).await
     };
-    let client = crate::tests::exercise(Duration::ZERO, Some(&api));
+    let client = crate::tests::exercise(Duration::ZERO, Some(&api), false);
     timeout(Duration::from_secs(15), async {
         tokio::try_join!(client, sfu)
     })
