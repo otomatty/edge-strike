@@ -58,7 +58,7 @@ class Circuit(asyncio.DatagramProtocol):
         self.counts = [{"received": 0, "dropped": 0} for _ in range(2)]
         self.errors = 0
         self.delay = delay_ms / 1000
-        self.pending = set()
+        self.pending = {}
         self.in_flight = 0
         self.bytes = [0, 0]
 
@@ -87,19 +87,22 @@ class Circuit(asyncio.DatagramProtocol):
                     self.errors += 1
                     return
 
-                def deliver():
-                    self.pending.discard(handle)
-                    self.transport.sendto(data, target)
-
-                handle = asyncio.get_running_loop().call_later(self.delay, deliver)
-                self.pending.add(handle)
+                # コールバックでタイマー自身を参照すると、送信後も循環参照が残る。
+                key = object()
+                self.pending[key] = asyncio.get_running_loop().call_later(
+                    self.delay, self._deliver, key, data, target
+                )
                 return
+        self.transport.sendto(data, target)
+
+    def _deliver(self, key, data, target):
+        del self.pending[key]
         self.transport.sendto(data, target)
 
     def close(self):
         # 測定打ち切り時に回線上に残る分は、確率的に破棄した分と区別する。
         self.in_flight = len(self.pending)
-        for handle in self.pending:
+        for handle in self.pending.values():
             handle.cancel()
         self.pending.clear()
         self.transport.close()
