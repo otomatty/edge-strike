@@ -145,7 +145,7 @@ impl Plugin for RoundPlugin {
                     .after(ClientSet::CollectInput)
                     .before(crate::input::sync_cursor_window),
             )
-            .add_systems(Update, begin)
+            .add_systems(Update, (begin, crate::weapon::aim).chain())
             .add_systems(
                 FixedUpdate,
                 move_targets.before(SimSet::Advance).run_if(practice),

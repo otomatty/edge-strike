@@ -7,7 +7,6 @@ use crate::{
     duel::{Opponent, Room, Status},
     input::CursorGrab,
     map::SelectedArena,
-    player::PlayerCamera,
     round::{GOAL, Round, Screen, Start, begin},
     settings::{Control, Preferences, PreferredRelay, Settings, ShadowQuality},
     weapon::Weapon,
@@ -214,7 +213,6 @@ fn actions(
 
 fn configure(
     settings: Res<Settings>,
-    mut camera: Single<&mut Projection, With<PlayerCamera>>,
     path: Option<Res<Preferences>>,
     mut failed: ResMut<SaveFailed>,
     mut previous: Local<Option<Settings>>,
@@ -226,9 +224,6 @@ fn configure(
         *previous = Some(settings.clone());
         return;
     };
-    if let Projection::Perspective(p) = &mut **camera {
-        p.fov = settings.graphics.fov_degrees.to_radians();
-    }
     let Some(path) = path else { return };
     failed.0 = match path.save_changes(before, &settings) {
         Ok(()) => {

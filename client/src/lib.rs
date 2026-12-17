@@ -71,6 +71,7 @@ impl PluginGroup for ClientPlugins {
             .add(hud::HudPlugin)
             .add(round::RoundPlugin)
             .add(duel::DuelViewPlugin)
+            .add(weapon::WeaponViewPlugin)
             .add(menu::MenuPlugin)
             .add(sound::SoundPlugin)
             .add(settings::GraphicsApplyPlugin)

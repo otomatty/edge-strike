@@ -15,6 +15,7 @@ use edge_shared::{
 pub(crate) struct SecondInput {
     input: Input,
     look: Vec2,
+    pub(crate) aim: bool,
 }
 
 impl SecondInput {
@@ -34,6 +35,7 @@ pub(crate) fn collect_second(
     keys: Res<ButtonInput<KeyCode>>,
     logical: Res<ButtonInput<Key>>,
     pads: Query<&Gamepad>,
+    sights: Res<crate::weapon::Sights>,
     mut second: ResMut<SecondInput>,
 ) {
     if round.screen != Screen::Playing
@@ -68,11 +70,14 @@ pub(crate) fn collect_second(
         axis(keys.pressed(KeyL), keys.pressed(KeyJ)),
         axis(keys.pressed(KeyI), keys.pressed(KeyK)),
     ) + stick * stick.length())
-    .clamp_length_max(1.);
+    .clamp_length_max(1.)
+        * sights.scale(1);
+    second.aim = held(ControlRight, Pad::LeftTrigger2);
+    let sprint = !second.aim && held(ShiftRight, Pad::LeftThumb);
     let input = &mut second.input;
     input.movement.forward = movement.y;
     input.movement.right = movement.x;
-    input.movement.sprint = held(ShiftRight, Pad::LeftThumb);
+    input.movement.sprint = sprint;
     input.movement.crouch = held(KeyM, Pad::East);
     input.movement.jump |= pressed(KeyN, Pad::South);
     input.weapon.trigger_held = held(KeyU, Pad::RightTrigger2);

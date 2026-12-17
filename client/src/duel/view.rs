@@ -62,7 +62,10 @@ impl Plugin for DuelViewPlugin {
         app.add_systems(PostStartup, (spawn_cameras, avatar::spawn).after(harbor))
             .add_systems(
                 PostUpdate,
-                (split_view.before(CameraUpdateSystems), avatar::present)
+                (
+                    (split_view, zoom).chain().before(CameraUpdateSystems),
+                    avatar::present,
+                )
                     .in_set(ClientSet::Present),
             );
     }
@@ -119,12 +122,11 @@ fn split_view(
     round: Res<Round>,
     frames: Option<Res<ReadyFrames>>,
     time: Res<Time<Fixed>>,
-    main: Single<(&mut Camera, Ref<Projection>), With<PlayerCamera>>,
-    second: Single<(&mut Camera, &mut Projection, &mut Transform), SecondaryView>,
+    mut left: Single<&mut Camera, With<PlayerCamera>>,
+    second: Single<(&mut Camera, &mut Transform), SecondaryView>,
     mut model: Single<&mut Visibility, With<ViewModel>>,
 ) {
-    let (mut left, projection) = main.into_inner();
-    let (mut right, mut right_projection, mut eye) = second.into_inner();
+    let (mut right, mut eye) = second.into_inner();
     // メニューは不透明な全画面画像。裏で 3D と影を描き続ける必要はない。
     // 初回の 3D パイプラインを作る前に、開始操作を受けたことを画面で伝える。
     let playing = round.screen == Screen::Playing && frames.is_none_or(|f| f.submitted);
@@ -147,9 +149,6 @@ fn split_view(
         return;
     };
     model.set_if_neq(Visibility::Hidden);
-    if !right.is_active || projection.is_changed() {
-        *right_projection = (*projection).clone();
-    }
     if !right.is_active {
         right.is_active = true;
     }
@@ -163,6 +162,27 @@ fn split_view(
         rival.pitch + rival.recoil.pitch,
         0.,
     );
+}
+
+type PlayCameras = Or<(With<PlayerCamera>, With<SecondCamera>)>;
+
+// 分割時の両画面は照準と縦横比を独立に保つ。
+fn zoom(
+    settings: Res<Settings>,
+    sights: Res<crate::weapon::Sights>,
+    mut cameras: Query<(&mut Projection, Has<SecondCamera>), PlayCameras>,
+) {
+    for (mut projection, second) in &mut cameras {
+        let fov = sights.fov(
+            settings.graphics.fov_degrees.to_radians(),
+            usize::from(second),
+        );
+        if matches!(&*projection, Projection::Perspective(p) if p.fov != fov)
+            && let Projection::Perspective(p) = &mut *projection
+        {
+            p.fov = fov;
+        }
+    }
 }
 
 #[cfg(test)]

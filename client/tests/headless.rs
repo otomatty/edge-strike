@@ -755,6 +755,54 @@ fn fighters(app: &App) -> &[edge_shared::duel::Fighter; 2] {
 }
 
 #[test]
+fn holding_sights_scales_look_per_player_and_yields_to_reload_and_pause() {
+    use edge_client::duel::Opponent;
+    let mut app = start_duel(Opponent::Local);
+    let dt = timestep(&app);
+    app.world_mut().write_message(MouseButtonInput {
+        button: MouseButton::Right,
+        state: ButtonState::Pressed,
+        window: Entity::PLACEHOLDER,
+    });
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+    frames(&mut app, dt, 13);
+    let yaw = |app: &App| app.world().resource::<LookAngles>().yaw;
+    let sensitivity = app
+        .world()
+        .resource::<Settings>()
+        .controls
+        .mouse_sensitivity;
+    let first = yaw(&app);
+    mouse_motion(&mut app, Vec2::new(50., 0.));
+    key(&mut app, KeyCode::KeyL, ButtonState::Pressed);
+    click(&mut app, ButtonState::Pressed);
+    let p2 = fighters(&app)[1].yaw;
+    frames(&mut app, dt, 1);
+    assert!(!app.world().resource::<PlayerIntent>().sprint);
+    assert!((first - yaw(&app) - 50. * sensitivity / 1.45).abs() < 0.0001);
+    let change = (p2 - fighters(&app)[1].yaw).sin();
+    assert!((change - (2.4f32 / 60.).sin()).abs() < 0.0001);
+    key(&mut app, KeyCode::ControlRight, ButtonState::Pressed);
+    click(&mut app, ButtonState::Released);
+    key(&mut app, KeyCode::KeyR, ButtonState::Pressed);
+    frames(&mut app, dt, 13);
+    assert!(fighters(&app)[0].weapon.reload_remaining.is_some());
+    let first = yaw(&app);
+    let p2 = fighters(&app)[1].yaw;
+    mouse_motion(&mut app, Vec2::new(50., 0.));
+    frames(&mut app, dt, 1);
+    assert!((first - yaw(&app) - 50. * sensitivity).abs() < 0.0001);
+    let change = (p2 - fighters(&app)[1].yaw).sin();
+    assert!((change - (2.4f32 / 60. / 1.45).sin()).abs() < 0.0001);
+    key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+    frames(&mut app, dt, 1);
+    assert_eq!(
+        *app.world().resource::<PlayerIntent>(),
+        PlayerIntent::default()
+    );
+}
+
+#[test]
 fn second_player_can_move_with_logical_arrows_without_physical_codes() {
     use bevy::input::keyboard::NativeKeyCode;
     use edge_client::duel::Opponent;

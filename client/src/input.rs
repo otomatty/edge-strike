@@ -27,6 +27,7 @@ pub struct PlayerIntent {
     pub forward: f32,
     pub right: f32,
     pub sprint: bool,
+    pub aim: bool,
     pub crouch: bool,
     pub jump_pressed: bool,
     pub fire_held: bool,
@@ -41,6 +42,7 @@ impl Plugin for ClientInputPlugin {
         app.init_resource::<CursorGrab>()
             .init_resource::<LookAngles>()
             .init_resource::<PlayerIntent>()
+            .init_resource::<crate::weapon::Sights>()
             .add_systems(PreUpdate, collect_input.in_set(ClientSet::CollectInput))
             .add_systems(FixedPostUpdate, clear_weapon_presses);
     }
@@ -48,7 +50,11 @@ impl Plugin for ClientInputPlugin {
 
 fn collect_input(
     (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
-    (motion, settings): (Res<AccumulatedMouseMotion>, Res<Settings>),
+    (motion, settings, sights): (
+        Res<AccumulatedMouseMotion>,
+        Res<Settings>,
+        Res<crate::weapon::Sights>,
+    ),
     mut grab: ResMut<CursorGrab>,
     mut look: ResMut<LookAngles>,
     mut intent: ResMut<PlayerIntent>,
@@ -83,7 +89,8 @@ fn collect_input(
     let binding = &settings.controls.bindings;
     intent.forward = key_axis(&keys, binding.key(Forward), binding.key(Back));
     intent.right = key_axis(&keys, binding.key(Right), binding.key(Left));
-    intent.sprint = keys.pressed(binding.key(Sprint));
+    intent.aim = mouse.pressed(MouseButton::Right);
+    intent.sprint = !intent.aim && keys.pressed(binding.key(Sprint));
     intent.crouch = keys.pressed(binding.key(Crouch))
         || (binding.use_crouch_alias() && keys.pressed(KeyCode::KeyC));
     intent.jump_pressed |= keys.just_pressed(binding.key(Jump));
@@ -99,7 +106,11 @@ fn collect_input(
 
     // 捕捉前にたまったマウス移動で視点が跳ねるのを防ぐ。
     if was_grabbed && !just_grabbed {
-        apply_mouse_look(&mut look, &settings.controls, motion.delta);
+        apply_mouse_look(
+            &mut look,
+            &settings.controls,
+            motion.delta * sights.scale(0),
+        );
     }
 }
 

@@ -154,6 +154,7 @@ pub(crate) fn spawn_camera(mut commands: Commands, settings: Res<Settings>) {
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
             fov: settings.graphics.fov_degrees.to_radians(),
+            near: 0.04,
             ..default()
         }),
     ));

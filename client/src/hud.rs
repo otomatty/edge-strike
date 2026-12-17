@@ -39,7 +39,9 @@ impl Plugin for HudPlugin {
 }
 
 #[derive(Component)]
-struct Reticle;
+struct Reticle {
+    center: bool,
+}
 
 #[derive(Component)]
 struct AmmoText;
@@ -103,7 +105,9 @@ fn spawn_hud(mut commands: Commands, weapon: Res<Weapon>) {
                             },
                             BackgroundColor(RETICLE_COLOR),
                             Pickable::IGNORE,
-                            Reticle,
+                            Reticle {
+                                center: left == AXIS && top == AXIS,
+                            },
                         ));
                     }
                 });
@@ -183,7 +187,8 @@ fn present_weapon(
 
 fn present_reticle(
     time: Res<Time>,
-    mut reticle: Query<&mut BackgroundColor, With<Reticle>>,
+    sights: Res<crate::weapon::Sights>,
+    mut reticle: Query<(&Reticle, &mut BackgroundColor)>,
     mut hits: MessageReader<TargetHit>,
     mut hit_remaining: Local<f32>,
 ) {
@@ -197,7 +202,8 @@ fn present_reticle(
     } else {
         RETICLE_COLOR
     };
-    for mut part in &mut reticle {
-        part.set_if_neq(BackgroundColor(color));
+    for (shape, mut part) in &mut reticle {
+        let hide = sights.raised(0) && !shape.center && *hit_remaining == 0.;
+        part.set_if_neq(BackgroundColor(if hide { Color::NONE } else { color }));
     }
 }

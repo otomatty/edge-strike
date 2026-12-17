@@ -62,7 +62,7 @@ pub(super) fn hint(keys: &Bindings, editor: Editor) -> String {
         movement.join("/")
     };
     format!(
-        "{movement}  MOVE    LMB  FIRE    {}  RELOAD\n{}  JUMP     {}  RUN     ESC  PAUSE",
+        "{movement} MOVE    LMB FIRE    RMB AIM    {} RELOAD\n{}  JUMP     {}  RUN     ESC PAUSE",
         keys.label(Reload),
         keys.label(Jump),
         keys.label(Sprint)
