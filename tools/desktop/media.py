@@ -15,7 +15,6 @@ def convert(source, dest):
                     assets / source, out / dest], check=True)
 
 
-convert("concept/key_visual/kv_a_tidal_port.webp", "port.png")
 convert("audio/music/menu_theme_draft.mp3", "menu.ogg")
 convert("audio/music/match_theme_final_minute.mp3", "play.ogg")
 

@@ -1,4 +1,4 @@
-//! 対戦地区を識別する通信対戦専用の v3。計測用 v0 の Hello / Welcome と Ping / Pong を共用。
+//! 上層のある 4 地区を共有する通信対戦専用の v4。計測用 v0 の Hello / Welcome と Ping / Pong を共用。
 use super::{DecodeError, Reader, check_len};
 use crate::{
     duel::{
@@ -11,7 +11,7 @@ use crate::{
 use glam::Vec3;
 
 // 地形は通信せず双方で生成する。旧マップの端末とは接続しない。
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 const COMMAND: u8 = 0x04;
 const STATE: u8 = 0x84;
 pub const COMMAND_LEN: usize = 25;

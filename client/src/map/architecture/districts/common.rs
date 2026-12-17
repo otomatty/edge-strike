@@ -109,6 +109,12 @@ impl District {
                     }
                 }
                 Arena::Grove => {
+                    // 外周の散策路。園路の目地から少し浮かせ、長い区間を端まで示す。
+                    steel.top(Vec3::new(side * 30.4, 0.005, 0.), 0.14, 84., SEA);
+                    for row in -10..=10 {
+                        let marker = Vec3::new(side * 30.77, 0.005, row as f32 * 4.);
+                        steel.top(marker, 0.1, 1.9, WHITE);
+                    }
                     let c = Vec3::Y * 0.005;
                     for r in [6.3, 8.6] {
                         steel.disc(c, Vec3::Y, r, r + 0.21, if r < 7. { SEA } else { WHITE });

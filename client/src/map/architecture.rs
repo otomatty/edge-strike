@@ -3,6 +3,7 @@ mod districts;
 pub(super) use districts::prepare_district;
 mod landmarks;
 mod shell;
+mod walkways;
 mod waterfront;
 
 use super::{
@@ -23,7 +24,12 @@ const LAMP: Paint = [172, 248, 255];
 pub(super) fn is_module(surface: Surface) -> bool {
     matches!(
         surface,
-        Surface::Terminal | Surface::Pillar | Surface::Awning | Surface::Skid
+        Surface::Terminal
+            | Surface::Pillar
+            | Surface::Awning
+            | Surface::Skid
+            | Surface::Step
+            | Surface::Partition
     )
 }
 
@@ -45,6 +51,8 @@ impl Works {
             ORANGE
         };
         match surface {
+            Surface::Step => self.step(Plan::new(bounds, 0.), ORANGE),
+            Surface::Partition => self.partition(Plan::new(bounds, 0.055), accent),
             Surface::Terminal => self.terminal(bounds, accent),
             Surface::Pillar => self.pillar(Plan::new(bounds, 0.10), accent),
             Surface::Awning => self.canopy(Plan::new(bounds, 0.56), accent),
@@ -418,7 +426,12 @@ mod tests {
             }
             assert!(min.abs_diff_eq(bounds.min, 0.025), "{surface:?} {min}");
             assert!(max.abs_diff_eq(bounds.max, 0.025), "{surface:?} {max}");
-            assert!((50..=600).contains(&triangles), "{surface:?} {triangles}");
+            let limit = if surface == Surface::Step {
+                12..=20
+            } else {
+                50..=600
+            };
+            assert!(limit.contains(&triangles), "{surface:?} {triangles}");
         }
     }
 }

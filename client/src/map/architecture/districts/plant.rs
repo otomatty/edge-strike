@@ -7,36 +7,6 @@ const ICE: Paint = [162, 214, 228];
 const AZURE: Paint = [43, 134, 183];
 
 impl District {
-    pub(super) fn step(&mut self, p: Plan) {
-        // 縦板と左右の側面だけを張る。隣の段と重なる面を描かない。
-        let c = p.origin.with_y(p.height);
-        let depth = p.half.y * 2.;
-        let direction = p.origin.x.signum();
-        let steel = &mut self.frame.steel;
-        steel.top(c, 0.5, depth, SLATE);
-        steel.top(
-            c + Vec3::new(0.19 * direction, 0.003, 0.),
-            0.094,
-            depth,
-            GOLD,
-        );
-        let front = c + Vec3::X * (0.25 * direction);
-        let z = Vec3::Z * direction * p.half.y;
-        let rise = Vec3::Y * 0.1875;
-        steel.face(
-            [front + z - rise, front - z - rise, front - z, front + z],
-            INK,
-        );
-        for sign in [-1., 1.] {
-            let end = c + z * sign;
-            let x = Vec3::X * (0.25 * direction * sign);
-            steel.face(
-                [(end - x).with_y(0.), (end + x).with_y(0.), end + x, end - x],
-                PETROL,
-            );
-        }
-    }
-
     pub(super) fn bridge(&mut self, p: Plan) {
         let steel = &mut self.frame.steel;
         steel.ends(p, 0., 0., SLATE);

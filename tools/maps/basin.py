@@ -11,6 +11,14 @@ def vector(values):
     return "[" + ", ".join(str(round(float(v), 4)) for v in values) + "]"
 
 
+def steps(edge, count, height):
+    """踊り場の端から外側へ、各段の中心と上端を返す。最上段は踊り場そのもの。"""
+    assert edge != 0 and count > 1 and 0 < height / count <= 0.20
+    stride = 0.5 if edge > 0 else -0.5
+    for i in range(1, count):
+        yield edge + (i - 0.5) * stride, height * (count - i) / count
+
+
 def layout():
     parts = []
     props = []
@@ -72,16 +80,23 @@ def layout():
     prop("WallConcrete", -8, 0, 15.8)
     prop("BarrierConcrete", 7.25, 0, 16.8, 1)
 
-    # 荷役デッキ。下を通る外周路と、既存の 0.6 m 刻みの高台を分ける。
+    # 仕切りを片側ずつずらし、制御棟を回る近道と直線の回廊を分ける。
+    box("Partition", (4.1, 0, 1.65), (7.65, 2.35, 2.06))
+    box("Partition", (8.95, 0, -0.7), (9.4, 2.15, 2.5))
+
+    # 内側の荷台は 0.6 m 刻み。外側はジャンプせず階段で荷台につながる。
     box("Deck", (10.35, 0, -7), (16.4, 1.8, 7))
     for low, high in ((7, 10), (-10, -7)):
-        box("Deck", (10.35, 0, low), (16.4, 1.2, high))
+        box("Deck", (10.35, 0, low), (13.5, 1.2, high))
     for low, high in ((10, 13), (-13, -10)):
-        box("Deck", (10.35, 0, low), (16.4, 0.6, high))
+        box("Deck", (10.35, 0, low), (13.5, 0.6, high))
+    for edge in (-7, 7):
+        for z, height in steps(edge, 12, 1.8):
+            box("Step", (13.5, 0, z - 0.25), (16.4, height, z + 0.25))
     for x in (10.4, 16.2):
         box("Stripe", (x, 1.801, -7), (x + 0.15, 1.81, 7))
     prop("BarrierConcrete", 11.35, 1.8, 4.2, 1)
-    prop("CrateWood", 14.6, 1.8, -4.5)
+    prop("CrateWood", 11.9, 1.8, -4.5)
     for x in (10.72, 15.32):
         box("Frame", (x, 1.8, -0.54), (x + 0.74, 8.25, 0.54))
     box("Crane", (8, 8.25, -0.78), (18.5, 9.28, 0.78))
@@ -95,14 +110,14 @@ def layout():
     for z in (-10.2, -3.25, 3.25, 10.2):
         for x in (17.35, 22.95):
             box("Pillar", (x - 0.37, 0, z - 0.5), (x + 0.37, 4.15, z + 0.5))
-    box("Skid", (20.98, 0, 0.6), (23.4, 1.26, 2.25))
-    box("Skid", (17.0, 0, -7.3), (18.8, 1.12, -4.7))
-    box("Stripe", (19.91, 0.002, -14), (20.09, 0.006, 14))
+    box("Skid", (21.34, 0, 0.6), (23.4, 1.26, 2.25))
+    box("Skid", (17.0, 0, -7.3), (18.6, 1.12, -4.7))
+    box("Stripe", (19.91, 0.002, -24.5), (20.09, 0.006, 24.5))
     box("Terminal", (13.7, 0, 15.65), (18.7, 4.3, 20.0))
-    prop("ContainerSteel", 21.6, 0, 18.3, 1)
+    prop("ContainerSteel", 22.2, 0, 18.3, 1)
     prop("CrateWood", 14.3, 0, -18.1)
-    prop("WallConcrete", 17.5, 0, -16.0)
-    prop("BarrierConcrete", 18.8, 0, -23.0)
+    prop("WallConcrete", 17.1, 0, -16.0)
+    prop("BarrierConcrete", 17.85, 0, -23.0)
     prop("ContainerSteel", 11.7, 0, -16.7, 1)
 
     return "\n".join([
