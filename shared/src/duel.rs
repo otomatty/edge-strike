@@ -195,6 +195,16 @@ pub enum Outcome {
 
 pub const MAX_FIGHTERS: usize = 4;
 
+/// 偶数席と奇数席がそれぞれ同じチーム。
+pub const fn team(seat: usize) -> usize {
+    seat % 2
+}
+
+/// 自分、敵、味方、もう一方の敵の順。サーバー席と自分視点の席を同じ変換で往復する。
+pub const fn relative_seat(viewer: usize, seat: usize) -> usize {
+    viewer ^ seat
+}
+
 /// 各欄の添字はプレイヤー番号。命中は射手別、被弾は被害者別で持つ。
 #[derive(Debug, Clone, Copy)]
 pub struct Events<const N: usize = 2> {
@@ -288,7 +298,7 @@ impl Duel {
     pub(crate) fn local_view(&self, seat: usize, body: PlayerState) -> Self {
         let mut view = self.clone();
         for i in 0..self.fighters().len() {
-            let source = i ^ seat;
+            let source = relative_seat(seat, i);
             if i < source {
                 view.fighters.swap(i, source);
                 view.spawns.swap(i, source);
@@ -359,7 +369,7 @@ impl Duel {
                 .fighters()
                 .iter()
                 .enumerate()
-                .filter(|(j, _)| j % 2 != i % 2)
+                .filter(|(j, _)| team(*j) != team(i))
                 .filter_map(|(j, player)| contact(ray, player, world, tuning).map(|d| (j, d)))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((victim, distance)) = best {
@@ -380,8 +390,10 @@ impl Duel {
                 other.respawn_ticks = RESPAWN_TICKS;
                 events.defeated[j] = true;
                 // 同時に同じ敵を倒しても得点は1回。2人とも倒したときは2点。
-                for ally in self.fighters[..N].iter_mut().skip(i % 2).step_by(2) {
-                    ally.score = (ally.score + 1).min(SCORE_LIMIT);
+                for (seat, ally) in self.fighters[..N].iter_mut().enumerate() {
+                    if team(seat) == team(i) {
+                        ally.score = (ally.score + 1).min(SCORE_LIMIT);
+                    }
                 }
             }
         }

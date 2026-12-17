@@ -7,7 +7,7 @@ use super::DuelCue;
 use bevy::prelude::Resource;
 use edge_realtime::Endpoint;
 use edge_shared::{
-    duel::{Arena, Duel, Input, TICKS_PER_SECOND},
+    duel::{Arena, Duel, Input, TICKS_PER_SECOND, relative_seat},
     movement::{self, CollisionWorld, MoveInput, MoveTuning, PlayerState},
     protocol::duel::{Command, Cues, Phase, State},
 };
@@ -258,7 +258,7 @@ impl Replica {
         world: &CollisionWorld,
         tuning: &MoveTuning,
     ) -> Presentation {
-        let next = std::array::from_fn(|i| state.cues[seat ^ i]);
+        let next = std::array::from_fn(|i| state.cues[relative_seat(seat, i)]);
         let before = self.cues;
         self.cues = next;
         let cue = DuelCue {
@@ -269,7 +269,7 @@ impl Replica {
             attacker: std::array::from_fn(|i| {
                 if state.game.is_squad() {
                     (before[i].wounded != next[i].wounded)
-                        .then(|| next[i].attacker.map(|source| source ^ seat))
+                        .then(|| next[i].attacker.map(|source| relative_seat(seat, source)))
                         .flatten()
                 } else {
                     // 1対1の従来の配信では射手の命中数だけで相手を特定できる。
@@ -279,7 +279,7 @@ impl Replica {
             }),
             killer: std::array::from_fn(|i| {
                 (before[i].defeated != next[i].defeated)
-                    .then(|| next[i].killer.map(|source| source ^ seat))
+                    .then(|| next[i].killer.map(|source| relative_seat(seat, source)))
                     .flatten()
             }),
         };

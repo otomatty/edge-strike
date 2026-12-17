@@ -31,6 +31,21 @@ fn fire(game: &mut Duel, held: [bool; 4]) -> Events<4> {
 }
 
 #[test]
+fn every_viewer_sees_its_own_team_in_the_even_slots() {
+    let game = practice([(0., 5.), (1., -5.), (2., 5.), (3., -5.)]);
+    assert_eq!([0, 1, 2, 3].map(team), [0, 1, 0, 1]);
+    for (seat, viewer) in game.fighters().iter().enumerate() {
+        let view = game.local_view(seat, viewer.body);
+        for (local, fighter) in view.fighters().iter().enumerate() {
+            let source = relative_seat(seat, local);
+            assert_eq!(relative_seat(seat, source), local);
+            assert_eq!(fighter.body.position, game.fighters()[source].body.position);
+            assert_eq!(team(local) == 0, team(source) == team(seat));
+        }
+    }
+}
+
+#[test]
 fn nearest_enemy_takes_damage_even_with_an_ally_in_front() {
     let mut game = practice([(0., 5.), (0., -6.), (0., 3.), (0., -3.)]);
     let event = fire(&mut game, [true, false, false, false]);

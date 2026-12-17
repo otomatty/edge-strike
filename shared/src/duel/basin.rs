@@ -340,7 +340,7 @@ mod tests {
                 );
                 for (j, other) in game.fighters()[..i].iter().enumerate() {
                     assert!(!overlaps(&body, &player_aabb(&other.body, &TUNING)));
-                    if j % 2 != i % 2 {
+                    if crate::duel::team(j) != crate::duel::team(i) {
                         assert!(
                             !clear_path(f.eye(), other.eye(), &world),
                             "{arena:?} {i} {j}"

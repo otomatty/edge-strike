@@ -3,7 +3,7 @@ use super::{DecodeError, Reader, check_len};
 use crate::{
     duel::{
         Arena, Duel, Events, Fighter, Input, MAX_HEALTH, RESPAWN_TICKS, SCORE_LIMIT,
-        TICKS_PER_SECOND, TIME_LIMIT,
+        TICKS_PER_SECOND, TIME_LIMIT, team,
     },
     movement::{MoveInput, PlayerState},
     weapon::{Recoil, WeaponInput, WeaponKind, WeaponState},
@@ -295,7 +295,7 @@ fn encode_seat(value: Option<usize>) -> u8 {
 fn decode_seat(value: u8, victim: usize) -> Result<Option<usize>, DecodeError> {
     match value {
         0 => Ok(None),
-        1..=4 if usize::from(value - 1) % 2 != victim % 2 => Ok(Some(usize::from(value - 1))),
+        1..=4 if team(usize::from(value - 1)) != team(victim) => Ok(Some(usize::from(value - 1))),
         _ => Err(DecodeError::InvalidDuel),
     }
 }

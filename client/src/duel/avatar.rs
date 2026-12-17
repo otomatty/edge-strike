@@ -22,7 +22,7 @@ use bevy::{
     mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     prelude::*,
 };
-use edge_shared::movement::MoveTuning;
+use edge_shared::{duel::team, movement::MoveTuning};
 use motion::{Gait, Sample};
 use rig::{COUNT, REST};
 
@@ -172,7 +172,7 @@ impl AvatarAssets<'_> {
             [true, false].map(|detail| outfit::tailor(side, detail).map(|m| meshes.add(m)))
         });
         for seat in 0..edge_shared::duel::MAX_FIGHTERS {
-            let side = seat % 2;
+            let side = team(seat);
             let uniform = &paint.teams[side];
             let [near, far] = outfits[side].clone();
             let root = commands
@@ -357,7 +357,7 @@ pub(super) fn present(
         // ヒット時は胸と頭だけを動かす。補間で足がずれないよう下半身は通常のまま。
         let remaining = (session.hit_ticks[i] as f32 - fraction).max(0.) / super::HIT_TICKS as f32;
         let sample = Sample {
-            side: i % 2,
+            side: team(i),
             loadout: fighter.loadout,
             position: root.translation,
             velocity: body.velocity,
@@ -404,7 +404,7 @@ pub(super) fn present(
         }
         if let Ok((_, mut band)) = parts.get_mut(actor.parts[1]) {
             let color = paint.select(
-                i % 2,
+                team(i),
                 fighter.shield_ticks > 0,
                 session.hit_ticks[i] > 0,
                 session.firing_ticks[i] > 0,

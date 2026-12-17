@@ -1,6 +1,7 @@
 //! 直近3回の得点を試合ごとに保持する。通信対戦では受け取った確定スコアだけを使う。
 use super::Opponent;
 use crate::weapon::{WeaponKind, armory};
+use edge_shared::duel::team;
 
 impl Opponent {
     pub(crate) fn labels(self) -> [&'static str; 2] {
@@ -67,7 +68,7 @@ impl History {
             .enumerate()
             .filter_map(|(victim, source)| source.map(|i| (i, victim)));
         let change = match (delta, kills.next(), kills.next()) {
-            ([1, 0] | [0, 1], Some((source, victim)), None) if delta[source % 2] == 1 => {
+            ([1, 0] | [0, 1], Some((source, victim)), None) if delta[team(source)] == 1 => {
                 let labels = ["YOU", "FOE", "ALLY", "FOE"];
                 format!(
                     "{} > {}   [{}]",
