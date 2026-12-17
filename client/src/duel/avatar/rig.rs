@@ -29,6 +29,11 @@ impl Side {
             ankle: i + 5,
         }
     }
+
+    pub fn shoulder(self, chest: Transform, fit: Fit) -> Vec3 {
+        let offset = REST[self.upper] - REST[CHEST];
+        chest.transform_point(offset.with_x(offset.x * fit.shoulder))
+    }
 }
 
 /// 体格による肩幅と衣服のゆとりの違い。身長と脚の長さは共通。
@@ -86,21 +91,32 @@ pub(super) fn rest_pose() -> Pose {
     REST.map(Transform::from_translation)
 }
 
+/// 歩行・構えと特殊動作の目標を合わせた後で、手足ごとに一度だけ関節を解く。
+pub(super) struct Limb {
+    pub target: Transform,
+    pub pole: Vec3,
+    pub twist: Quat,
+}
+
 /// 両端と曲げたい向きから膝または肘の位置を求める。足先のように
 /// 長軸回りの向きが決まっている場合は、同じ角度だけ脚全体も回す。
 pub(super) fn solve_limb(
     pose: &mut Pose,
     [upper, lower, end]: [usize; 3],
     start: Vec3,
-    target: Transform,
-    pole: Vec3,
-    twist: Quat,
+    Limb {
+        mut target,
+        pole,
+        twist,
+    }: Limb,
 ) {
     let a = REST[upper].y - REST[lower].y;
     let b = REST[lower].y - REST[end].y;
     let delta = target.translation - start;
     let axis = delta.normalize_or(Vec3::NEG_Y);
     let d = delta.length().clamp((a - b).abs() + 0.001, a + b - 0.0001);
+    // 届かない目標は末端自体も補正し、前腕やすねが伸び縮みしないようにする。
+    target.translation = start + axis * d;
     let along = (a * a - b * b + d * d) / (2. * d);
     let outward = pole
         .reject_from_normalized(axis)
