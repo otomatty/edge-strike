@@ -69,6 +69,22 @@ CI では `cargo test --locked --workspace` で全パッケージを対象にす
 
 Wrangler を更新するときは [deploy.yml](../.github/workflows/deploy.yml) の `WRANGLER_VERSION` を変更する。ブラウザ版の検証ビルドに使う `client/web/` は `main` にないため、このワークフローの対象外。
 
+## 同じPCで対戦を試す追加キット（確認日 2026-12-14）
+
+Desktop の手動実行で `bundle` に `local-match` を選ぶと、Windows と Linux のローカル試合サーバー用 ZIP を作成する。既定の `client` は従来どおりゲーム単体を作成する。同じブランチで両方を実行し、各 OS に対応する ZIP を別々に展開する。[キットの操作手順](../tools/desktop/local-match.md) も参照。
+
+```sh
+gh workflow run desktop.yml --ref main -f bundle=client
+gh workflow run desktop.yml --ref main -f bundle=local-match
+```
+
+キットは `edge-host` が同梱の workerd を起動し、[CIと共通の設定](../tools/ci/match.capnp) で動かす。サーバーはループバックの空きポートで待ち受け、外向きのリクエストを無効にする。起動通知と `/health` を確認した後、そのポートにだけ接続する中継を起動する。中継は `127.0.0.1:8790` を使う。先に使っているプロセスがある場合は起動に失敗する。
+
+配布前の検査では作成した ZIP を展開し、別の作業フォルダーから `edge-host --check` を起動する。2人のクライアントが WebRTC で入室し、異なる参加番号を取得して、双方の入力を反映した対戦中の状態を受け取るまで確認する。終了後は同時に起動した試合サーバーと中継を停止する。この検査にゲーム画面や本番の設定は不要。
+
+- 試合コードは [worker-build 0.9.0](https://crates.io/crates/worker-build/0.9.0) でビルドする。
+- [workerd 1.20261211.1 のパッケージ定義](https://registry.npmjs.org/workerd/1.20261211.1) に合わせ、[Windows x64](https://www.npmjs.com/package/@cloudflare/workerd-windows-64/v/1.20261211.1) と [Linux x64](https://www.npmjs.com/package/@cloudflare/workerd-linux-64/v/1.20261211.1) の実行ファイルと [同版のライセンス](https://github.com/cloudflare/workerd/blob/v1.20261211.1/LICENSE) を同梱する。
+
 ## 出典（確認日 2026-12-11）
 
 - シークレット名とトークンのテンプレート。 [Cloudflare「GitHub Actions」](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/)
